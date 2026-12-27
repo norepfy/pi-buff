@@ -16,8 +16,12 @@ test("English and Chinese READMEs link to each other and use tracked local image
     const dir = posix.dirname(path);
     const other = path.endsWith(".zh.md") ? "README.md" : "README.zh.md";
     const doc = readFileSync(join(root, path), "utf8");
-    assert.ok(files.has(posix.join(dir, other)), path + " has no " + other);
-    assert.ok(doc.includes(`href="${other}"`) || doc.includes(`](${other})`), path + " must link to " + other);
+    if (path === "skills/bitter-lesson/README.md") {
+      assert.ok(!files.has(posix.join(dir, "README.zh.md")), path + " must stay English-only");
+    } else {
+      assert.ok(files.has(posix.join(dir, other)), path + " has no " + other);
+      assert.ok(doc.includes(`href="${other}"`) || doc.includes(`](${other})`), path + " must link to " + other);
+    }
     for (const [, src] of doc.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)) {
       if (!src.includes(":")) assert.ok(files.has(posix.join(dir, src)), path + ": missing " + src);
     }

@@ -29,8 +29,8 @@ When `GOAL.md` is no longer easy to read in full, move distinct outcomes into `.
 
 ## Find the solution
 
-Within the authorized scope and budget, find the solution yourself. Try real alternatives, including the simplest. When special cases pile up, reconsider the approach. Stop exploring when more evidence is unlikely to change the decision.
+Within the authorized scope and budget, find the solution yourself. Try real alternatives, including the simplest. When special cases pile up, reconsider the approach. Stop exploring when more evidence is unlikely to change the decision, but still verify the outcome.
 
-Constrain the result, not the solver. Check actual outcomes, show that checks can fail, and accept valid solutions you did not anticipate. Ask what would still be wrong if every check passed. Let failures change the solution, not the bar.
+Constrain the result, not the solver. Derive checks from the user's goal, not the current implementation or a proxy metric. Make them repeatable where success is objective; otherwise, judge the work itself against the user's intent. Show that checks can fail, and accept valid solutions you did not anticipate. Ask what would still be wrong if every check passed. Let failures change the solution, not the bar.
 
 Report evidence and uncertainty that could change the user's decision.

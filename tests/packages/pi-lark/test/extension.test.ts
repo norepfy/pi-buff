@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -57,9 +57,8 @@ test("loading extension is inert; unconfigured projects never poll or write cred
     await h.commands.get("lark").handler("help", h.ctx);
     assert.match(h.messages.at(-1)!, /\/lark link/);
     assert.deepEqual([...h.tools.keys()], ["lark_push"], "every local Pi has the outbound tool");
-    assert.deepEqual([...h.handlers.keys()], ["session_shutdown", "session_start", "input"]);
     assert.deepEqual(await readdir(cwd), []);
-    await assert.rejects(h.tools.get("lark_push").execute("call", { text: "hello" }, undefined, undefined, h.ctx), /未在监听/);
+    await assert.rejects(h.tools.get("lark_push").execute("call", { text: "hello" }, undefined, undefined, h.ctx), /not listening/);
     await h.commands.get("lark").handler("", h.ctx);
     assert(h.messages.at(-1)?.includes("not connected"));
     assert(h.messages.at(-1)?.includes("stopped"));
@@ -80,14 +79,14 @@ test("outside herdr no setup, listener, push or polling is possible", async (t) 
   try {
     const run = (args: string) => h.commands.get("lark").handler(args, h.ctx);
     await run("link");
-    assert.match(h.messages.at(-1)!, /herdr/);
+    assert.match(h.messages.at(-1)!, /herdr/i);
     assert.deepEqual(h.selections, []);
     assert.deepEqual(await readdir(cwd), []);
     const dir = await prepareState(cwd, ".pi");
     await writePrivateJson(join(dir, "config.json"), linked);
     await h.handlers.get("session_start")({ reason: "startup" }, h.ctx);
     await run("link");
-    await assert.rejects(h.tools.get("lark_push").execute("call", { text: "test" }, undefined, undefined, h.ctx), /herdr/);
+    await assert.rejects(h.tools.get("lark_push").execute("call", { text: "test" }, undefined, undefined, h.ctx), /herdr/i);
     assert.deepEqual(await readPrivateJson(join(dir, "config.json")), linked);
     assert.equal(start.mock.callCount(), 0);
     assert.equal(timers.mock.callCount(), 0);
@@ -110,7 +109,7 @@ test("unbound configs do not poll or start a listener", async (t) => {
     await writePrivateJson(path, unbound);
     await h.handlers.get("session_start")({}, h.ctx);
     assert.equal(timers.mock.callCount(), 0);
-    assert.match(h.messages.at(-1)!, /管理员.*lark link.*扫码/);
+    assert.match(h.messages.at(-1)!, /administrator.*lark link.*scan/);
     assert.equal(start.mock.callCount(), 0);
     assert.equal((await inspectLock(dir)).state, "none");
   } finally {
@@ -173,7 +172,7 @@ test("linked projects automatically elect one listener across launches", async (
     const push = (h: ReturnType<typeof harness>, text: string) =>
       h.tools.get("lark_push").execute("call", { text }, undefined, undefined, h.ctx);
     for (const session of [first, second]) {
-      await assert.rejects(push(session, "界".repeat(21_334)), /过长/);
+      await assert.rejects(push(session, "界".repeat(21_334)), /too long/);
     }
     await push(second, "from non-owner");
     assert.deepEqual(sent, [{ chat: "oc_team", text: "from non-owner" }]);
@@ -185,7 +184,7 @@ test("linked projects automatically elect one listener across launches", async (
       socket.on("connect", () => socket.write(JSON.stringify({ token: "wrong", cwd: endpoint.cwd, appId: endpoint.appId, text: "forged" }) + "\n"));
       socket.on("data", (chunk) => { data += chunk; if (data.includes("\n")) { socket.destroy(); resolve(data); } });
     });
-    assert.match(forged, /推送请求未获授权/);
+    assert.match(forged, /Unauthorized push request/);
     assert.equal((await pushViaOwner(stateDir, cwd, "cli_wrong", "wrong app")).ok, false);
     assert.equal(sent.length, 1, "forged and mismatched requests never send");
     // The limit is on UTF-8 text, not the larger JSON envelope.
@@ -196,7 +195,7 @@ test("linked projects automatically elect one listener across launches", async (
       assert.equal(sent.slice(start).map(s => s.text).join(""), escaped);
     }
     for (let i = sent.length; i < 20; i++) await push(i % 2 ? first : second, `shared ${i}`);
-    await assert.rejects(push(second, "over limit"), /每分钟最多 20/);
+    await assert.rejects(push(second, "over limit"), /20 messages per minute/);
     assert.equal(sent.length, 20, "all local sessions share the controller's push limit");
     await second.commands.get("lark").handler("off", second.ctx);
     assert.match(second.messages.at(-1)!, /lark link/);
@@ -256,7 +255,7 @@ test("startup ignores the old directory and labels both footers by tenant rather
     assert.equal(starts.mock.callCount(), 1);
     await owner.commands.get("lark").handler("", owner.ctx);
     assert.ok(owner.messages.at(-1)!.includes(`Storage: ${dir}`));
-    owner.ctx.ui.confirm = async () => true;
+    owner.ctx.ui.select = async (_title, choices) => choices.at(-1);
     owner.ctx.ui.custom = (async () => config) as typeof owner.ctx.ui.custom;
     t.mock.method(globalThis, "fetch", async () => Response.json({ code: 21001 }));
     await owner.commands.get("lark").handler("link", owner.ctx);
@@ -335,7 +334,7 @@ test("running Pis take over listening when the owner exits", async (t) => {
       !!await readPrivateJson(join(dir, "push-endpoint.json")).catch(() => undefined));
     await b.tools.get("lark_push").execute("call", { text: "after takeover" }, undefined, undefined, b.ctx);
     assert.deepEqual(sent, ["after takeover"]);
-    assert(![b, c].some((h) => h.messages.some((m) => /已有正在运行或身份未确认|正在恢复控制端/.test(m))), "losing the race is silent");
+    assert(![b, c].some((h) => h.messages.some((m) => /already running or ownership unverified|Controller recovery in progress/.test(m))), "losing the race is silent");
     await Promise.all([b,c].map(h => h.handlers.get("session_shutdown")({}, h.ctx)));
     await waitFor(() => [b, c].every((h) => h.statuses.at(-1) === undefined));
     await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -359,11 +358,9 @@ test("status reports a project lock held by another controller instance", async 
   } finally { await unlock(); await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("local configuration goes straight to a QR after one request, with no model, menu or preflight", async (t) => {
+test("ordinary chat stays in Pi; /lark link opens the QR directly", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "lark-quick-"));
   const h = harness(cwd);
-  const input = h.handlers.get("input");
-  const event = { source: "interactive", text: "配置lark bot" };
   const requests = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     assert.equal(new URLSearchParams(String(init.body)).get("action"), "begin");
     return Response.json({ device_code: "device", verification_uri_complete: "https://open.feishu.cn/connect" });
@@ -376,22 +373,41 @@ test("local configuration goes straight to a QR after one request, with no model
     } }, {}, {}, resolve);
   })) as typeof h.ctx.ui.custom;
   try {
-    for (const ignored of [{ source: "rpc" }, { source: "extension" }, { images: [{}] },
-      { text: "如何配置 Lark bot？" }, { text: "不要配置飞书机器人" }, { text: "配置lark bot 的代码放在哪里" }]) {
-      assert.equal(await input({ ...event, ...ignored }, h.ctx), undefined);
-    }
-    assert.equal(await input(event, { ...h.ctx, isProjectTrusted: () => false }), undefined);
+    const chat = { source: "interactive", text: "Set up Lark Bot" };
+    const result = await h.handlers.get("input")?.(chat, h.ctx);
+    assert.equal(result?.action ?? "continue", "continue");
     assert.equal(requests.mock.callCount(), 0);
-    for (const text of ["配置lark bot", "请帮我配置一下飞书机器人", "Set up Lark Bot"]) {
-      qr = "";
-      const before = requests.mock.callCount();
-      assert.deepEqual(await input({ ...event, text }, h.ctx), { action: "handled" });
-      assert.equal(requests.mock.callCount() - before, 1);
-      assert.match(qr, /[▀▄█]/);
-      assert.match(qr, /open\.feishu\.cn/);
-      assert.deepEqual(h.selections, []);
-      assert.equal((await inspectLock(join(cwd, ".pi/lark"))).state, "none");
-    }
+    assert.deepEqual(await readdir(cwd), []);
+
+    await h.commands.get("lark").handler("link", h.ctx);
+    assert.equal(requests.mock.callCount(), 1);
+    assert.match(qr, /[▀▄█]/);
+    assert.match(qr, /open\.feishu\.cn/);
+    assert.deepEqual(h.selections, []);
+    assert.equal((await inspectLock(join(cwd, ".pi/lark"))).state, "none");
+  } finally {
+    await h.handlers.get("session_shutdown")({}, h.ctx);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("cancelling a relink leaves an existing project untouched", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "lark-relink-cancel-"));
+  const h = harness(cwd);
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("cancel must not start authorization"));
+  const start = t.mock.method(LarkTransport.prototype, "start", async () => {});
+  h.ctx.ui.select = async (_title, choices) => choices[0];
+  try {
+    const path = join(cwd, ".pi/lark/config.json");
+    await writePrivateJson(path, linked);
+    await chmod(path, 0o640);
+    await h.commands.get("lark").handler("link", h.ctx);
+    assert.equal((await stat(path)).mode & 0o777, 0o640);
+    assert.deepEqual(await readPrivateJson(path, false), linked);
+    assert.deepEqual(await readdir(join(cwd, ".pi")), ["lark"]);
+    assert.deepEqual(await readdir(join(cwd, ".pi/lark")), ["config.json"]);
+    assert.equal(fetch.mock.callCount(), 0);
+    assert.equal(start.mock.callCount(), 0);
   } finally {
     await h.handlers.get("session_shutdown")({}, h.ctx);
     await rm(cwd, { recursive: true, force: true });
@@ -406,8 +422,14 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
   const dialogs: string[] = [];
   const starts = t.mock.method(LarkTransport.prototype, "start", async () => {});
   t.mock.method(LarkTransport.prototype, "stop", async () => {});
-  h.ctx.ui.select = async () => assert.fail("QR setup must not prompt for the app type");
-  h.ctx.ui.confirm = async (title, body) => { if (!title.startsWith("Reconnect") && !title.startsWith("Enable remote")) dialogs.push(body); return true; };
+  let approveLink = false;
+  h.ctx.ui.select = async (title, choices, options) => {
+    assert.match(title, /Reconnect or replace|remote code execution/);
+    assert.equal(options?.blockedKind, "permission");
+    assert.ok(options.signal && !options.signal.aborted);
+    return approveLink ? choices.at(-1) : choices[0]; // Enter accepts Pi's first item.
+  };
+  h.ctx.ui.confirm = async (_title, body) => { dialogs.push(body); return true; };
   h.ctx.ui.custom = (async (factory: any) => new Promise<unknown>((resolve) => {
     let component: any;
     const check = () => {
@@ -425,7 +447,7 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
   let clockOffset = 0;
   const now = Date.now;
   t.mock.method(Date, "now", () => now() + clockOffset);
-  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+  const fetchMock = t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
     const action = new URLSearchParams(String(init.body)).get("action");
     if (action === "begin") return Response.json({ device_code: "device", verification_uri_complete: "https://open.feishu.cn/connect" });
     if (action === "poll") return Response.json({ client_id: "cli_test", client_secret: "private-secret", user_info: { open_id: scanner } });
@@ -437,15 +459,12 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
       .map((scope_name) => ({ scope_name, scope_type: "tenant", grant_status: 1 })) } });
   });
   try {
-    const confirm = h.ctx.ui.confirm;
-    h.ctx.ui.confirm = async (title) => {
-      assert.match(title, /remote code execution/);
-      return false;
-    };
-    await h.commands.get("lark").handler("link", h.ctx);
-    await assert.rejects(readPrivateJson(join(cwd, ".pi/lark/config.json")), /ENOENT/);
+    const link = () => h.commands.get("lark").handler("link", h.ctx);
+    const configPath = join(cwd, ".pi/lark/config.json");
+    await link();
+    assert.deepEqual(await readdir(cwd), [], "default remote execution choice must not write project state");
     assert.equal(starts.mock.callCount(), 0);
-    h.ctx.ui.confirm = confirm;
+    approveLink = true;
     let expectedStarts = 0;
     for (const phase of ["unbound", "granted", "granted-again", "missing", "granted-after-missing", "unknown", "policy", "granted-after-policy"]) {
       state = phase;
@@ -457,15 +476,15 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
         assert.match(dialogs[0]!, /https:\/\/open.feishu.cn\/connect\?/);
         assert.match(h.messages.at(-1)!, /scope-apply/);
       }
-      if (state === "unknown") assert.match(h.messages.at(-1)!, /无法确认机器人权限/);
+      if (state === "unknown") assert.match(h.messages.at(-1)!, /Could not verify bot permissions/);
       if (state === "policy") {
         const warning = h.messages.at(-1)!;
         assert.match(warning, /21001/);
         assert.match(warning, /https:\/\/open\.feishu\.cn\/app\/cli_test/);
-        assert.match(warning, /安全设置/);
-        assert.match(warning, /豆包.*切换.*飞书/);
+        assert.match(warning, /security settings/);
+        assert.match(warning, /Doubao.*switch.*Feishu/);
         assert.match(warning, /\/lark link/);
-        assert.match(warning, /无需提供 App Secret/);
+        assert.match(warning, /Do not share the App Secret/);
       }
       assert.equal(h.statuses.at(-1), phase === "unbound" ? undefined : ["missing", "policy"].includes(state) ? "🥚 Feishu" : "🐥 Feishu", phase);
       assert(![...h.messages, ...dialogs].join("\n").includes("private-secret"));
@@ -474,24 +493,36 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
       assert.equal(stored.adminId, phase === "unbound" ? undefined : "ou_admin");
       assert(!("enabled" in stored));
       assert.deepEqual(stored.allowlist, []);
-      if (phase === "unbound") assert.match(h.messages.at(-1)!, /管理员.*lark link.*扫码/);
+      if (phase === "unbound") assert.match(h.messages.at(-1)!, /administrator.*lark link.*scan/);
       if (phase !== "unbound" && phase !== "policy") expectedStarts++;
       assert.equal(starts.mock.callCount(), expectedStarts, phase);
+      if (phase === "granted") {
+        const requests = fetchMock.mock.callCount();
+        const lock = await readPrivateJson(join(cwd, ".pi/lark/controller.lock"));
+        approveLink = false;
+        await link();
+        await link();
+        assert.equal(fetchMock.mock.callCount(), requests, "default reconnect choice must not open the QR flow");
+        assert.deepEqual(await readPrivateJson(configPath), stored);
+        assert.deepEqual(await readPrivateJson(join(cwd, ".pi/lark/controller.lock")), lock);
+        assert.equal(starts.mock.callCount(), expectedStarts);
+        approveLink = true;
+      }
       if (phase === "missing" || phase === "policy") {
         // Only missing scopes can be fixed by waiting for a late approval.
         await h.commands.get("lark").handler("", h.ctx);
         const details = h.messages.at(-1)!;
-        assert.match(details, phase === "policy" ? /🥚 .*21001/ : /🥚 应用权限尚未就绪/);
+        assert.match(details, phase === "policy" ? /🥚 .*21001/ : /🥚 App permissions pending/);
         assert.match(details, phase === "policy" ? /Listener: stopped/ : /Listener: enabled in this pi/);
         const messages = h.messages.length;
         state = "granted";
         clockOffset += 60_000;
         if (phase === "policy") {
-          assert.doesNotMatch(details, /后台自动复查中/);
+          assert.doesNotMatch(details, /checking in the background/);
           await h.handlers.get("session_start")({ reason: "resume" }, h.ctx);
           assert.equal(h.statuses.at(-1), "🥚 Feishu");
         } else {
-          assert.match(details, /后台自动复查中/);
+          assert.match(details, /checking in the background/);
           await waitFor(() => h.statuses.at(-1) === "🐥 Feishu");
         }
         assert.equal(starts.mock.callCount(), expectedStarts);
@@ -516,7 +547,7 @@ test("untrusted project commands are rejected and unknown commands show help", a
   const h = harness("/does-not-exist");
   h.ctx.isProjectTrusted = () => false;
   await h.commands.get("lark").handler("link", h.ctx);
-  assert(h.messages.at(-1)?.includes("请先信任当前项目"));
+  assert(h.messages.at(-1)?.includes("Trust this project"));
   await h.commands.get("lark").handler("unknown", h.ctx);
   assert(h.messages.at(-1)?.includes("/lark link"));
 });
@@ -563,7 +594,7 @@ test("21001 pauses automatic requests until relink; a scopes-only denial does no
     return Response.json({ code: 0, data: { scopes } });
   });
   const resume = () => h.handlers.get("session_start")({ reason: "resume" }, h.ctx);
-  h.ctx.ui.confirm = async () => true;
+  h.ctx.ui.select = async (_title, choices) => choices.at(-1);
   h.ctx.ui.custom = (async () => config) as typeof h.ctx.ui.custom;
   const relink = () => h.commands.get("lark").handler("link", h.ctx);
   try {
@@ -584,8 +615,8 @@ test("21001 pauses automatic requests until relink; a scopes-only denial does no
     assert.equal(h.statuses.at(-1), "🥚 Feishu");
     await h.commands.get("lark").handler("", h.ctx);
     assert.match(h.messages.at(-1)!, /Listener: enabled in this pi/);
-    assert.match(h.messages.at(-1)!, /查询应用权限.*21001/);
-    assert.doesNotMatch(h.messages.at(-1)!, /访问令牌|private-secret|后台自动复查中/);
+    assert.match(h.messages.at(-1)!, /App permission check.*21001/);
+    assert.doesNotMatch(h.messages.at(-1)!, /access token|private-secret|checking in the background/);
     offset += 3_600_000;
     await resume();
     assert.equal(checks.mock.callCount(), 2, "scope policy denials are not polled either");
@@ -617,13 +648,13 @@ test("a failed last check in the QR dialog keeps pending grants; a later 21001 s
     }
     return Response.json({ code: 0, data: { scopes: [] } });
   });
-  h.ctx.ui.confirm = async () => true;
+  h.ctx.ui.select = async (_title, choices) => choices.at(-1);
   let first = true;
   h.ctx.ui.custom = (async (factory: any) => {
     if (first) { first = false; return linked; }
     return new Promise(resolve => {
       const component = factory({ requestRender() {
-        if (component.render(400).join("\n").includes("暂时无法查询权限")) component.handleInput("\x1b");
+        if (component.render(400).join("\n").includes("Permission check unavailable")) component.handleInput("\x1b");
       } }, {}, {}, resolve);
       component.handleInput("\r");
     });
@@ -654,9 +685,9 @@ test("repeated startup failures notify once, then recover without flooding the t
   t.mock.method(LarkTransport.prototype, "start", async function (this: any) {
     attempts++;
     if (repaired) return;
-    this.onError(new Error("Lark 接口请求失败，请检查网络与应用权限。"));
-    this.onError(new Error("无法启动 Lark 连接，请检查网络及应用凭据。"));
-    throw new Error("无法启动 Lark 连接，请检查网络及应用凭据。");
+    this.onError(new Error("Lark API request failed. Check the network and app permissions."));
+    this.onError(new Error("Could not start the Lark connection. Check the network and app credentials."));
+    throw new Error("Could not start the Lark connection. Check the network and app credentials.");
   });
   t.mock.method(LarkTransport.prototype, "stop", async () => {});
   try {
@@ -664,9 +695,9 @@ test("repeated startup failures notify once, then recover without flooding the t
     await writePrivateJson(join(dir, "config.json"), linked);
     await h.handlers.get("session_start")({}, h.ctx);
     await waitForAsync(async () => attempts >= 2 && (await inspectLock(dir)).state === "none");
-    const errors = () => h.messages.filter(message => /无法启动 Lark|Lark 机器人操作失败/.test(message));
+    const errors = () => h.messages.filter(message => /Could not start the Lark|Lark bot operation failed/.test(message));
     assert.equal(errors().length, 1, "one persistent failure must not flood the UI");
-    h.ctx.ui.confirm = async () => true;
+    h.ctx.ui.select = async (_title, choices) => choices.at(-1);
     h.ctx.ui.custom = (async () => linked) as typeof h.ctx.ui.custom;
     const scopes = new URL(permissionInstructions({ ...linked, brand: "feishu" }).split("\n")[1]!)
       .searchParams.get("scopes")!.split(",").map(scope_name => ({ scope_name, grant_status: 1 }));

@@ -211,7 +211,7 @@ def notify_arrival(kind: str, count: int) -> None:
     if not count or os.environ.get("AGENT_LINK_NOTIFY") == "0":
         return
     title = "agent-link"
-    body = f"收到 {count} 个文件" if kind == "file" else "收到新消息"
+    body = f"Files received: {count}" if kind == "file" else "New message"
     if shutil.which("notify-send"):
         cmd = ["notify-send", title, body]
     elif sys.platform == "darwin" and shutil.which("osascript"):
@@ -539,8 +539,8 @@ def save_meta(f: dict, *, moving: tuple[str, int] | None = None) -> None:
 
 def default_message(link: str, note: str = "") -> str:
     task = " ".join(note.split()).rstrip("。！？!?")
-    extra = f"（{task}）" if task else ""
-    return f"请打开链接，向对面 AI 投递消息或文件{extra}：{link}"
+    extra = f" ({task})" if task else ""
+    return f"Send a message or file to the other AI{extra}: {link}"
 
 
 def instructions_markdown(state: Session) -> str:

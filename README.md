@@ -10,12 +10,14 @@
 </p>
 
 <p align="center">
-  <img src="assets/workflow.svg" alt="Typical pi-buff workflow: Set GOAL.md, discuss and split with agent-delegation, run /goal, verify with pi-wake and pi-browse, cross-review with Claude and agy before pushing." width="100%">
+  <a href="assets/workflow.svg"><img src="assets/workflow.svg" alt="Use bitter-lesson to maintain GOAL.md. The main Pi session, super, delegates work, collects results and verifies delivery. Request hourly updates in a Lark DM: pi-wake wakes super and pi-peer relays progress back to the Lark session. Long context, web and browser tools, and cross-device messaging support the work." width="100%"></a>
 </p>
 
-Define `GOAL.md` with [bitter-lesson](skills/bitter-lesson/SKILL.md), collaborate with Claude/agy via [agent-delegation](skills/agent-delegation/README.md), then kick off `/goal`:
+**At your desk**, use [bitter-lesson](skills/bitter-lesson/SKILL.md) to write `GOAL.md` and update it as requirements change. Run `/peer name super` in your main Pi session, then ask:
 
-> `/goal` Work against `GOAL.md`. Align with Claude first, prove before/after gains with tests, and get Claude + agy cross-review before pushing.
+> Read `GOAL.md`. Have Claude implement the changes while agy writes the tests. Check both results against each requirement, fix any gaps, and retest.
+
+**On your phone**, DM the Lark bot as its admin: “Have super send progress here every hour until the work is done.”
 
 ## Quick start
 
@@ -24,29 +26,33 @@ Run `npx pibuff` or `bunx pibuff` in your project (requires Node.js 22.20+ and G
 > [!IMPORTANT]
 > Project extension changes pass `--approve` to Pi, trusting project files for that command. Use trusted projects only. Read the [pi-browse trust boundary](https://github.com/norepfy/pi-browse#readme) before connecting signed-in Chrome.
 
-Install the workflow bundle above (Pi 1.10+, Chrome 120+, Python 3.8+):
+Install the components in the diagram (Pi 1.10+, Python 3.8+). Omit any you don’t need:
 
 ```sh
-npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-compact pi-browse
+npx pibuff --skill bitter-lesson agent-delegation agent-link \
+  --package pi-peer pi-wake pi-compact pi-lark pi-search pi-browse
 ```
 
-Pick a scope, confirm, run `/reload` (or restart Pi), then run `/setup-browse`. *(Add `--prompt audit-agent-context reduce-architecture-entropy` for optional context and architecture reviews.)*
+Choose a scope, confirm, then run `/reload` in Pi. Delegation needs Herdr or Tern. For Lark, run `/lark link` in Herdr in a trusted project. For Chrome 120+, run `/setup-browse`. Public inboxes across machines need `cloudflared`.
+
+*Add `--prompt audit-agent-context reduce-architecture-entropy` for optional context and architecture reviews.*
 
 <details>
 <summary>CLI examples, paths, and update caveats</summary>
 
 - **Paths:** Skills → `.agents/skills/` or `~/.agents/skills/`. Prompts & extensions → `.pi/` or `~/.pi/agent/` (override: `PI_CODING_AGENT_DIR`).
 - **Examples:** `npx pibuff --help` · `npx pibuff@latest check` · `npx pibuff@latest update`
+- **Interactive:** Install and uninstall confirmation defaults to No. No updates are selected by default.
 - **Non-TTY:** `update` needs `-y`; installs need `-p`/`--project` or `-g`/`--global`, `-y`, and selectors.
 - **Scopes & updates:** `check` is read-only. `update` checks first and lists only available or interrupted updates. Both scan Project and Global unless narrowed with `-p`, `-g`, or selectors.
 - **Pinned CLI vs upstream:** Even `--help` refreshes the catalog via Git. Pinning `pibuff` pins the CLI, not resources. If refresh fails, the CLI warns and uses a verified local cache, skipping prompt updates. Without a usable cache it reports an error.
-- **Skills & prompts:** Skills use `npx skills`. Prompt updates are opt-in (pass `--prompt` or select interactively to overwrite local copies); bulk `update -y` skips them.
+- **Skills & prompts:** `npx skills` handles skill installs and updates. Reinstalling may replace local edits. Prompt updates are opt-in (pass `--prompt` or select interactively to overwrite local copies); bulk `update -y` skips them.
 - **Extensions:** Managed by `pi install`/`remove`/`update`. Project actions pass `--approve` (including `update -y`). Pi updates may discard local changes and install dependencies.
 - **From source:** `npm ci && node /path/to/pi-buff/cli/pibuff.mjs`
 
 </details>
 
-## Extensions (9)
+## Extensions (8)
 
 Instead of `pibuff` (Git), you can install extensions directly from npm as `npm:pi-buff-<suffix>` (e.g., `pi install npm:pi-buff-peer`; extensions only, not skills; choose one source per extension and remove the old one first in its original scope before switching).
 
@@ -56,7 +62,6 @@ Instead of `pibuff` (Git), you can install extensions directly from npm as `npm:
 | <img src="assets/pi-codex.png" width="36" height="36" alt=""> | [pi-codex](https://github.com/norepfy/pi-codex) | Codex limits and resets |
 | <img src="assets/pi-compact.png" width="36" height="36" alt=""> | [pi-compact](https://github.com/norepfy/pi-compact) | Local checkpoints and recall (zero model calls) |
 | <img src="assets/pi-footer.png" width="36" height="36" alt=""> | [pi-footer](https://github.com/norepfy/pi-footer) | Responsive terminal footer |
-| <img src="assets/pi-goal.png" width="36" height="36" alt=""> | [pi-goal](https://github.com/norepfy/pi-goal) | Keep pushing a `/goal`; Esc to stop |
 | <img src="assets/pi-lark.png" width="36" height="36" alt=""> | [pi-lark](https://github.com/norepfy/pi-lark) | Feishu / Lark bot (trusted projects only) |
 | <img src="assets/pi-peer.png" width="36" height="36" alt=""> | [pi-peer](https://github.com/norepfy/pi-peer) | Message local Pi sessions by name, even from an unnamed session |
 | <img src="assets/pi-search.png" width="36" height="36" alt=""> | [pi-search](https://github.com/norepfy/pi-search) | Web search, pages, and PDFs (`/setup-search`) |
@@ -68,19 +73,15 @@ Instead of `pibuff` (Git), you can install extensions directly from npm as `npm:
 | --- | --- | --- |
 | <img src="assets/agent-delegation.png" width="36" height="36" alt=""> | [agent-delegation](skills/agent-delegation/README.md) | Delegate in Herdr or Tern (Bun or Node.js 22.19+) |
 | <img src="assets/agent-link.png" width="36" height="36" alt=""> | [agent-link](skills/agent-link/README.md) | Cross-device deposit inbox (Python 3 + `cloudflared`) |
-| <img src="assets/bilibili-download.png" width="36" height="36" alt=""> | [bilibili-download](skills/bilibili-download/SKILL.md) | Download accessible Bilibili videos as MP4 (Python 3) |
+| <img src="assets/bilibili-download.png" width="36" height="36" alt=""> | [bilibili-download](skills/bilibili-download/SKILL.md) | Download accessible Bilibili videos as MP4 (Python 3 + FFmpeg) |
 | <img src="assets/bitter-lesson.png" width="36" height="36" alt=""> | [bitter-lesson](skills/bitter-lesson/SKILL.md) | Test assumptions against project goals |
 | <img src="assets/transcribe.png" width="36" height="36" alt=""> | [transcribe](skills/transcribe/SKILL.md) | Cloud ASR via Doubao IME (Python 3 + FFmpeg; uploads audio) |
 
 Single skill: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skills ...`).
 
-## Works well together
+## How updates reach Lark
 
-`pi-peer` brings review replies to the session. `pi-wake` notifies it when background work finishes. The agent can act on these inputs without restarting a stopped `/goal`.
-
-<p align="center">
-  <a href="assets/integrations.svg"><img src="assets/integrations.svg" alt="Optional goal workflow: bitter-lesson, GOAL.md and pi-goal. pi-lark and pi-peer support admin DMs. Peer replies and pi-wake events reach the Pi session without restarting a goal. agent-delegation and agent-link can notify via pi-wake. pi-codex can read balances via pi-browse, and pi-compact retains extension history." width="100%"></a>
-</p>
+The admin DM session sends your request to `super` through `pi-peer`. Every hour, `pi-wake` wakes `super` to report on the same thread. The Lark session sends that update to the original DM with `lark_reply`. Task completion can also wake `super` to collect results, but the notification itself is not forwarded.
 
 <a name="session-entry"></a>
 <details>
@@ -88,9 +89,8 @@ Single skill: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skil
 
 `pi-lark` offers this event for admin DMs. `pi-peer` can use any trusted provider that follows the same contract. Local peer messaging and ordinary bot replies work independently.
 
-- **Bind.** The host sets `PI_SESSION_ENTRY=managed` before launching Pi. On each `session_start`, the provider calls `pi.events.emit("pi:session-entry", { ctx, current })`. Match by `ctx.sessionManager` in either load order. In managed mode, no matching event means no access, not local privileges.
-- **Identify.** Call `current()` before any asynchronous work. It throws outside a live request. The returned object binds `input` (the sender’s own plain text, or an empty string), `signal` (an `AbortSignal` for cancellation) and optional opaque string IDs `turn` and `previous`. Only supply `previous` for adjacent plain inputs from the same sender and chat. Never infer it from history.
-- **Authorize.** On that object, `await authorize(preview?, signal?)` rechecks access. A preview string requires explicit approval for just that action. On rejection, cancellation or a changed request, do not act.
+- **Bind.** The host sets `PI_SESSION_ENTRY=managed` before launching Pi. On each `session_start`, the provider calls `pi.events.emit("pi:session-entry", { ctx, current })`. Match by `ctx.sessionManager` in either load order. Without a matching event, managed sessions (including delegated Pi sessions) have no peer access. They never fall back to local privileges.
+- **Check access.** Call `current()` before any asynchronous work. It throws outside a live request. The returned object exposes a cancellation `signal`. Call `await authorize(preview?, signal?)` on it to recheck access. Include a preview only when the action requires explicit approval, such as changing a peer name. Do not act after rejection, cancellation or a request change.
 - **Reply.** Optional `receipt(text)` reports progress in the live turn. Call `const reply = defer()` while it is live, then `await reply(text, signal)` once for the matching final result. The provider checks access again and sends only to the original chat. This grants no tool permissions.
 
 </details>

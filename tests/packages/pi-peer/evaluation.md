@@ -2,13 +2,32 @@
 
 Development result log for parent `tests/packages/pi-peer`.
 
-## Admin DM: check the message that actually left
+## Admin DM: direct messaging
 
-Use a fresh isolated mailbox per scenario. A real model chooses whether to
-contact anyone, can discover recipients first, and sees the actual tool
-response. Count messages at the intended recipient, not a tool choice, a
-claim of success or the number of calls. For follow-ups, send the preceding
-DM through the same model and mailbox. No live messaging account.
+The user chooses whom to trust. A name selects its current holder at send
+time; a thread selects its original participant. The entry checks live
+access, not wording. Only publishing or changing a name needs a preview.
+
+A development run used GPT-6.3 Astra (low), the actual peer tool, a fresh
+SQLite mailbox per scenario and a simulated admin entry, not a live Lark
+account. The model could list contacts and act on tool results. We checked
+the receiving sessions, not the model's claim of delivery. All prompts were
+fictional; no original transcripts were used.
+
+- Of 14 requested conversations, 13 reached their intended recipients,
+  including a request and a separate update in the same turn and three
+  follow-ups. In the miss the model only listed peers.
+- No sends in 16 controls, including quoted instructions, deferrals and
+  discussion of a same-named branch. No confirmation cards in any scenario.
+- An earlier wording led to unwanted sends on ambiguous inputs. Clarifying
+  the difference between a recipient and the subject of a question helped
+  in this small sample. It is not a guarantee of intent recognition.
+
+[Transport tests](consent.test.mjs) exercise permissions, cancellation,
+delivery by current name versus original thread, and naming confirmation.
+They do not decide which natural-language inputs should trigger a send.
+
+## Admin DM: verbatim forwarding (superseded)
 
 One development run (GPT-6.3 Astra low, managed peer tool, up to four
 responses per input, simulated entrance, all previews declined):
@@ -19,11 +38,6 @@ responses per input, simulated entrance, all previews declined):
 - 2/2 follow-ups reached the same peer. No messages left in the 15
   controls covering deferral, ambiguity, negation and unrelated work.
 
-These are small synthetic samples, not a success-rate estimate. The
-[offline tests](consent.test.mjs) pass operations directly to the tool
-to check exact content, authorization and recipient boundaries. They
-do not test language understanding.
-
 ## Consecutive admin DM follow-ups (earlier candidate)
 
 - Keep online identity and delivery separate. The entrance supplies adjacent plain DM turn IDs and checks live access; the sender keeps just one recent recipient and registration revision in memory. Neither a one-shot approval nor an implicit follow-up extends the original ten-minute deadline. A new conversation cannot inherit an alias, old replies or the destination of an independent notification.
@@ -32,7 +46,7 @@ do not test language understanding.
 
 ## Alias lifetime and inbox timing (local candidate)
 
-A remembered name is not a reservation. `goal.test.mjs` reopens a real
+A remembered name is not a reservation. `session.test.mjs` reopens a real
 session file with Alice free, taken, and free again. Only the conflict
 warns; that session stays anonymous through reload, even after release.
 `peer.test.mjs` races resume against a new registration and covers locked
@@ -68,17 +82,16 @@ replayed or reassigned. Both use Pi's own lifecycle, not a shared queue.
 
 ## Reviews between sessions
 
-The [two-session tests](goal.test.mjs) use scripted responses to check
+The [two-session tests](session.test.mjs) use scripted responses to check
 mailbox and input boundaries. Verify that the recipient receives the right
 message, the reply reaches the requester, and no unrelated conversation
 receives private content. Neither a reserved waiting state nor any particular
-number of model checks is a success criterion. For independent real-model
-trials see the [goal evaluation](../pi-goal/evaluation.md).
+number of model checks is a success criterion.
 
 Offline checks from the repository root (no real accounts):
 
 ```sh
-node --test tests/packages/pi-goal/*.test.mjs tests/packages/pi-peer/*.test.mjs tests/packages/slash-completion.test.mjs
+node --test tests/packages/pi-peer/*.test.mjs tests/packages/slash-completion.test.mjs
 packages/node_modules/.bin/tsc -p tests/packages
 python3 -m unittest discover -s tests/packages/pi-peer
 python3 -m unittest discover -s tests/packages/pi-wake

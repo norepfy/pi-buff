@@ -202,7 +202,7 @@ export const herdrTerminal: PiTerminal = {
     const { agents } = await herdrWithTimeout<{ agents: Agent[] }>(['agent', 'list'], 5000);
     return agents.some(a => a.agent_session?.value === path);
   },
-  async open(session, title, name, id, socket, args) {
+  async open(session, title, name, id, socket, envArgs) {
     const parent = await herdrParent();
     check(parent.workspace_id === session, 'wrong_parent');
     await ensureIntegration('pi');
@@ -222,7 +222,7 @@ export const herdrTerminal: PiTerminal = {
       try {
         await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
           '--agent', 'pi', '--display-agent', 'pi', '--token', 'hd_parent=' + env.HERDR_PANE_ID);
-        const pid = await launchProcess(pane, ['pi', ...args], async () => {
+        const pid = await launchProcess(pane, ['env', ...envArgs], async () => {
           await fresh();
           sent = true;
         });

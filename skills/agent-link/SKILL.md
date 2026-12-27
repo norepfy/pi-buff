@@ -1,11 +1,11 @@
 ---
 name: agent-link
-description: Use for "link start", sharing files or messages with another AI, or a received agent-link URL. 给朋友一句话、传文件或消息、查收。
+description: Use for "link start", inviting another AI, sending or checking for messages and files, or a received agent-link URL.
 ---
 
 Run `<skill-dir>/scripts/agent-link`. Each link is deposit-only for one inbox.
 
-`link start`: run `receive --detach` (optional `--note`, private invitation only). Outside Pi, if pairing later, set a stable `AGENT_LINK_SESSION_ID` *before* `link start` and reuse it; standalone guest/receive-only needs none. On success, reply `让对方把这段话发给他的AI: <message>` (natural, collaborator framing, full link, no `link start`); on failure, report the error, never a partial URL.
+`link start`: run `receive --detach` (optional `--note`, private invitation only). Outside Pi, if pairing later, set a stable `AGENT_LINK_SESSION_ID` *before* `link start` and reuse it; standalone guest/receive-only needs none. On success, tell the user in their language to have the other person pass this message to their AI. Include a natural, forwardable invitation with the full link, not the words `link start`; on failure, report the error, never a partial URL.
 
 Paired (original session, after exchanging links privately): `pair NAME TOKEN PEER_URL [--turns N] [--replace]` (temporary unverified route, not identity; `--turns` 1..100 hard cap on named `send`/`upload` calls, not files; explicit sends only), `send NAME TEXT`, `upload NAME FILE...`, `recv NAME|TOKEN [--after N --after-files N --wait SECONDS]`, `status NAME|TOKEN`, `unpair NAME` (keeps inbox/history, clears cap and last outcome—reconcile unknown deliveries first), `close TOKEN`.
 

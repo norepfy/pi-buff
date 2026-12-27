@@ -63,8 +63,8 @@ test("the picker sees both scopes, legacy Pi skills and external installs withou
   write(legacy, "original");
   write(join(global.agents, "skills/demo"), "original");
   assert.match(resourceLabel(skill, scopes), /\[project, ext\] \[global, ext\]/);
-  assert.equal(await install(skill, local), "unchanged");
-  assert.equal(await install(skill, global), "unchanged");
+  assert.deepEqual(picker([skill], scopes, local).initialValues, []);
+  assert.deepEqual(picker([skill], scopes, global).initialValues, []);
   assert.deepEqual(readdirSync(project), [".pi"]);
   assert.ok(!existsSync(target));
   assert.ok(!existsSync(global.dir));
@@ -80,13 +80,14 @@ test("skill discovery reads ownership, not versions, hashes or local edits", asy
   save();
   assert.equal(installation(skill, local).status, "installed");
   assert.equal(installation(skill, local).managed, true);
-  assert.equal(await install(skill, local), "unchanged");
-  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
+  assert.equal(await install(skill, local), "installed");
+  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "original");
   for (const source of ["norepfy/pi-kit", "other/repo"]) {
     demo.source = source;
     save();
-    await assert.rejects(install(skill, local), /different source/);
-    assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
+    assert.equal(installation(skill, local).status, "different source");
+    assert.equal(await install(skill, local), "installed");
+    assert.equal(installation(skill, local).managed, true);
   }
 });
 
@@ -122,8 +123,9 @@ test("configured paths and filtered Git packages are recognized before a mixed i
   const pkg = { kind: "packages", name: "pi-wake", source: "git:github.com/norepfy/pi-wake" };
   const settings = JSON.stringify({ skills: ["../skills/demo/SKILL.md"], packages: [{ source: pkg.source, skills: [] }] });
   writeFileSync(join(local.dir, "settings.json"), settings);
-  assert.equal(await install(skill, local), "unchanged");
-  assert.ok(!existsSync(target));
+  assert.equal(await install(skill, local), "installed");
+  assert.ok(existsSync(target));
+  assert.equal(readFileSync(join(project, "skills/demo/SKILL.md"), "utf8"), "original");
   assert.equal(await install(pkg, local), "skipped: already registered");
   assert.equal(readFileSync(join(local.dir, "settings.json"), "utf8"), settings);
   writeFileSync(join(local.dir, "settings.json"), JSON.stringify({ packages: [{ source: pkg.source, extensions: [] }] }));
@@ -143,7 +145,6 @@ test("skill discovery descends into categories but stops at a parent SKILL.md", 
   assert.deepEqual(picker([skill], scopes, global).initialValues, []);
   assert.equal(picker([skill], scopes, global).options.Skills[0].tinted, true);
   assert.equal(installation(skill, local).path, path);
-  assert.equal(await install(skill, local), "unchanged");
   await assert.rejects(uninstall(skill, local), /Externally managed/);
   assert.ok(!existsSync(target));
   writeFileSync(join(group, "SKILL.md"), "parent");

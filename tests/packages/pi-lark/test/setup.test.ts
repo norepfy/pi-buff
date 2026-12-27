@@ -29,10 +29,10 @@ test("malformed registration cannot replace a working bot", async () => {
     : { client_id: "invalid", client_secret: "private-secret" });
   const result = await connectBot(context(text => {
     rendered = text;
-    if (text.includes("授权失败")) controller.abort();
+    if (text.includes("Authorization failed")) controller.abort();
   }), controller.signal);
   assert.equal(result, undefined);
-  assert.match(rendered, /授权失败/);
+  assert.match(rendered, /Authorization failed/);
   assert.doesNotMatch(rendered, /private-secret/);
 });
 
@@ -46,8 +46,8 @@ test("new and existing bot setup use QR only, forwarding a verified scanner when
     const result = await connectBot(context((text) => { rendered = text; }), new AbortController().signal);
     assert.deepEqual(result, { appId: "cli_test", appSecret: "private-secret", brand: "feishu",
       ...(adminId ? { adminId } : {}) });
-    assert.match(rendered, /扫码创建或连接机器人/);
-    assert.match(rendered, /管理员/);
+    assert.match(rendered, /create or connect a bot/);
+    assert.match(rendered, /administrator/);
     assert(!rendered.includes("createOnly=true"));
     assert.doesNotMatch(rendered, /private-secret/);
   }
@@ -132,7 +132,7 @@ test("rechecks after a failed device flow, reports safe diagnostics and clears t
   component.handleInput("\r");
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(diagnostics, [{ stage: "token", code: 12345 }]);
-  assert.match(screen, /暂时无法查询权限/);
+  assert.match(screen, /Permission check unavailable/);
   assert.doesNotMatch(screen + JSON.stringify(diagnostics), /private-secret|private-token/);
   component.handleInput("\r");
   assert.deepEqual(await result, []);

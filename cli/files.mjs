@@ -77,7 +77,15 @@ export function fileStatus(item, scope, settings) {
       } else if (!skill && basename(root) === file) yield root;
     }
   }
+  // The lock identifies the source. Let skills check and repair even a missing copy.
   const lock = skill ? readJson(scope.lock).skills?.[name] : null;
+  if (lock) {
+    inspect(dirname(target));
+    if (inspect(target)?.isDirectory()) inspect(join(target, "SKILL.md"));
+    if (lock.source !== repository || (lock.skillPath && lock.skillPath !== `skills/${name}/SKILL.md`))
+      return { path: target, status: "different source" };
+    return { path: target, status: item.removed ? "removed upstream" : "installed", managed: true };
+  }
   for (const path of candidates()) {
     if (!inspect(dirname(path))?.isDirectory()) continue;
     const stat = inspect(path);
@@ -85,18 +93,12 @@ export function fileStatus(item, scope, settings) {
     const targetCopy = path === target;
     if (skill) {
       if (!stat.isDirectory() || !inspect(join(path, "SKILL.md"))?.isFile()) return { path, status: "unknown" };
-      // The lock identifies the owner only. Versions and edits belong to skills.
-      if (targetCopy && lock && (lock.source !== repository ||
-          (lock.skillPath && lock.skillPath !== `skills/${name}/SKILL.md`))) {
-        return { path, status: "different source" };
-      }
-      return { path, status: item.removed ? "removed upstream" : "installed", managed: targetCopy && !!lock };
+      return { path, status: "installed", managed: false };
     }
     if (!stat.isFile()) return { path, status: "unknown" };
     const status = fingerprint(path) === fingerprint(item.source) ? "current" : targetCopy ? "update available" : "unknown";
     return { path, status, managed: targetCopy };
   }
-  if (lock) return { path: scope.lock, status: "unknown" };
   return { status: "new", path: target };
 }
 

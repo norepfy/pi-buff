@@ -30,7 +30,7 @@ async function client(mode) {
       assert.match(message, /\/setup-browse/);
       console.log(message.split("\n").find(line => line.startsWith("/") && line.endsWith("/chrome")));
     } else {
-      assert.match(message, /Chrome 已连接/);
+      assert.match(message, /Chrome connected/);
     }
     return;
   }

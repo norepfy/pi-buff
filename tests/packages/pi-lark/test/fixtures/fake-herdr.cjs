@@ -22,6 +22,7 @@ if (process.argv[2] === "--child") {
     while ((end = buffer.indexOf("\n")) >= 0) {
       const message = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
       if (message.type === "abort") { send({ type: "accepted", id: message.id }); continue; }
+      if (message.type === "response") { socket.emit("response:" + message.id, message); continue; }
       if (message.type !== "prompt") continue;
       if (message.text === "CRASH") process.exit(0);
       if (!fs.existsSync(session)) fs.writeFileSync(session, JSON.stringify({
@@ -32,8 +33,19 @@ if (process.argv[2] === "--child") {
         id: message.id, parentId: leaf.type === "session" ? null : leaf.id, timestamp: new Date().toISOString(),
         content: message.text, display: true }) + "\n");
       send({ type: "accepted", id: message.id });
-      if (message.text === "SEQUENCE") {
-        send({ type: "done", text: JSON.stringify({ turn: message.id, previous: message.previous }) });
+      if (message.text.startsWith("MANAGE ")) {
+        // Test protocol: issue the supplied operations sequentially on one live IPC delivery.
+        void (async () => {
+          const results = [];
+          for (const operation of message.text.split(" ").slice(1)) {
+            const id = message.id + ":" + results.length;
+            const response = new Promise(resolve => socket.once("response:" + id, resolve));
+            send({ type: "request", id, deliveryId: message.id, action: "manage", operation });
+            results.push(await response);
+          }
+          send({ type: "release", id: message.id });
+          send({ type: "done", text: JSON.stringify(results) });
+        })();
         continue;
       }
       if (message.text === "MANAGE") {

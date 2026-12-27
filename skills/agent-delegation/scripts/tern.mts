@@ -66,10 +66,10 @@ export const ternTerminal: PiTerminal = {
     return (await sessions()).some(s => s.tabs.some(t =>
       t.blocks.some(b => b.exited === null && (b.command?.includes(path) || b.command?.includes(id)))));
   },
-  async open(session, title, name, id, socket, args) {
+  async open(session, title, name, id, socket, envArgs) {
     const { tab, block } = await tern('new', 'tab', session, '--cwd', cwd, '--', 'exec', 'env',
       ...['HOME', 'PATH', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'].flatMap(k => env[k] ? [k + '=' + env[k]] : []),
-      'pi', ...args);
+      ...envArgs);
     check(Number.isSafeInteger(tab) && Number.isSafeInteger(block) && String(block) !== env.TERN_PANE, 'invalid_tab');
     return { tab, pane: String(block), id, socket, name, pid: 0 };
   },

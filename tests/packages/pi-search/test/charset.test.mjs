@@ -56,7 +56,7 @@ for (const [type, bytes] of [
     const remote = t.mock.method(globalThis, "fetch", async () => new Response("中文测试"));
     const cache = pageCache();
     const config = { read: ["http", "jina"] };
-    await assert.rejects(readPage({ url }, direct, null, cache), /Read failed: http/);
+    await assert.rejects(readPage({ url }, direct, null, cache), /http.*encoding/i);
     await assert.rejects(readPage({ url: url + "?private" }, config, null, cache), /Read failed: http/);
     assert.equal(remote.mock.callCount(), 0);
     assert.match(await readPage({ url, match: "中文" }, config, null, cache), /^\[jina\][^]*中文测试/);

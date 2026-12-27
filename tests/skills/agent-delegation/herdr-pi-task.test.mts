@@ -162,7 +162,14 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
           await assert.rejects(steer('ignore'), /user_active/);
           idle = true;
           events.agent_settled({ aborted: false });
-          assert.equal((await replay(receipt)).reason, 'user_active');
+          const answer = await collect(host, receipt);
+          assert.equal(answer.status, 'unconfirmed');
+          assert.equal(answer.reason, 'user_active');
+          assert.equal(answer.cleanup, 'kept');
+          assert.ok(answer.message?.trim());
+          assert.ok(!('result' in answer));
+          const [row] = recovered(assert.fail, { workspace: 'workspace', resources: new Map() });
+          assert.equal(row.message, answer.message);
           assert.equal(closes, 0);
           return;
         }

@@ -245,7 +245,21 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
 	await s.start();
 	assert.doesNotMatch(s.widget()![0], /Credit/);
+	const menu = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options[0]);
+	const editor = t.mock.method(s.ui, "editor");
+	const connection = await creditConnection();
+	const refreshes = app.refreshes();
+	const notices = s.notifications.length;
+	for (let i = 0; i < 2; i++) await s.command("credits");
+	assert.equal(menu.mock.callCount(), 2);
+	assert.equal(editor.mock.callCount(), 0);
+	assert.equal(app.refreshes(), refreshes);
+	assert.equal(s.notifications.length, notices, "default must not start a Chrome check");
+	assert.deepEqual(await creditConnection(), connection);
+	await assert.rejects(readFile(join(app.dir, "codex", "api-credits.json")), { code: "ENOENT" });
+	menu.mock.restore();
 	await s.command("credits");
+	assert.equal(editor.mock.callCount(), 1);
 	assert.doesNotMatch(s.widget()![0], /Credit|73\.25/);
 	assert.match(s.notifications.at(-1)!, /API credits \$73\.25 as of/);
 	const count = links;
@@ -586,12 +600,15 @@ test("removing the reader disables Chrome without affecting quota or revocation"
 	assert.equal(chrome.calls, 1);
 });
 
-test("a failed Check balance hides a cached zero and retries next turn", async t => {
+test("the connected default checks balance, hides stale data on failure and retries next turn", async t => {
 	const { app, first, chrome, header } = await spentSession(t);
+	const connection = await creditConnection();
 	chrome.set("unreadable");
-	first.choose("Check balance");
+	t.mock.method(first.ui, "select", async (_title: string, choices: string[]) => choices[0]);
 	await first.command("credits");
 	await t.waitFor(() => assert.match(first.notifications.at(-1)!, /Could not verify/));
+	assert.equal(chrome.calls, 2);
+	assert.deepEqual(await creditConnection(), connection);
 	assert.doesNotMatch(first.widget()![0], /\$0/);
 	chrome.set(header + "Oct 24, 2026 Available $1.00 / $100.00 Nov 24, 2026");
 	app.advance(60_000);
@@ -599,7 +616,7 @@ test("a failed Check balance hides a cached zero and retries next turn", async t
 	assert.match(first.widget()![0], /\$1\/\$100/);
 });
 
-test("speed menu defaults to Standard; escape and cancelled upgrades leave settings untouched", async t => {
+test("speed menu starts at Standard; escape and cancelled upgrades leave settings untouched", async t => {
 	const app = await setup(t);
 	const s = app.session();
 	const path = join(app.dir, "codex", "settings.json");
@@ -622,6 +639,29 @@ test("speed menu defaults to Standard; escape and cancelled upgrades leave setti
 		await assert.rejects(readFile(path), { code: "ENOENT" });
 	}
 	assert.equal(answers.length, 0);
+});
+
+test("Enter keeps the saved speed, including during temporary Standard fallback", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	const file = join(app.dir, "codex", "settings.json");
+	await s.start();
+	for (const [speed, tier] of [["Fast", "priority"], ["Ultrafast", "ultrafast"]]) {
+		s.choose(speed, "Confirm");
+		await s.command("fast");
+		const select = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options[0]);
+		await s.command("fast");
+		assert.equal(select.mock.calls[0].arguments[1][0], speed);
+		assert.equal(select.mock.callCount(), 1);
+		assert.equal(s.request()?.service_tier, tier);
+		s.switchModel("unknown");
+		await s.command("fast");
+		assert.equal(s.request(), undefined);
+		assert.equal(JSON.parse(await readFile(file, "utf8")).speed, speed);
+		s.switchModel("gpt-6.2-astra");
+		assert.equal(s.request()?.service_tier, tier);
+		select.mock.restore();
+	}
 });
 
 test("fast toggles the animated title and priority tier without fetching quota", async (t) => {

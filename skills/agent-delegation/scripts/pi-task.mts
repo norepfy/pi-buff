@@ -14,7 +14,7 @@ import { wakeIfPending, wakeSession } from './wake.mts';
 
 export type PiTerminal = {
   inUse(path: string, id: string): Promise<boolean>;
-  open(session: string, title: string, name: string, id: string, socket: string, args: string[]): Promise<PiTab>;
+  open(session: string, title: string, name: string, id: string, socket: string, envArgs: string[]): Promise<PiTab>;
   label?(target: PiTab, title: string): Promise<void>;
   inspect(target: PiTab, path?: string): Promise<number | 'exited' | 'gone'>;
   close(pane: string): Promise<void>;
@@ -144,10 +144,11 @@ async function launch(host: PiTerminal, job: Submission, session: string, prior?
   const socket = join(mkdtempSync('/tmp/pi-delegate-'), 'channel');
   const title = taskTitle(job);
   const location = prior ? ['--session', prior.path] : ['--session-id', id];
-  const args = [...location, '-e', join(import.meta.dirname, 'pi-bridge.ts'),
+  // Both terminals run this via env. Delegated sessions offer no local session entry.
+  const envArgs = ['PI_SESSION_ENTRY=managed', 'pi', ...location, '-e', join(import.meta.dirname, 'pi-bridge.ts'),
     '--delegation-socket', socket, ...job.native];
   try {
-    return await host.open(session, title, job.name, id, socket, args);
+    return await host.open(session, title, job.name, id, socket, envArgs);
   } catch (error) {
     removeSocket(socket);
     throw error;

@@ -16,7 +16,7 @@ before(async () => {
   process.env = { ...originalEnv, PI_CODING_AGENT_DIR: profile };
   delete process.env.PI_SESSION_ENTRY;
   for (const entry of [
-    "goal/extensions", "codex/src", "lark/src", "peer/extensions",
+    "codex/src", "lark/src", "peer/extensions",
     "browse/src", "search", "wake/extensions",
   ]) {
     const { default: register } = await import(`../../packages/pi-${entry}/index.ts`);
@@ -55,7 +55,6 @@ function complete(input, suggestions, value, expected) {
 }
 
 const subcommands = {
-  goal: ["resume", "clear"],
   codex: ["credits", "fast", "reset"],
   lark: ["link", "push", "help"],
   peer: ["name ", "leave"],
@@ -84,8 +83,7 @@ for (const [name, values] of Object.entries(subcommands)) {
 
 test("Pi leaves free text, aliases and inline slash commands alone", async () => {
   for (const input of [
-    "/goal 修好测试", "/goal resume work on docs", "/goal clearclutter",
-    "/peer name Alice", "/codex fast mode", "/lark push message", "请解释 /goal re",
+    "/peer name Alice", "/codex fast mode", "/lark push message", "请解释 /peer le",
   ]) {
     assert.equal(await suggest(input), null, input);
   }

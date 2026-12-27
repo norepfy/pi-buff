@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes.util
-import difflib
 import hashlib
 import json
 import math
@@ -82,7 +81,7 @@ def acquire_provider_lock():
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
         handle.close()
-        raise TranscriptionError(f"不能同时转写，请确认其他转写任务已结束: {exc}") from exc
+        raise TranscriptionError(f"Cannot start a concurrent transcription. Check for another running job: {exc}") from exc
     return handle  # Close releases the OS lock, including after an abrupt exit.
 
 
@@ -94,17 +93,17 @@ def provider_path(requested: Path | None, refresh: bool) -> Path:
             return path
         if requested:
             raise TranscriptionError(
-                f"provider 脚本 SHA-256 不匹配: {path} (期望 {PROVIDER_SHA256}, 实际 {actual})"
+                f"Provider SHA-256 mismatch: {path} (expected {PROVIDER_SHA256}, got {actual})"
             )
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with urllib.request.urlopen(PROVIDER_URL, timeout=30) as response:
             content = response.read()
     except Exception as exc:
-        raise TranscriptionError(f"下载 Doubao provider 失败: {exc}") from exc
+        raise TranscriptionError(f"Doubao provider download failed: {exc}") from exc
     actual = hashlib.sha256(content).hexdigest()
     if actual != PROVIDER_SHA256:
-        raise TranscriptionError(f"下载的 provider SHA-256 不匹配: 期望 {PROVIDER_SHA256}, 实际 {actual}")
+        raise TranscriptionError(f"Downloaded provider SHA-256 mismatch: expected {PROVIDER_SHA256}, got {actual}")
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_bytes(content)
     os.chmod(temporary, 0o700)
@@ -119,10 +118,10 @@ def checkpoint_path_for(output: Path, requested: Path | None) -> Path:
 def validate_paths(media: Path, output: Path, checkpoint: Path) -> None:
     for path in (output, checkpoint):
         if (path.exists() or path.is_symlink()) and not path.is_file():
-            raise TranscriptionError(f"路径不是普通文件: {path}")
+            raise TranscriptionError(f"Not a regular file: {path}")
     for left, right in combinations((media, output, checkpoint), 2):
         if left.resolve() == right.resolve() or (left.exists() and right.exists() and left.samefile(right)):
-            raise TranscriptionError(f"媒体、输出和 checkpoint 路径不能重合: {left} 与 {right}")
+            raise TranscriptionError(f"Media, output and checkpoint paths must be distinct: {left} and {right}")
 
 
 def file_identity(path: Path) -> dict[str, object]:
@@ -144,7 +143,7 @@ def check_output(output: Path, original: dict | None, rendered: bytes | None = N
         return True
     if rendered is not None and current["sha256"] == hashlib.sha256(rendered).hexdigest():
         return False
-    raise TranscriptionError(f"输出文件已修改: {output}；使用 --from-scratch 才能明确覆盖")
+    raise TranscriptionError(f"Output modified: {output}. Use --from-scratch to overwrite it.")
 
 
 def write_json_atomic(path: Path, payload: dict) -> None:
@@ -200,12 +199,12 @@ def plan_payload(plan: list[tuple[int, int]]) -> list[dict[str, int]]:
 
 def validate_plan(plan: list[tuple[int, int]], total_bytes: int, overlap: int) -> None:
     if not plan or plan[0][0] != 0 or plan[-1][1] != total_bytes:
-        raise TranscriptionError("checkpoint 分段计划未覆盖完整音频")
+        raise TranscriptionError("Checkpoint plan does not cover the full audio")
     for index, (offset, end_offset) in enumerate(plan):
         if offset < 0 or end_offset <= offset or end_offset > total_bytes:
-            raise TranscriptionError(f"checkpoint 第 {index + 1} 段范围无效")
+            raise TranscriptionError(f"Invalid range for checkpoint segment {index + 1}")
         if index and plan[index - 1][1] - offset != overlap * PCM_BYTES_PER_SECOND:
-            raise TranscriptionError("checkpoint 分段 overlap 与当前配置不一致")
+            raise TranscriptionError("Checkpoint overlap does not match the current settings")
 
 
 def checkpoint_config(args: argparse.Namespace, ffmpeg: str, provider: Path, libopus: str) -> dict[str, object]:
@@ -230,36 +229,36 @@ def load_checkpoint(path: Path, source: dict[str, object], config: dict[str, obj
     try:
         checkpoint = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise TranscriptionError(f"checkpoint 无法读取: {path}: {exc}") from exc
+        raise TranscriptionError(f"Cannot read checkpoint: {path}: {exc}") from exc
     if not isinstance(checkpoint, dict):
-        raise TranscriptionError(f"checkpoint 格式无效: {path}")
+        raise TranscriptionError(f"Invalid checkpoint format: {path}")
     if checkpoint.get("version") != CHECKPOINT_VERSION:
-        raise TranscriptionError(f"checkpoint 版本不兼容: {path}")
+        raise TranscriptionError(f"Incompatible checkpoint version: {path}")
     if checkpoint.get("source") != source:
-        raise TranscriptionError(f"checkpoint 源文件标识不匹配: {path}；使用 --from-scratch 才能重做")
+        raise TranscriptionError(f"Checkpoint source mismatch: {path}. Use --from-scratch to restart.")
     if checkpoint.get("config") != config:
-        raise TranscriptionError(f"checkpoint 配置不匹配: {path}；使用 --from-scratch 才能重做")
+        raise TranscriptionError(f"Checkpoint settings mismatch: {path}. Use --from-scratch to restart.")
     raw_plan = checkpoint.get("plan")
     if not isinstance(raw_plan, list) or not raw_plan:
-        raise TranscriptionError(f"checkpoint 分段计划缺失: {path}")
+        raise TranscriptionError(f"Missing checkpoint segment plan: {path}")
     try:
         plan = [(int(item["offset"]), int(item["end_offset"])) for item in raw_plan]
     except (TypeError, KeyError, ValueError) as exc:
-        raise TranscriptionError(f"checkpoint 分段计划无效: {path}") from exc
+        raise TranscriptionError(f"Invalid checkpoint segment plan: {path}") from exc
     checkpoint["plan"] = plan
     records = checkpoint.get("segments", [])
     completed = checkpoint.get("completed_segments")
     if not isinstance(records, list) or not isinstance(completed, int) or completed != len(records):
-        raise TranscriptionError(f"checkpoint 已完成分段记录无效: {path}")
+        raise TranscriptionError(f"Invalid completed segments in checkpoint: {path}")
     if completed > len(plan):
-        raise TranscriptionError(f"checkpoint 已完成分段超出计划: {path}")
+        raise TranscriptionError(f"Completed segments exceed the checkpoint plan: {path}")
     for index, record in enumerate(records):
         if not isinstance(record, dict) or record.get("index") != index + 1:
-            raise TranscriptionError(f"checkpoint 第 {index + 1} 段记录无效: {path}")
+            raise TranscriptionError(f"Invalid record for checkpoint segment {index + 1}: {path}")
         if (record.get("offset"), record.get("end_offset")) != plan[index]:
-            raise TranscriptionError(f"checkpoint 第 {index + 1} 段范围不匹配: {path}")
+            raise TranscriptionError(f"Range mismatch for checkpoint segment {index + 1}: {path}")
         if not isinstance(record.get("raw_text"), str):
-            raise TranscriptionError(f"checkpoint 第 {index + 1} 段原文缺失: {path}")
+            raise TranscriptionError(f"Missing original text for checkpoint segment {index + 1}: {path}")
     return checkpoint
 
 
@@ -285,7 +284,7 @@ def resolve_ffmpeg(value: str | None) -> str:
     command = value or os.getenv("FFMPEG") or "ffmpeg"
     resolved = shutil.which(command) if "/" not in command else command
     if not resolved or not Path(resolved).exists():
-        raise TranscriptionError("找不到 ffmpeg；请安装 ffmpeg，或使用 --ffmpeg 指定路径")
+        raise TranscriptionError("ffmpeg not found. Install FFmpeg or specify its path with --ffmpeg.")
     return resolved
 
 
@@ -293,7 +292,7 @@ def resolve_libopus(value: str | None) -> str | None:
     value = value or os.getenv("VINPUT_ASR_LIBOPUS_PATH")
     if value:
         if not Path(value).exists():
-            raise TranscriptionError(f"libopus 不存在: {value}")
+            raise TranscriptionError(f"libopus not found: {value}")
         return value
     found = ctypes.util.find_library("opus")
     if found:
@@ -359,18 +358,18 @@ def extract_pcm(media: Path, ffmpeg: str, timeout: float = FFMPEG_TIMEOUT_SECOND
         except subprocess.TimeoutExpired as exc:
             process.kill()
             process.communicate()
-            raise TranscriptionError(f"ffmpeg 提取音频超时（{timeout:.0f} 秒）") from exc
+            raise TranscriptionError(f"ffmpeg audio extraction timed out after {timeout:.0f}s") from exc
         except BaseException:
             process.kill()
             process.wait()
             raise
     except OSError as exc:
-        raise TranscriptionError(f"启动 ffmpeg 失败: {exc}") from exc
+        raise TranscriptionError(f"Could not start ffmpeg: {exc}") from exc
     diagnostics = stderr.decode("utf-8", errors="replace").strip()
     if process.returncode != 0:
-        raise TranscriptionError(f"ffmpeg 提取音频失败: {diagnostics or process.returncode}")
+        raise TranscriptionError(f"ffmpeg audio extraction failed: {diagnostics or process.returncode}")
     if not stdout:
-        raise TranscriptionError("媒体文件中没有可读取的音频")
+        raise TranscriptionError("No readable audio in the input")
 
     actual = len(stdout) / PCM_BYTES_PER_SECOND
     expected = None
@@ -378,14 +377,14 @@ def extract_pcm(media: Path, ffmpeg: str, timeout: float = FFMPEG_TIMEOUT_SECOND
         expected = probe_audio_duration(media, deadline - time.monotonic())
     # Allow for codec delay, padding and rounding at packet boundaries.
     if expected is not None and expected - actual > 0.5:
-        raise TranscriptionError(f"音频提取不完整：PCM 仅 {actual:.2f} 秒，源音轨约 {expected:.2f} 秒")
+        raise TranscriptionError(f"Incomplete audio extraction: {actual:.2f}s of PCM for a source track of approximately {expected:.2f}s")
     decode_error = re.search(r"\[error\]|error while decoding|error submitting packet to decoder", diagnostics, re.IGNORECASE)
     if re.search(r"partial file|file ended prematurely", diagnostics, re.IGNORECASE) or (expected is None and decode_error):
-        raise TranscriptionError(f"ffmpeg 报告文件截断或解码错误，音频可能缺失: {diagnostics[:512]}")
+        raise TranscriptionError(f"ffmpeg reported truncation or a decoding error. Audio may be missing: {diagnostics[:512]}")
     if expected is None:
-        report_progress("请核对: 无可靠源音轨时长，无法确认提取完整性")
+        report_progress("Check coverage: no reliable source duration for comparison")
     if decode_error or re.search(r"corrupt|truncat|decoding error", diagnostics, re.IGNORECASE):
-        report_progress("请核对: ffmpeg 报告数据损坏，可能有音频缺失")
+        report_progress("Check coverage: ffmpeg reported corruption. Audio may be missing.")
     return stdout
 
 
@@ -501,9 +500,9 @@ def transcribe_segment(
             if process.poll() is not None:
                 break
             if time.monotonic() >= deadline:
-                raise TranscriptionError("Doubao provider 建立会话超时")
+                raise TranscriptionError("Doubao provider session startup timed out")
         if stop_feed.is_set() or process.poll() is not None:
-            raise TranscriptionError("Doubao provider 启动失败")
+            raise TranscriptionError("Doubao provider failed to start")
 
         feed_thread = threading.Thread(target=feed_audio, daemon=True)
         feed_thread.start()
@@ -518,9 +517,9 @@ def transcribe_segment(
             if stop_feed.is_set() or process.poll() is not None:
                 break
             if time.monotonic() >= feed_deadline:
-                raise TranscriptionError("发送音频到 Doubao 超时")
+                raise TranscriptionError("Timed out sending audio to Doubao")
         if feed_errors:
-            raise TranscriptionError(f"发送音频到 Doubao 失败: {feed_errors[0]}")
+            raise TranscriptionError(f"Failed to send audio to Doubao: {feed_errors[0]}")
 
         if completion_timeout is None:
             completion_timeout = max(PROVIDER_COMPLETION_TIMEOUT_SECONDS, finish_grace + 20.0)
@@ -528,7 +527,7 @@ def transcribe_segment(
         while process.poll() is None and not stop_feed.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TranscriptionError("等待 Doubao 最终文本超时")
+                raise TranscriptionError("Timed out waiting for the final Doubao transcript")
             stop_feed.wait(timeout=min(0.1, remaining))
     except TranscriptionError as exc:
         failure = exc
@@ -547,53 +546,27 @@ def transcribe_segment(
     # error event can race with process exit or follow a provisional final.
     fields = ("code", "status", "status_code", "message", "error", "reason")
     errors = [
-        " ".join(str(event[key]) for key in fields if key in event) or "未知错误"
+        " ".join(str(event[key]) for key in fields if key in event) or "unknown error"
         for event in events if event.get("type") == "error"
     ]
     if failure or errors or process.returncode:
         details = "\n".join(errors + stderr_lines[-20:]).strip()
-        reason = failure or "Doubao provider 失败"
+        reason = failure or "Doubao provider failed"
         raise TranscriptionError(f"{reason}: {details or process.returncode}") from failure
     if not feed_complete.is_set():
-        raise TranscriptionError("Doubao provider 在音频发送完成前退出")
+        raise TranscriptionError("Doubao provider exited before receiving all audio")
     final_texts = [event.get("text", "").strip() for event in events if event.get("type") == "final"]
     return next((value for value in reversed(final_texts) if value), "")
 
 
 def trim_overlap(previous: str, current: str, min_match: int = 4) -> str:
-    """Remove a repeated suffix/prefix; tolerate punctuation and minor ASR variation.
-
-    Ambiguous boundaries are deliberately left intact rather than discarding
-    speech. Comparison is limited to the end/start of adjacent segments.
-    """
-    def normalize(text: str) -> tuple[str, list[int]]:
-        chars, positions = [], []
-        for index, char in enumerate(text):
-            if char.isalnum():
-                chars.append(char.lower())
-                positions.append(index)
-        return "".join(chars), positions
-
-    left, _ = normalize(previous)
-    right, positions = normalize(current)
-    left = left[-150:]
-    right = right[:150]
-    for end in range(min(len(left), len(right)), min_match - 1, -1):
-        if left.endswith(right[:end]):
-            return current[positions[end - 1] + 1 :].lstrip(" \t\r\n，。！？；、,.!?;:：")
-    # Only trim approximate matches whose final character is aligned. Without
-    # this guard, a longer candidate can consume new words after the overlap.
-    best = None
-    for end in range(min_match, len(right) + 1):
-        if not left or left[-1] != right[end - 1]:
-            continue
-        for length in range(max(min_match, end - 3), min(len(left), end + 3) + 1):
-            score = difflib.SequenceMatcher(None, left[-length:], right[:end], autojunk=False).ratio()
-            if score >= 0.9 and (best is None or score > best[1] or (score == best[1] and end > best[0])):
-                best = (end, score)
-    if best is None:
-        return current
-    return current[positions[best[0] - 1] + 1 :].lstrip(" \t\r\n，。！？；、,.!?;:：")
+    """Trim an exact shared boundary. Similar wording can change the meaning."""
+    punctuation = " \t\r\n，。！？；、,.!?;:："
+    tail = previous.rstrip(punctuation)
+    for length in range(min(len(tail), len(current), 150), min_match - 1, -1):
+        if tail.endswith(current[:length]):
+            return current[length:].lstrip(punctuation)
+    return current
 
 
 def plan_segments(total_bytes: int, seconds: int, overlap: int, jitter: int) -> list[tuple[int, int]]:
@@ -622,28 +595,28 @@ def format_timestamp(seconds: int) -> str:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="将音频上传至豆包输入法云端转写，请先取得用户同意。以相同配置重跑会自动跳过已完成的分段。")
-    parser.add_argument("media", type=Path, help="音频或视频文件路径（ffmpeg 可读取的格式）")
-    parser.add_argument("--output", type=Path, help="文本输出路径（默认与输入文件同名 .txt）")
-    parser.add_argument("--segment-seconds", type=int, default=60, help="每个独立识别会话的时长（默认 60 秒）")
-    parser.add_argument("--overlap-seconds", type=int, default=5, help="相邻分段音频重叠时长（默认 5 秒）")
-    parser.add_argument("--jitter-seconds", type=int, default=5, help="分段时长的随机浮动范围，默认 ±5 秒；0 禁用")
-    parser.add_argument("--finish-grace", type=float, default=9, help="结束后等待最终结果的秒数（默认 9）")
-    parser.add_argument("--retries", type=int, default=DEFAULT_RETRIES, help="每段识别失败后的重试次数（默认 5）")
-    parser.add_argument("--retry-backoff-seconds", type=float, default=DEFAULT_RETRY_BACKOFF_SECONDS, help="首次重试前等待秒数（默认 30）")
-    parser.add_argument("--retry-backoff-max-seconds", type=float, default=DEFAULT_RETRY_BACKOFF_MAX_SECONDS, help="指数退避等待上限秒数（默认 300）")
-    parser.add_argument("--pace-factor", type=float, default=1.15, help="音频发送速度倍率的倒数；1.15 表示比实时慢 15%%（默认 1.15）")
-    parser.add_argument("--ffmpeg", help="ffmpeg 可执行文件路径")
-    parser.add_argument("--ffmpeg-timeout", type=float, default=FFMPEG_TIMEOUT_SECONDS, help="ffmpeg 最长等待秒数（默认 300）")
-    parser.add_argument("--provider-script", type=Path, help="已下载的 doubaoime provider 脚本路径")
-    parser.add_argument("--refresh-provider", action="store_true", help="重新下载并校验 provider 脚本")
-    parser.add_argument("--libopus", help="libopus.so 路径；Nix 环境通常可自动发现")
-    parser.add_argument("--timestamps", action="store_true", help="在文本中保留每段的近似时间范围")
-    parser.add_argument("--checkpoint", type=Path, help="断点 checkpoint 路径（默认 <output>.checkpoint.json）")
+    parser = argparse.ArgumentParser(description="Upload audio to Doubao IME for cloud transcription only with user consent. Rerun with the same settings to skip completed segments.")
+    parser.add_argument("media", type=Path, help="Path to an audio or video file readable by ffmpeg")
+    parser.add_argument("--output", type=Path, help="Transcript path (default: .txt next to the input)")
+    parser.add_argument("--segment-seconds", type=int, default=60, help="Seconds per recognition session (default: 60)")
+    parser.add_argument("--overlap-seconds", type=int, default=5, help="Overlap between adjacent segments in seconds (default: 5)")
+    parser.add_argument("--jitter-seconds", type=int, default=5, help="Random segment length variation (default: ±5s; 0 disables)")
+    parser.add_argument("--finish-grace", type=float, default=9, help="Seconds to wait for final results (default: 9)")
+    parser.add_argument("--retries", type=int, default=DEFAULT_RETRIES, help="Retries per failed segment (default: 5)")
+    parser.add_argument("--retry-backoff-seconds", type=float, default=DEFAULT_RETRY_BACKOFF_SECONDS, help="Initial retry delay in seconds (default: 30)")
+    parser.add_argument("--retry-backoff-max-seconds", type=float, default=DEFAULT_RETRY_BACKOFF_MAX_SECONDS, help="Maximum retry delay in seconds (default: 300)")
+    parser.add_argument("--pace-factor", type=float, default=1.15, help="Audio send duration relative to real time (default: 1.15, 15%% longer)")
+    parser.add_argument("--ffmpeg", help="Path to ffmpeg")
+    parser.add_argument("--ffmpeg-timeout", type=float, default=FFMPEG_TIMEOUT_SECONDS, help="ffmpeg timeout in seconds (default: 300)")
+    parser.add_argument("--provider-script", type=Path, help="Path to a downloaded doubaoime provider script")
+    parser.add_argument("--refresh-provider", action="store_true", help="Download and verify the provider again")
+    parser.add_argument("--libopus", help="Path to libopus.so (usually detected on Nix)")
+    parser.add_argument("--timestamps", action="store_true", help="Include approximate time ranges in the transcript")
+    parser.add_argument("--checkpoint", type=Path, help="Checkpoint path (default: <output>.checkpoint.json)")
     parser.add_argument(
         "--from-scratch",
         action="store_true",
-        help="从头重做，重建 checkpoint 并在成功后覆盖已有文本",
+        help="Start over, rebuild the checkpoint and overwrite the transcript on success",
     )
     return parser.parse_args()
 
@@ -664,23 +637,23 @@ def main() -> int:
     provider_lock = None
     try:
         if not args.media.is_file():
-            raise TranscriptionError(f"媒体文件不存在: {args.media}")
+            raise TranscriptionError(f"Media file not found: {args.media}")
         if args.segment_seconds < 10 or args.segment_seconds > 300:
-            raise TranscriptionError("--segment-seconds 必须在 10 到 300 之间")
+            raise TranscriptionError("--segment-seconds must be between 10 and 300")
         if args.jitter_seconds < 0 or args.segment_seconds - args.jitter_seconds < 10 or args.segment_seconds + args.jitter_seconds > 300:
-            raise TranscriptionError("抖动后的分段时长必须在 10 到 300 秒之间")
+            raise TranscriptionError("Segment lengths including jitter must be between 10 and 300 seconds")
         if args.overlap_seconds < 0 or args.overlap_seconds >= args.segment_seconds - args.jitter_seconds:
-            raise TranscriptionError("--overlap-seconds 必须大于等于 0 且小于最短分段时长")
+            raise TranscriptionError("--overlap-seconds must be nonnegative and shorter than the shortest segment")
         if not 0 < args.finish_grace <= 9:
-            raise TranscriptionError("--finish-grace 必须大于 0 且不超过 9")
+            raise TranscriptionError("--finish-grace must be greater than 0 and at most 9")
         if args.retries < 0:
-            raise TranscriptionError("--retries 不能为负数")
+            raise TranscriptionError("--retries must be nonnegative")
         if not 1 <= args.pace_factor < math.inf:
-            raise TranscriptionError("--pace-factor 必须大于等于 1")
+            raise TranscriptionError("--pace-factor must be at least 1")
         if not 0 < args.ffmpeg_timeout < math.inf:
-            raise TranscriptionError("--ffmpeg-timeout 必须大于 0")
+            raise TranscriptionError("--ffmpeg-timeout must be positive")
         if not 0 < args.retry_backoff_seconds <= args.retry_backoff_max_seconds < math.inf:
-            raise TranscriptionError("重试退避参数必须为正，且上限不小于首次等待")
+            raise TranscriptionError("Retry delays must be positive, with the maximum at least the initial delay")
 
         output = (args.output or args.media.with_suffix(".txt")).expanduser()
         requested_checkpoint = checkpoint_path_for(output, args.checkpoint)
@@ -689,7 +662,7 @@ def main() -> int:
         checkpoint_file = requested_checkpoint
         if output.exists() and not checkpoint_file.exists() and not args.from_scratch:
             raise TranscriptionError(
-                f"输出文件已存在但没有 checkpoint: {output}；使用 --from-scratch 才能明确覆盖"
+                f"Output exists without a checkpoint: {output}. Use --from-scratch to overwrite it."
             )
 
         original = file_identity(output) if args.from_scratch and output.exists() else None
@@ -703,14 +676,14 @@ def main() -> int:
 
         def check_source() -> None:
             if media_revision() != initial_revision:
-                raise TranscriptionError(f"转写期间源文件已更改: {args.media}")
+                raise TranscriptionError(f"Source changed during transcription: {args.media}")
 
         source = file_identity(args.media)
         ffmpeg = resolve_ffmpeg(args.ffmpeg)
         provider = provider_path(args.provider_script, args.refresh_provider)
         libopus = resolve_libopus(args.libopus)
         if not libopus:
-            raise TranscriptionError("找不到 libopus；请使用 --libopus 指定 libopus.so.0")
+            raise TranscriptionError("libopus not found. Specify libopus.so.0 with --libopus.")
         config = checkpoint_config(args, ffmpeg, provider, libopus)
         checkpoint: dict | None = None
         if checkpoint_file.exists() and not args.from_scratch:
@@ -719,10 +692,10 @@ def main() -> int:
             original = checkpoint.get("replace_output")
             if completed < len(checkpoint["plan"]):
                 check_output(output, original)
-            report_progress(f"发现 checkpoint，已完成 {completed} 段: {checkpoint_file}")
+            report_progress(f"Found checkpoint with {completed} completed segments: {checkpoint_file}")
 
-        report_progress(f"提取音频: {args.media}")
-        report_progress(f"识别分段: {args.segment_seconds} ± {args.jitter_seconds} 秒；豆包输入法模式按接近实时速度发送")
+        report_progress(f"Extracting audio: {args.media}")
+        report_progress(f"Segment length: {args.segment_seconds} ± {args.jitter_seconds}s. Doubao IME receives audio near real time.")
         pcm = extract_pcm(args.media, ffmpeg, timeout=args.ffmpeg_timeout)
         check_source()
         if checkpoint is None:
@@ -738,25 +711,25 @@ def main() -> int:
             if original is not None:
                 checkpoint["replace_output"] = original
             write_json_atomic(checkpoint_file, checkpoint)
-            report_progress(f"已建立 checkpoint: {checkpoint_file}")
+            report_progress(f"Checkpoint created: {checkpoint_file}")
         else:
             plan = checkpoint["plan"]
         validate_plan(plan, len(pcm), args.overlap_seconds)
         checkpoint["plan"] = plan_payload(plan)
         records: list[dict] = checkpoint["segments"]
         total_segments = len(plan)
-        report_progress(f"音频提取完成；共 {total_segments} 个分段，已完成 {len(records)} 段")
+        report_progress(f"Audio extracted. {total_segments} segments; {len(records)} already complete")
 
         for index, (offset, end_offset) in enumerate(plan, start=1):
             if index <= len(records):
-                report_progress(f"恢复第 {index}/{total_segments} 段（已跳过，原文已在 checkpoint）")
+                report_progress(f"Resuming segment {index}/{total_segments} from checkpoint (skipped)")
                 continue
             chunk = pcm[offset:end_offset]
-            report_progress(f"识别第 {index}/{total_segments} 段（{format_timestamp(offset // PCM_BYTES_PER_SECOND)}）...")
+            report_progress(f"Transcribing segment {index}/{total_segments} ({format_timestamp(offset // PCM_BYTES_PER_SECOND)})...")
             text = ""
             for attempt in range(args.retries + 1):
                 if attempt:
-                    report_progress(f"第 {index}/{total_segments} 段第 {attempt + 1} 次尝试（上次失败后重试）")
+                    report_progress(f"Segment {index}/{total_segments}, attempt {attempt + 1} (retry)")
                 check_source()
                 try:
                     text = transcribe_segment(
@@ -770,14 +743,14 @@ def main() -> int:
                     break
                 except TranscriptionError as exc:
                     if PROVIDER_REJECTION.search(str(exc)):
-                        report_progress(f"第 {index}/{total_segments} 段被拒绝或限流，已暂停，不再重试")
+                        report_progress(f"Segment {index}/{total_segments} rejected or rate-limited. Paused without retrying.")
                         raise
                     if attempt >= args.retries:
-                        report_progress(f"第 {index}/{total_segments} 段失败，已耗尽 {args.retries} 次重试")
+                        report_progress(f"Segment {index}/{total_segments} failed after {args.retries} retries")
                         raise
                     delay = retry_delay(attempt, args.retry_backoff_seconds, args.retry_backoff_max_seconds)
                     report_progress(
-                        f"第 {index}/{total_segments} 段第 {attempt + 1} 次失败: {exc}；等待 {delay:g} 秒后重试"
+                        f"Segment {index}/{total_segments}, attempt {attempt + 1} failed: {exc}. Retrying in {delay:g}s"
                     )
                     time.sleep(delay)
 
@@ -790,40 +763,40 @@ def main() -> int:
             records.append(record)
             checkpoint["completed_segments"] = index
             write_json_atomic(checkpoint_file, checkpoint)
-            report_progress(f"第 {index}/{total_segments} 段完成（{len(text)} 字），checkpoint 已保存")
+            report_progress(f"Segment {index}/{total_segments} complete ({len(text)} characters). Checkpoint saved.")
 
         if len(records) != total_segments:
-            raise TranscriptionError("分段未全部成功，未生成最终文本")
+            raise TranscriptionError("Not all segments completed. No final transcript written.")
         text = build_transcript(records, args.timestamps, args.overlap_seconds)
         if not text:
-            raise TranscriptionError("豆包没有返回可用文本；checkpoint 已保留")
+            raise TranscriptionError("Doubao returned no usable text. Checkpoint retained.")
         rendered = (text + "\n").replace("\n", os.linesep).encode("utf-8")
         write_text_atomic(output, rendered, original, check_source)
         if checkpoint.pop("replace_output", None) is not None:
             write_json_atomic(checkpoint_file, checkpoint)
 
         elapsed = time.perf_counter() - started
-        print(f"完成: {output}")
+        print(f"Saved: {output}")
         seconds, millis = divmod(len(pcm) * 1000 // PCM_BYTES_PER_SECOND, 1000)
         end = format_timestamp(seconds) + (f".{millis:03d}" if millis else "")
-        print(f"已提取 PCM 覆盖范围: 00:00:00 - {end}（{len(records)}/{total_segments} 段，时间为近似值）")
+        print(f"Extracted PCM coverage: 00:00:00 - {end} ({len(records)}/{total_segments} segments, approximate times)")
         for record in records:
             if not record["raw_text"].strip():
-                print(f"请核对: 第 {record['index']} 段无文本")
+                print(f"Check segment {record['index']}: no text")
         if args.overlap_seconds and total_segments > 1:
-            print("请核对分段重叠处，去重可能遗漏或重复文字")
-        print(f"耗时: {elapsed:.3f} 秒")
+            print("Check segment boundaries for missing or repeated words.")
+        print(f"Elapsed: {elapsed:.3f}s")
         return 0
     except KeyboardInterrupt:
-        message = "收到终止信号，已清理当前 provider"
+        message = "Termination signal received. Provider stopped."
         if checkpoint_file is not None:
-            report_progress(f"{message}；checkpoint 保留: {checkpoint_file}")
-        print(f"错误: {message}", file=sys.stderr)
+            report_progress(f"{message}. Checkpoint retained: {checkpoint_file}")
+        print(f"Error: {message}", file=sys.stderr)
         return 130
     except (TranscriptionError, OSError) as exc:
         if checkpoint_file is not None and checkpoint_file.exists():
-            report_progress(f"任务未完成；checkpoint 保留: {checkpoint_file}")
-        print(f"错误: {exc}", file=sys.stderr)
+            report_progress(f"Task incomplete. Checkpoint retained: {checkpoint_file}")
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
     finally:
         if provider_lock is not None:

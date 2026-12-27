@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileStatus, inspect, installFile, readJson, removeFile } from "./files.mjs";
 import { packageInfo, runPi } from "./packages.mjs";
-import { skillsAdd, skillsRemove } from "./skills.mjs";
+import { runSkills, skillsRemove } from "./skills.mjs";
 
 export function installationScopes(project = process.cwd(), home = homedir()) {
   const agentDir = process.env.PI_CODING_AGENT_DIR || "~/.pi/agent";
@@ -66,8 +66,8 @@ export async function uninstall(item, scope) {
 export async function install(item, scope) {
   const { status, path, error } = installation(item, scope);
   if (error) throw error;
+  if (item.kind === "skills") return runSkills("add", item, scope);
   switch (status) {
-    case "installed":
     case "current": return "unchanged";
     case "registered": return "skipped: already registered";
     case "managed by Global": return "skipped: managed by Global";
@@ -81,11 +81,6 @@ export async function install(item, scope) {
     await runPi("install", scope, item.source);
     if (installation(item, scope).status !== "registered") {
       throw new Error(`Pi did not register ${item.name} in ${path}`);
-    }
-  } else if (item.kind === "skills") {
-    await skillsAdd(item, scope);
-    if (!inspect(join(path, "SKILL.md"))?.isFile()) {
-      throw new Error(`npx skills did not install ${item.name} at ${path}`);
     }
   } else {
     installFile(item, path);

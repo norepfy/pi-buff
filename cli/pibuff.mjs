@@ -45,11 +45,12 @@ function createOutput(interactive, stderrTTY = process.stderr.isTTY) {
 }
 
 function checkScopes(options, catalog, lookup) {
+  const direct = options.command === "update" && options.selected && !options.all;
   return Promise.all(options.targets.map(async scope => {
     const items = options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)];
     const results = await Promise.all(items.map(async item => {
       try {
-        return { item, state: await checkUpdate(item, scope, lookup) };
+        return { item, state: await checkUpdate(item, scope, lookup, direct) };
       } catch (error) {
         return { item, error };
       }
@@ -138,8 +139,8 @@ async function manageUpdates({ options, catalog, scopeResults, progress }, inter
       if (updating && !promptSelect && !explicit && item.kind === "prompts" && status === "update available") {
         const flag = scope.label === "Project" ? "-p" : "-g";
         out.write(`${label} — skipped: no lockfile (use update ${flag} --prompt ${item.name} -y)`);
-      } else if (updating && (status === "update available" || status === "incomplete update" || askPi)) {
-        const hint = status === "update available" ? state.path : `${status} · ${state.path}`;
+      } else if (updating && (status === "installed" || status === "update available" || status === "incomplete update" || askPi)) {
+        const hint = status === "update available" || status === "installed" ? state.path : `${status} · ${state.path}`;
         pending.push({ scope, item, state, label, hint });
         if (!promptSelect) {
           out.write(`${label} — ${askPi ? "check & update" : "update"} → ${hint}`);
@@ -174,7 +175,6 @@ async function manageUpdates({ options, catalog, scopeResults, progress }, inter
         label: targets.length > 1 ? `[${entry.scope.label}] ${entry.label}` : entry.label,
         hint: entry.hint,
       })),
-      initialValues: explicit ? pending : pending.filter(entry => entry.item.kind !== "prompts"),
       required: false,
     });
     if (isCancel(chosen)) return out.cancel("Cancelled.");

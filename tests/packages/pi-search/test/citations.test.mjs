@@ -40,6 +40,7 @@ test("a hosted copy does not conceal a missing original; ordinary network failur
     await assert.rejects(readPage(params, { ...config, read: ["http"] }), new RegExp("HTTP " + status));
   }
   status = 503;
+  await assert.rejects(readPage(params, { read: ["http"] }), /http.*HTTP 503/);
   const recovered = await readPage(params, config);
   assert.match(recovered, /Copy of the page/);
   assert.doesNotMatch(recovered, /stale/);

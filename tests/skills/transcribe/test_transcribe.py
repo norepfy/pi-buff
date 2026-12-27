@@ -29,7 +29,16 @@ class OverlapTests(unittest.TestCase):
     def test_keeps_unmatched_text(self):
         self.assertEqual(module.trim_overlap("油热之后放入鸡肉。", "准备适量的辣椒。"), "准备适量的辣椒。")
 
-    def test_minor_recognition_difference(self):
+    def test_similar_segments_keep_corrections(self):
+        for first, second in [
+            ("我认为这份报告符合验收条件，建议立即发布。", "我认为这份报告不符合验收条件，不建议立即发布。"),
+            ("The total is 12.50 dollars.", "The total is 1250 dollars."),
+        ]:
+            with self.subTest(second=second):
+                records = [{"raw_text": text} for text in (first, second)]
+                self.assertEqual(module.build_transcript(records, False, 5), first + "\n\n" + second)
+
+    def test_shared_boundary_with_different_end_punctuation(self):
         self.assertEqual(module.trim_overlap("然后把鸡肉炒到金黄色。", "然后把鸡肉炒到金黄色，再加入酱油。"), "再加入酱油。")
 
 
@@ -74,7 +83,7 @@ class FfmpegTests(unittest.TestCase):
         with patch.object(module.subprocess, "Popen") as ffmpeg, patch.object(module, "probe_audio_duration", return_value=None):
             ffmpeg.return_value.returncode = 0
             ffmpeg.return_value.communicate.return_value = b"pcm", b"[warning] File ended prematurely"
-            with self.assertRaisesRegex(module.TranscriptionError, "截断"):
+            with self.assertRaisesRegex(module.TranscriptionError, "truncation"):
                 module.extract_pcm(Path("media"), "ffmpeg")
 
     def test_extract_pcm_reaps_mock_ffmpeg(self):
@@ -87,7 +96,7 @@ class FfmpegTests(unittest.TestCase):
             stdout = io.StringIO()
             with patch.object(module.subprocess, "run", side_effect=FileNotFoundError()), contextlib.redirect_stdout(stdout):
                 self.assertEqual(module.extract_pcm(video, str(ffmpeg), timeout=2), b"pcm")
-            self.assertIn("无法确认", stdout.getvalue())
+            self.assertIn("no reliable source duration", stdout.getvalue())
 
 
 class ProgressTests(unittest.TestCase):
@@ -95,8 +104,8 @@ class ProgressTests(unittest.TestCase):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            module.report_progress("识别第 1/2 段...")
-        self.assertEqual(stdout.getvalue(), "识别第 1/2 段...\n")
+            module.report_progress("Transcribing segment 1/2...")
+        self.assertEqual(stdout.getvalue(), "Transcribing segment 1/2...\n")
         self.assertEqual(stderr.getvalue(), "")
 
 
@@ -232,8 +241,8 @@ class ProviderProcessTests(unittest.TestCase):
         self.assertEqual(result, 0)
         lines = stdout.getvalue().splitlines()
         self.assertGreater(len(lines), 1)
-        self.assertTrue(any(line.startswith("识别第 1/1 段") for line in lines))
-        self.assertIn(f"完成: {output}", lines)
+        self.assertTrue(any(line.startswith("Transcribing segment 1/1") for line in lines))
+        self.assertIn(f"Saved: {output}", lines)
         self.assertEqual(transcript, "测试文本\n")
         self.assertEqual(stderr.getvalue(), "")
 
@@ -250,7 +259,7 @@ class ProviderProcessTests(unittest.TestCase):
                 time.sleep(10)
                 """,
             )
-            with self.assertRaisesRegex( module.TranscriptionError, "发送音频到 Doubao 超时"):
+            with self.assertRaisesRegex( module.TranscriptionError, "Timed out sending audio to Doubao"):
                 module.transcribe_segment(
                     b"\\0" * module.PCM_BYTES_PER_SECOND,
                     provider,
@@ -333,7 +342,7 @@ class CheckpointTests(unittest.TestCase):
                 with module.acquire_provider_lock():
                     result, _, error, calls = self.invoke_main(directory, output, [])
                     self.assertEqual((result, calls), (1, 0))
-                    self.assertIn("不能同时转写", error)
+                    self.assertIn("concurrent transcription", error)
                     self.assertFalse(output.exists())
                     self.assertFalse(output.with_suffix(".txt.checkpoint.json").exists())
                 with module.acquire_provider_lock():
@@ -349,7 +358,7 @@ class CheckpointTests(unittest.TestCase):
                 directory, output, [], ("--from-scratch", "--ffmpeg", str(Path(directory) / "missing"))
             )
             self.assertEqual((result, calls), (1, 0))
-            self.assertIn("找不到 ffmpeg", error)
+            self.assertIn("ffmpeg not found", error)
             self.assertEqual(output.read_text(), "校对稿")
             self.assertEqual(checkpoint.read_text(), "old checkpoint")
 
@@ -424,7 +433,7 @@ class CheckpointTests(unittest.TestCase):
                         directory, dest, ["一", "二", "三"], ("--from-scratch", "--checkpoint", str(checkpoint))
                     )
                     self.assertEqual((result, calls), (1, 0))
-                    self.assertIn("路径", error)
+                    self.assertIn("paths", error)
                     self.assertEqual(video.read_bytes(), b"source")
                     self.assertEqual(output.read_bytes(), b"old")
                     self.assertTrue(alias.is_symlink())
@@ -469,7 +478,7 @@ class CheckpointTests(unittest.TestCase):
 
             result, _, error, _ = self.invoke_main(directory, output, edit_during_recognition, ("--from-scratch",))
             self.assertEqual(result, 1)
-            self.assertIn("输出文件已修改", error)
+            self.assertIn("Output modified", error)
             self.assertEqual(output.read_text(), "同时校对")
 
     def test_rejections_pause_without_retry_and_keep_progress(self):
@@ -481,8 +490,8 @@ class CheckpointTests(unittest.TestCase):
                 )
                 self.assertEqual((result, calls), (1, 2))
                 self.assertIn(reason, error)
-                self.assertIn("暂停", stdout + error)
-                self.assertNotIn("秒后重试", stdout)
+                self.assertIn("Paused", stdout + error)
+                self.assertNotIn("Retrying in", stdout)
                 checkpoint = Path(str(output) + ".checkpoint.json")
                 self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 1)
                 self.assertFalse(output.exists())
@@ -492,11 +501,11 @@ class CheckpointTests(unittest.TestCase):
             output = Path(directory) / "video.txt"
             result, stdout, _, _ = self.invoke_main(directory, output, ["第一段", "", "末段"])
             self.assertEqual(result, 0)
-            self.assertIn("PCM 覆盖范围: 00:00:00 - 00:00:24", stdout)
-            self.assertIn("3/3 段", stdout)
-            self.assertIn("第 2 段无文本", stdout)
-            self.assertIn("重叠", stdout)
-            self.assertIn("核对", stdout)
+            self.assertIn("PCM coverage: 00:00:00 - 00:00:24", stdout)
+            self.assertIn("3/3 segments", stdout)
+            self.assertIn("segment 2: no text", stdout)
+            self.assertIn("boundaries", stdout)
+            self.assertIn("Check", stdout)
             self.assertNotIn("第一段", stdout)
 
     def test_resume_skips_completed_segments_and_preserves_overlap_plan(self):
@@ -522,7 +531,7 @@ class CheckpointTests(unittest.TestCase):
                 output.read_text(encoding="utf-8"),
                 "我们先把葱姜蒜加入锅中，然后加入葱姜蒜\n\n再翻炒两分钟\n\n最后出锅\n",
             )
-            self.assertIn("发现 checkpoint", second_result[1])
+            self.assertIn("Found checkpoint", second_result[1])
             self.assertFalse(Path(str(output) + ".part").exists())
 
     def test_source_replaced_during_decode_is_not_sent_or_checkpointed(self):
@@ -595,14 +604,14 @@ class CheckpointTests(unittest.TestCase):
             )
             self.assertEqual(result, 1)
             self.assertEqual(calls, 0)
-            self.assertIn("checkpoint 配置不匹配", stderr)
+            self.assertIn("Checkpoint settings mismatch", stderr)
 
             video = Path(directory) / "video.mp4"
             video.write_bytes(b"changed source")
             result, _stdout, stderr, calls = self.invoke_main(directory, output, [])
             self.assertEqual(result, 1)
             self.assertEqual(calls, 0)
-            self.assertIn("checkpoint 源文件标识不匹配", stderr)
+            self.assertIn("Checkpoint source mismatch", stderr)
 
     def test_retry_exhaustion_keeps_checkpoint_without_sleeping(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -617,9 +626,9 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertEqual(calls, 3)
             self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 0)
-            self.assertIn("等待 30 秒", stdout)
-            self.assertIn("等待 60 秒", stdout)
-            self.assertIn("已耗尽 2 次重试", stdout)
+            self.assertIn("Retrying in 30s", stdout)
+            self.assertIn("Retrying in 60s", stdout)
+            self.assertIn("failed after 2 retries", stdout)
             self.assertFalse(output.exists())
 
     def test_interrupt_keeps_completed_checkpoint(self):
@@ -634,7 +643,7 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(result, 130)
             self.assertEqual(calls, 2)
             self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 1)
-            self.assertIn("checkpoint 保留", stdout)
+            self.assertIn("Checkpoint retained", stdout)
             self.assertFalse(output.exists())
 
 

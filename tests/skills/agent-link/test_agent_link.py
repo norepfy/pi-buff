@@ -1405,15 +1405,13 @@ class ChannelTests(LinkFixture):
         self.assertEqual(timed_out.returncode, 124)
         self.assertTrue(json.loads(timed_out.stdout)["timeout"])
 
-    def test_local_session_message_is_forwardable_chinese_invitation(self):
+    def test_local_invitation_preserves_the_note_and_one_complete_link(self):
         data = self.start_channel(note="请把发票发来")
         message, link = data["message"], data["link"]
         self.assertIsInstance(message, str)
         self.assertEqual(message.count("\n"), 0)
-        self.assertIn(link, message)
-        self.assertIn("链接", message)
+        self.assertNotIn("link start", message.lower())
         self.assertIn("请把发票发来", message)
-        self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in message))
         self.assertEqual(message.count("http://"), 1)
         self.assertTrue(message.endswith(link))
 

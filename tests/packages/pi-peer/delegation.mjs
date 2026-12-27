@@ -23,11 +23,11 @@ let terminal;
 const probe = () => JSON.parse(readFileSync("probe", "utf8"));
 const host = {
   async inUse() { return false; },
-  async open(_workspace, _title, name, id, socket, args) {
+  async open(_workspace, _title, name, id, socket, envArgs) {
     const pane = String(runs.length + 1);
     runs.push(id);
-    const cmd = ["pi", "--offline", "--approve", "--model", "mock/test", "--no-mcp",
-      ...(process.argv[2] === "enabled" ? ["-e", extension] : []), "-e", resolve("probe.ts"), ...args];
+    const cmd = ["env", ...envArgs, "--offline", "--approve", "--model", "mock/test", "--no-mcp",
+      ...(process.argv[2] === "enabled" ? ["-e", extension] : []), "-e", resolve("probe.ts")];
     terminal = spawn("script", ["-qec", "stty rows 36 cols 120; exec " + cmd.map(quote).join(" "), "/dev/null"], {
       env: { ...process.env, SHELL: "/bin/sh", HERDR_PANE_ID: pane }, stdio: ["pipe", "pipe", "inherit"],
     });

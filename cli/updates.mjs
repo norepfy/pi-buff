@@ -1,7 +1,7 @@
 import { fingerprint, updateFile } from "./files.mjs";
 import { installation } from "./install.mjs";
 import { packageStatusForUpdate, runPi } from "./packages.mjs";
-import { skillStatus } from "./skills.mjs";
+import { runSkills } from "./skills.mjs";
 
 function updateTarget(item, scope) {
   const state = installation(item, scope);
@@ -15,11 +15,11 @@ function updateTarget(item, scope) {
   return state;
 }
 
-export async function checkUpdate(item, scope, lookup) {
+export async function checkUpdate(item, scope, lookup, direct = false) {
   const state = updateTarget(item, scope);
   // Keep the installation identity for the post-confirmation recheck.
   if (state.status === "registered") state.updateStatus = await packageStatusForUpdate(scope, state.registeredSource, lookup);
-  if (state.status === "installed") state.updateStatus = await skillStatus("check", item, scope);
+  if (state.status === "installed" && !direct) state.updateStatus = await runSkills("check", item, scope);
   return state;
 }
 
@@ -29,7 +29,7 @@ export async function update(item, scope, plan) {
       state.registeredSource !== plan.registeredSource || state.targetHash !== plan.targetHash) {
     return "skipped: changed since confirmation";
   }
-  if (state.status === "installed") return skillStatus("update", item, scope);
+  if (state.status === "installed") return runSkills("update", item, scope);
   if (state.status === "registered") return await runPi("update", scope, state.registeredSource) || "Pi update completed";
   if (state.status === "update available" && updateFile(item, state)) return "updated";
   return "skipped: changed since confirmation";

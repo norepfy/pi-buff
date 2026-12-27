@@ -666,7 +666,7 @@ inPage("wait delay reports only elapsed time and rechecks page and STOP", async 
   check((await pause()).text === "Waited 40 ms." && performance.now() - start >= 40);
   setTimeout(() => location.hash = "changed", 5);
   check((await pause()).error?.includes("Page changed"));
-  setTimeout(() => document.title = "Access denied", 5);
+  setTimeout(() => document.body.innerHTML = "<h1>Access denied</h1>", 5);
   check((await pause()).error?.startsWith("STOP:"));
 });
 
@@ -802,6 +802,15 @@ inPage("scroll crosses shadow hosts inside an iframe without moving outer contai
   check(!outer.scrollTop && !frame.contentWindow.scrollY && !window.scrollY);
 });
 
+inPage("a transformed frame explains why trusted input cannot be placed", async () => {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.style.transform = "scale(0.8)";
+  frame.contentDocument.body.innerHTML = "<button>Continue</button>";
+  const ref = refOf(await see(), "Continue");
+  const result = await run("click", {ref, trusted:true});
+  check(/transform.*frame/i.test(result.error), JSON.stringify(result));
+});
+
 inPage("three same-origin frames, shadow controls, focus and stale drafts", async () => {
   let doc = document;
   for (let n=0;n<3;n++) {
@@ -824,6 +833,20 @@ inPage("three same-origin frames, shadow controls, focus and stale drafts", asyn
   check(field.value === "done");
   document.querySelector("iframe").remove();
   check((await run("click",{ref:save})).error);
+});
+
+inPage("error documentation stays interactive, but a real challenge stops input", async () => {
+  document.title = "429 Too Many Requests: reference";
+  document.body.innerHTML = "<h1>Access denied troubleshooting guide</h1><button>Next article</button>";
+  let clicks = 0;
+  document.querySelector("button").onclick = () => clicks++;
+  const next = async () => refOf(await see(), "Next article");
+  check((await run("click", {ref:await next()})).text && clicks === 1, "documentation blocked");
+  document.title = "Access denied";
+  check((await run("click", {ref:await next()})).text && clicks === 2, "title alone blocked input");
+  const ref = await next();
+  document.querySelector("h1").textContent = "Access denied.";
+  check((await run("click", {ref})).error?.includes("STOP:") && clicks === 2, "visible restriction ignored");
 });
 
 inPage("filter a specific record, retain controls, reject recycled rows and visible challenges", async()=>{

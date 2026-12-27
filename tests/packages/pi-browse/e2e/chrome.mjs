@@ -311,7 +311,7 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   for (const [mutation,expected] of [
     ["gate.replaceWith(gate.cloneNode(true))",/ref|stale/i],
     ["document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0\"></div>')",/covered/i],
-    ["document.title='Verify you are human'",/STOP:/],
+    ["document.body.insertAdjacentHTML('beforeend','<div role=alert>Verify you are human</div>')",/STOP:/],
     ["document.querySelector('input').value='human'",/form changed/i],
   ]) {
     await chrome.evaluate(target,`

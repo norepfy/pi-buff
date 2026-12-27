@@ -28,7 +28,7 @@ test("refuses symlinked auth files and config directories", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-storage-"));
   try {
     await mkdir(join(root, "actual")); await symlink(join(root, "actual"), join(root, ".pi"));
-    await assert.rejects(prepareState(root, ".pi"), /符号链接/);
+    await assert.rejects(prepareState(root, ".pi"), /symlink/);
     const path = join(root, "actual", "config.json");
     await writeFile(path, JSON.stringify(config));
     await symlink(path, join(root, "linked.json"));
@@ -42,13 +42,13 @@ test("exclusive lock prevents duplicate project listeners and releases idempoten
     assert.deepEqual(await inspectLock(root), { state: "none" });
     const unlock = await acquireLock(root);
     assert.deepEqual(await inspectLock(root), { state: "running", pid: process.pid });
-    await assert.rejects(acquireLock(root), /正在运行或身份未确认/);
+    await assert.rejects(acquireLock(root), /already running or ownership unverified/);
     await unlock(); await unlock();
     assert.deepEqual(await inspectLock(root), { state: "none" });
     const unlock2 = await acquireLock(root); await unlock2();
     const lockPath = join(root, "controller.lock");
     await writePrivateJson(lockPath, { pid: 0 });
-    await assert.rejects(acquireLock(root), /身份未确认/);
+    await assert.rejects(acquireLock(root), /ownership unverified/);
     assert.deepEqual(await readPrivateJson(lockPath), { pid: 0 });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -76,7 +76,7 @@ test("dead owner is recovered once; unresponsive socket is never reclaimed", asy
     await writePrivateJson(join(root, "push-endpoint.json"),
       { cwd: root, appId: "cli_test", token: "secret", ownerToken: "old", socket: socketPath });
     assert.equal((await inspectLock(root)).state, "invalid", "unresponsive socket must fail closed");
-    await assert.rejects(acquireLock(root), /身份未确认/);
+    await assert.rejects(acquireLock(root), /ownership unverified/);
     assert.deepEqual(await readPrivateJson(lockPath), { pid: 2147483647, token: "old" });
   } finally {
     for (const peer of peers) peer.destroy();

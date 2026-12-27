@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { __panesTest__, HerdrWorkers } from "../../../../packages/pi-lark/src/panes.ts";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { WorkerEvent } from "../../../../packages/pi-lark/src/types.ts";
+import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
+import { readConfigSnapshot, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
+import type { BotConfig, WorkerEvent, WorkerResponse } from "../../../../packages/pi-lark/src/types.ts";
 
 test("user session keys are deterministic and do not expose identifiers", () => {
   const one = __panesTest__.sessionKey("app-id", "user-id");
@@ -64,6 +66,49 @@ test("one proposal per live delivery; IPC cannot substitute an admin, chat or me
   } finally { await workers.close(); await f.cleanup(); }
 });
 
+test("management IPC permits reads then one confirmed change per delivery", { timeout: 8000 }, async () => {
+  const f = await fixture(), stateDir = join(f.root, "lark");
+  const userId = "ou_admin", chatId = "oc_room";
+  const config: BotConfig = {
+    version: 2, appId: f.options.appId, appSecret: "test", brand: "lark", adminId: userId,
+    allowlist: [], commands: {}, pushTarget: { version: 1, appId: f.options.appId, chatId: "oc_other",
+      chatType: "group", setBy: userId, setAt: new Date().toISOString() },
+  };
+  const workers = new HerdrWorkers({ ...f.options, stateDir, adminId: userId,
+    onRequest: (key, request, signal): Promise<WorkerResponse> => bot.handleWorkerRequest(key, request, signal) });
+  const cards: { replyTo?: string; target?: string }[] = [];
+  let finish!: (results: WorkerResponse[]) => void;
+  const bot = new BotController({ config, stateDir, workers, transport: {
+    async start() {}, async stop() {}, async send() { throw Error("unexpected send"); },
+    async startStream() { return { async update(value) { finish(JSON.parse(value)); }, async close() {} }; },
+    async sendCard(chat, body: any, replyTo) {
+      cards.push({ replyTo, target: bot.status.pushTarget?.chatId });
+      const button = body.body.elements.find((e: any) => e.tag === "button");
+      const id = "card-" + replyTo;
+      setImmediate(() => void bot.handleCardAction(id, chat, userId, button.behaviors[0].value));
+      return id;
+    },
+  } });
+  try {
+    await writePrivateJson(join(stateDir, "config.json"), config);
+    await bot.start();
+    for (const [id, text, before, after] of [
+      ["set", "MANAGE target-status set-here clear-target", "oc_other", chatId],
+      ["stop", "MANAGE target-status stop-here set-here", chatId, undefined],
+      ["help", "MANAGE help set-here clear-target", undefined, chatId],
+    ] as const) {
+      const result = new Promise<WorkerResponse[]>(resolve => { finish = resolve; });
+      await bot.receive({ id, userId, chatId, chatType: "group", mentionedBot: true, text, managementText: text });
+      const responses = await result;
+      assert.deepEqual(responses.map(r => r.ok), [true, true, false]);
+      if (before) assert(responses[0]!.text.includes(before));
+      assert.deepEqual(cards.pop(), { replyTo: id, target: before });
+      assert.equal((await readConfigSnapshot(stateDir))?.config.pushTarget?.chatId, after);
+    }
+    assert.equal(cards.length, 0);
+  } finally { await bot.stop(); await f.cleanup(); }
+});
+
 test("workspace IPC binds a group sender to a live controller delivery, not worker claims", { timeout: 6000 }, async () => {
   const f = await fixture();
   const seen: string[] = [];
@@ -85,37 +130,6 @@ test("workspace IPC binds a group sender to a live controller delivery, not work
     await done;
     assert.deepEqual(seen, ["group:oc_test/ou_actual"]);
     assert.ok(lifetime?.aborted, "local takeover releases the pending workspace call");
-  } finally { await workers.close(); await f.cleanup(); }
-});
-
-test("only adjacent plain admin DM prompts can form a continuation across worker handoffs", { timeout: 8000 }, async () => {
-  const f = await fixture();
-  const workers = new HerdrWorkers({ ...f.options, adminId: "owner" });
-  try {
-    let worker = await workers.open("owner");
-    const next = async (chatId = "dm", raw = "SEQUENCE", userId = "owner") => {
-      let done!: (value: { turn: string; previous?: string }) => void;
-      const result = new Promise<{ turn: string; previous?: string }>(resolve => { done = resolve; });
-      await worker.run("SEQUENCE", event => {
-        if (event.type === "done") done(JSON.parse(event.text!));
-      }, undefined, { userId, chatId, chatType: "p2p" }, raw);
-      return result;
-    };
-    const first = await next();
-    assert(first.turn && !first.previous);
-    assert.equal((await next()).previous, first.turn);
-    assert.equal((await next("dm", "")).previous, undefined);
-    assert.equal((await next()).previous, undefined);
-    assert.equal((await next("different")).previous, undefined);
-    assert.equal((await next("dm", "SEQUENCE", "other")).previous, undefined);
-    assert.equal((await next()).previous, undefined);
-    worker.revokeReplies?.("owner");
-    assert.equal((await next()).previous, undefined);
-    await worker.interrupt!();
-    assert.equal((await next()).previous, undefined);
-    await workers.reset("owner");
-    worker = await workers.open("owner");
-    assert.equal((await next()).previous, undefined);
   } finally { await workers.close(); await f.cleanup(); }
 });
 
@@ -303,13 +317,13 @@ test("an unresolved controller workspace creates no tab, and a failed launch clo
   let f = await fixture({ TEST_CURRENT_FAIL: "1" });
   let workers = new HerdrWorkers(f.options);
   try {
-    await assert.rejects(workers.open("ou_a"), /herdr pane current 执行失败（pane_not_found）/);
+    await assert.rejects(workers.open("ou_a"), /herdr pane current failed \(pane_not_found\)/);
     assert(!(await readdir(f.root)).includes("creates.jsonl"));
   } finally { await workers.close(); await f.cleanup(); }
   f = await fixture({ TEST_RUN_FAIL: "1" });
   workers = new HerdrWorkers(f.options);
   try {
-    await assert.rejects(workers.open("ou_a"), /herdr pane run 执行失败（pane_not_found）/);
+    await assert.rejects(workers.open("ou_a"), /herdr pane run failed \(pane_not_found\)/);
     assert.deepEqual((await readdir(f.root)).filter(file => /^pane-\d+\.json$/.test(file)), []);
   } finally { await workers.close(); await f.cleanup(); }
 });

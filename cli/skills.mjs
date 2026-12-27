@@ -37,13 +37,6 @@ async function withIsolatedPrefix(run) {
   }
 }
 
-export function skillsAdd(item, scope) {
-  return withIsolatedPrefix(base => execFileAsync("npx", [
-    ...base, "add", skillPackageSource(item),
-    "--skill", item.name, "--agent", "pi", scopeFlag(scope), "-y",
-  ], { cwd: workDir(scope) }));
-}
-
 export function skillsRemove(item, scope) {
   return withIsolatedPrefix(base => execFileAsync("npx", [
     ...base, "remove", item.name, "--agent", "pi", scopeFlag(scope), "-y",
@@ -51,10 +44,11 @@ export function skillsRemove(item, scope) {
 }
 
 // skills resolves refs and knows whether an update actually changed anything.
-export async function skillStatus(command, item, scope) {
+export async function runSkills(command, item, scope) {
   const check = command === "check";
+  const args = command === "add" ? [skillPackageSource(item), "--skill", item.name, "--agent", "pi"] : [item.name];
   const { stdout, stderr, code } = await withIsolatedPrefix(base => execFileAsync("npx", [
-    ...base, command, item.name, scopeFlag(scope), "--json", ...(check ? [] : ["-y"]),
+    ...base, command, ...args, scopeFlag(scope), "--json", ...(check ? [] : ["-y"]),
   ], { cwd: workDir(scope), timeout: 120000 }).catch(error => {
     // skills check exits 1 for available updates as well as failures.
     if (error.code === 1 && error.stdout) return error;

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { styleText } from "node:util";
 import { GroupMultiSelectPrompt } from "@clack/core";
 import { cancel, confirm, intro, isCancel, note, outro, select } from "@clack/prompts";
@@ -177,7 +178,8 @@ export async function choose(resources, scopes, options) {
       if (scope.label === "Project" && item.kind === "packages" && ["new", "registered"].includes(status)) {
         localPackages = true;
       }
-      return `${categories[item.kind]} · ${item.name} (${status})\n  ${error?.message ?? path}`;
+      const target = action === "Install" && item.kind === "skills" && scope.agents ? join(scope.agents, "skills", item.name) : path;
+      return `${categories[item.kind]} · ${item.name} (${status})\n  ${error?.message ?? target}`;
     });
     note(summary.join("\n"), `${action} · ${scope.label}`);
   }
@@ -185,7 +187,7 @@ export async function choose(resources, scopes, options) {
     message: localPackages
       ? "Trust project files for these Pi commands (--local --approve) and apply changes?"
       : "Apply these changes?",
-    initialValue: !remove.length,
+    initialValue: false,
   });
   if (approved !== true) return cancel("Cancelled.");
   return { selected, remove, scope };

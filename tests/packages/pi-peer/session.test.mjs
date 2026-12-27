@@ -5,10 +5,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall as call } from "@earendil-works/pi-ai";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import goal from "../../../packages/pi-goal/extensions/index.ts";
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
-import { open } from "../pi-goal/session.mjs";
 
 const tool = (name, args) => () => reply(call(name, args), { stopReason: "toolUse" });
 const request = (name, text) => tool("peer", { op: "ask", name, text });
@@ -23,7 +21,7 @@ const save = ctx => {
 };
 
 async function lab(t) {
-  const root = mkdtempSync(join(tmpdir(), "goal-peer-"));
+  const root = mkdtempSync(join(tmpdir(), "peer-session-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = root;
   const sessions = [];
@@ -40,33 +38,41 @@ async function lab(t) {
     const dir = mkdtempSync(join(root, "client-"));
     const manager = file ? SessionManager.open(file) : SessionManager.create(dir, dir);
     const fake = createFauxCore({});
-    let input, status, poll, notice, alias;
+    let poll, notice, alias;
     const calls = [], warnings = [];
     fake.setResponses(script.map(step => ctx => {
-      calls.push({ active: !!status, messages: ctx.messages });
+      calls.push({ messages: ctx.messages });
       return typeof step === "function" ? step(ctx) : reply(step);
     }));
-    const session = await open(dir, [], extensions, { manager, fake, tools: ["peer", "write"] });
+    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: dir, agentDir: dir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
+      noThemes: true, noContextFiles: true, extensionFactories: extensions,
+    });
+    await resourceLoader.reload();
+    assert.deepEqual(resourceLoader.getExtensions().errors, []);
+    const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
+    await modelRuntime.setRuntimeApiKey("openai", "test");
+    modelRuntime.streamSimple = fake.streamSimple;
+    const { session } = await createAgentSession({
+      cwd: dir, modelRuntime, model: modelRuntime.getModel("openai", "gpt-4o"), thinkingLevel: "low",
+      resourceLoader, settingsManager, sessionManager: manager, tools: ["peer", "write"],
+    });
     sessions.push(session);
     const send = async text => { await session.prompt(text); await session.waitForIdle(); };
     const clock = t.mock.method(globalThis, "setInterval", fn => { poll = fn; return { unref() {} }; });
     try {
-      await session.bindExtensions({ mode: "tui", commandContextActions: { waitForIdle: () => session.waitForIdle() },
+      await session.bindExtensions({ mode: "tui",
         uiContext: {
           getEditorText: () => "", notify(v, level) { notice = v; if (level === "warning") warnings.push(v); },
-          setStatus(k, v) {
-            if (k === "goal") status = v;
-            if (k === "pi-peer") alias = v;
-          },
-          onTerminalInput(fn) { input = fn; return () => { input = undefined; }; },
+          setStatus(k, v) { if (k === "pi-peer") alias = v; },
         },
       });
       if (name) await send("/peer name " + name);
     } finally { clock.mock.restore(); }
     assert.ok(poll, "peer listener started");
     return { session, send, calls, dir, warnings, alias: () => alias, notice: () => notice,
-      active: () => !!status, inspect: async () => { await send("/goal"); return notice; },
-      esc: () => input?.("\x1b"), poll, receive: async () => { poll(); await session.waitForIdle(); } };
+      poll, receive: async () => { poll(); await session.waitForIdle(); } };
   };
 }
 
@@ -109,26 +115,20 @@ test("resume reclaims the last alias or warns once and stays unnamed until a new
   assert.equal((await resume()).alias(), undefined);
 });
 
-for (const first of [true, false]) {
-  test("an independent review arrives as ordinary input and the agent saves the verdict, peer first: " + first, async t => {
-    const client = await lab(t);
-    const b = await client("reviewer", ["retain 817ab"]);
-    const a = await client("requester", [ask, submitted, save, "Saved."],
-      first ? [peer, goal] : [goal, peer]);
-    await a.send("/goal ask reviewer and save its verdict");
-    assert.equal(a.calls.length, 2);
-    assert.ok(!a.active());
-    assert.ok(!existsSync(join(a.dir, "verdict")));
-    await b.receive();
-    await a.receive();
-    assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "retain 817ab");
-    assert.equal(a.calls.length, 4);
-    assert.ok(a.calls.slice(2).every(call => !call.active && JSON.stringify(call.messages).includes("save its verdict")));
-    assert.ok(!a.active());
-    await b.receive();
-    assert.equal(b.calls.length, 1);
-  });
-}
+test("a review arrives as ordinary input and the agent saves the verdict", async t => {
+  const client = await lab(t);
+  const b = await client("reviewer", ["retain 817ab"]);
+  const a = await client("requester", [ask, submitted, save, "Saved."]);
+  await a.send("Ask reviewer and save its verdict");
+  assert.equal(a.calls.length, 2);
+  assert.ok(!existsSync(join(a.dir, "verdict")));
+  await b.receive();
+  await a.receive();
+  assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "retain 817ab");
+  assert.equal(a.calls.length, 4);
+  await b.receive();
+  assert.equal(b.calls.length, 1);
+});
 
 // Make Pi defer the poll until another command has started a run. The
 // peer input will be consumed as a follow-up, not as that run's trigger.
@@ -142,7 +142,7 @@ function atSettlement(user = false) {
     } });
   };
   async function queue(a, prepare, deliver = a.poll) {
-    const launch = a.send("/goal review privately and save the verdict");
+    const launch = a.send("Review privately and save the verdict");
     await entered.promise;
     try {
       await prepare();
@@ -162,11 +162,10 @@ test("a review queued behind another notification at settlement still completes 
   const { extension, queue } = atSettlement();
   const b = await client("reviewer", ["queued verdict"]);
   const a = await client("requester", [ask, submitted, "Unrelated notice", save, "Saved."],
-    [peer, extension, goal]);
+    [peer, extension]);
   await queue(a, b.receive);
   assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "queued verdict");
   assert.equal(a.calls.length, 5);
-  assert.ok(!a.active());
 });
 
 for (const order of ["separate", "review first", "question first"]) {
@@ -181,7 +180,7 @@ for (const order of ["separate", "review first", "question first"]) {
     const b = await client("visitor", [request("requester", "Public status?"), "Asked", "Noted"]);
     const answers = order === "separate" ? ["Read review", "Public reply"] : ["Public + private"];
     const a = await client("requester", [tool("write", { path: "job", content: "review" }), submitted,
-      "Read notice", ...answers], [peer, extension, provider, goal]);
+      "Read notice", ...answers], [peer, extension, provider]);
     if (order !== "separate") a.session.setFollowUpMode("all");
     await queue(a, () => b.send("Ask requester"), () => {
       if (order !== "question first") deliver();
@@ -206,8 +205,8 @@ test("a custom follow-up cannot enable a new ask while processing a peer reply",
     { triggerTurn: true, deliverAs: "followUp" }); };
   const b = await client("reviewer", ["done", "second"]);
   const a = await client("requester", [ask, submitted, () => { notify(); return reply("Reading"); },
-    ask, "No second ask.", ask, "Requested"], [peer, goal, ext]);
-  await a.send("/goal review once");
+    ask, "No second ask.", ask, "Requested"], [peer, ext]);
+  await a.send("Review once");
   await b.receive();
   await a.receive();
   await b.receive();
@@ -216,6 +215,28 @@ test("a custom follow-up cannot enable a new ask while processing a peer reply",
   await a.send("Now ask again");
   await b.receive();
   assert.equal(b.calls.length, 2);
+});
+
+test("a managed rebind without an offer cannot send from a local prompt", async t => {
+  const client = await lab(t);
+  const b = await client("reviewer", ["unexpected"]);
+  let offer = true;
+  const provider = pi => pi.on("session_start", (_, ctx) => {
+    if (offer) pi.events.emit("pi:session-entry", { ctx, current() { throw Error("No remote input"); } });
+  });
+  const previous = process.env.PI_SESSION_ENTRY;
+  process.env.PI_SESSION_ENTRY = "managed";
+  let a;
+  try { a = await client("requester", [ask, submitted], [peer, provider]); }
+  finally {
+    if (previous === undefined) delete process.env.PI_SESSION_ENTRY;
+    else process.env.PI_SESSION_ENTRY = previous;
+  }
+  offer = false;
+  await a.session.bindExtensions({ mode: "tui" });
+  await a.send("local input");
+  await b.receive();
+  assert.equal(b.calls.length, 0);
 });
 
 test("rebinding the same live Pi session during delivery preserves the return route", async t => {
@@ -227,8 +248,8 @@ test("rebinding the same live Pi session during delivery preserves the return ro
     } });
   });
   const b = await client("reviewer", ["still valid"]);
-  const a = await client("requester", [ask, submitted, save, "Saved."], [rebind, peer, goal]);
-  await a.send("/goal save the review");
+  const a = await client("requester", [ask, submitted, save, "Saved."], [rebind, peer]);
+  await a.send("Save the review");
   await b.receive();
   await a.receive();
   assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "still valid");
@@ -241,8 +262,8 @@ for (const reviewFirst of [true, false]) {
     const b = await client("reviewer", ["private verdict"]);
     const c = await client("visitor", [request("requester", "What time?"), "Asked", "Noted"]);
     const review = [save, "Saved."];
-    const a = await client("requester", [ask, submitted, ...(reviewFirst ? [...review, "Noon"] : ["Noon", ...review])], [goal, peer]);
-    await a.send("/goal save the private review");
+    const a = await client("requester", [ask, submitted, ...(reviewFirst ? [...review, "Noon"] : ["Noon", ...review])]);
+    await a.send("Save the private review");
     if (reviewFirst) await b.receive();
     await c.send("Ask the time");
     if (!reviewFirst) await b.receive();
@@ -251,7 +272,6 @@ for (const reviewFirst of [true, false]) {
     await c.receive();
     assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "private verdict");
     assert.deepEqual(inputs(c.calls.at(-1)).map(r => r.text), ["Noon"]);
-    assert.ok(!a.active());
     assert.equal(a.calls.length, 5);
   });
 }
@@ -266,17 +286,15 @@ test("progress and a clarification leave the review open until the matching answ
     },
     "Waiting for version", ctx => reply("Approved " + incoming(ctx).text),
   ]);
-  const a = await client("requester", [ask, submitted, "Noted", "v3", save, "Saved."], [peer, goal]);
-  await a.send("/goal save the review of v3");
+  const a = await client("requester", [ask, submitted, "Noted", "v3", save, "Saved."]);
+  await a.send("Save the review of v3");
   await b.receive();
   await a.receive();
   assert.equal(a.calls.length, 4);
-  assert.ok(!a.active());
   assert.ok(!existsSync(join(a.dir, "verdict")));
   await b.receive();
   await a.receive();
   assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "Approved v3");
-  assert.ok(!a.active());
 });
 
 for (const merged of [false, true]) {
@@ -286,106 +304,78 @@ for (const merged of [false, true]) {
     const c = await client("second", ["C"]);
     const saveBoth = ctx => tool("write", { path: "verdict", content: inputs(ctx).map(r => r.text).join() })();
     const a = await client("requester", [ask, request("second", "Second opinion?"), submitted,
-      ...merged ? [] : ["One review."], saveBoth, "Saved."], [goal, peer]);
-    await a.send("/goal collect both reviews");
+      ...merged ? [] : ["One review."], saveBoth, "Saved."]);
+    await a.send("Collect both reviews");
     await c.receive();
     if (!merged) {
       await a.receive();
       assert.equal(a.calls.length, 4);
-      assert.ok(!a.active());
     }
     await b.receive();
     await a.receive();
     assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "C,B");
-    assert.ok(!a.active());
   });
 }
 
-test("an unanswered review remains inspectable, not silently retried, when its recipient quits", async t => {
+test("a recipient quitting does not retry an unanswered review", async t => {
   const client = await lab(t);
   const b = await client("reviewer", []);
-  const a = await client("requester", [ask, submitted], [peer, goal]);
-  await a.send("/goal collect review");
+  const a = await client("requester", [ask, submitted]);
+  await a.send("Collect review");
   await b.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   await a.receive();
   await a.receive();
-  const info = await a.inspect();
-  assert.ok(info.includes("collect review") && !/[0-9a-f]{16}/.test(info));
   assert.equal(a.calls.length, 2);
-  assert.ok(!a.active());
 });
 
 test("a reply cannot start a new ask even on retry", async t => {
   const client = await lab(t);
   const b = await client("reviewer", ["Ship"]);
-  const a = await client("requester", [ask, submitted, ask, ask, "No new request."], [peer, goal]);
-  await a.send("/goal get a review and request another");
+  const a = await client("requester", [ask, submitted, ask, ask, "No new request."]);
+  await a.send("Get a review and request another");
   await b.receive();
   await a.receive();
   await b.receive();
   const asks = a.session.messages.filter(m => m.role === "toolResult" && m.toolName === "peer");
   assert.deepEqual(asks.map(m => m.isError), [false, true, true]);
   assert.equal(b.calls.length, 1);
-  assert.ok(!a.active());
 });
 
 test("an interrupted review and a manual answer each deliver one input", async t => {
   const client = await lab(t);
   const b = await client("reviewer", [() => reply("partial", { stopReason: "length" }),
     ctx => tool("peer", { op: "reply", id: incoming(ctx).id, text: "late verdict" })(), "Sent"]);
-  const a = await client("requester", [ask, submitted, "No verdict", "Late notice"], [peer, goal]);
-  await a.send("/goal collect review");
+  const a = await client("requester", [ask, submitted, "No verdict", "Late notice"]);
+  await a.send("Collect review");
   await b.receive();
   await a.receive();
   assert.equal(incoming(a.calls.at(-1)).kind, "interrupted");
   assert.equal(a.calls.length, 3);
-  assert.ok(!a.active());
   await b.send("Finish the earlier reply");
   await a.receive();
   assert.equal(incoming(a.calls.at(-1)).text, "late verdict");
   assert.equal(a.calls.length, 4);
-  assert.equal(a.calls.at(-1).active, false);
 });
 
-for (const how of ["stop", "clear", "switch"]) {
-  test("a delayed answer cannot restart the goal after " + how, async t => {
+for (const remove of [true, false]) {
+  test(`user asks for news during a queued review: dequeue=${remove}`, { timeout: 5000 }, async t => {
     const client = await lab(t);
-    const b = await client("reviewer", ["completed"]);
-    const a = await client("requester", [ask, submitted, "Local notice"], [goal, peer]);
-    await a.send("/goal collect review");
-    await b.receive();
-    if (how === "clear") await a.send("/goal clear");
-    if (how === "switch") await a.session.extensionRunner.emit({ type: "session_before_switch", reason: "resume" });
+    const { extension, queue } = atSettlement(true);
+    const b = await client("reviewer", ["live verdict"]);
+    const askAgain = () => {
+      if (remove) a.session.clearQueue();
+      return reply("Sent for review.");
+    };
+    const a = await client("requester", [ask, submitted, askAgain, "Read review."], [peer, extension]);
+    await queue(a, b.receive);
     await a.receive();
-    assert.equal(a.calls.length, 3);
-    assert.equal(a.calls.at(-1).active, false);
-    assert.equal(incoming(a.calls.at(-1)).text, "completed");
+    assert.equal(a.calls.length, remove ? 3 : 4);
+    assert.deepEqual(inputs(a.calls.at(-1)).map(m => m.text), remove ? [] : ["live verdict"]);
   });
 }
 
-for (const first of [true, false]) {
-  for (const remove of [true, false]) {
-    test(`user asks for news during a queued review: peer first=${first}, dequeue=${remove}`, { timeout: 5000 }, async t => {
-      const client = await lab(t);
-      const { extension, queue } = atSettlement(true);
-      const b = await client("reviewer", ["live verdict"]);
-      const askAgain = () => {
-        if (remove) a.session.clearQueue();
-        return reply("Sent for review.");
-      };
-      const a = await client("requester", [ask, submitted, askAgain, "Read review."],
-        first ? [peer, extension, goal] : [goal, peer, extension]);
-      await queue(a, b.receive);
-      await a.receive();
-      assert.equal(a.calls.length, remove ? 3 : 4);
-      assert.ok(!a.active());
-      assert.deepEqual(inputs(a.calls.at(-1)).map(m => m.text), remove ? [] : ["live verdict"]);
-    });
-  }
-}
-
-for (const how of ["Esc", "dequeue"]) {
-  test(how + " dropping a queued result does not block later requests", { timeout: 5000 }, async t => {
+for (const how of ["abort", "dequeue"]) {
+  test("dropping a queued result does not block later requests: " + how, { timeout: 5000 }, async t => {
     const client = await lab(t);
     const { extension, queue } = atSettlement();
     const b = await client("reviewer", ["dropped"]);
@@ -393,15 +383,11 @@ for (const how of ["Esc", "dequeue"]) {
     let aborted;
     const a = await client("requester", [ask, submitted, () => {
       a.session.clearQueue();
-      if (how === "Esc") {
-        a.esc();
-        aborted = a.session.abort();
-      }
+      if (how === "abort") aborted = a.session.abort();
       return reply("Notice");
-    }, "Noon"], [peer, extension, goal]);
+    }, "Noon"], [peer, extension]);
     await queue(a, b.receive);
     await aborted;
-    assert.ok(!a.active());
     await c.send("Ask the time");
     await a.receive();
     await a.receive();

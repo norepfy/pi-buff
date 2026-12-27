@@ -21,11 +21,11 @@ npm test --prefix packages
 
 ## Local history and paired comparisons
 
-Use read-only local history to find real problems. Keep files, excerpts, project names, paths and IDs out of the repository and out of model requests. For decisions, recreate the task with fictional data in a fresh isolated session, let the model choose its actions and inspect artifacts, actual recipients and side effects. Scripted replies test mechanics such as routing, permissions or cancellation. See [pi-goal trials](pi-goal/evaluation.md).
+Use read-only local history to find real problems. Keep files, excerpts, project names, paths and IDs out of the repository and out of model requests. For decisions, recreate the task with fictional data in a fresh isolated session, let the model choose its actions and inspect artifacts, actual recipients and side effects. Scripted replies test mechanics such as routing, permissions or cancellation.
 
-`goalTurns` counts goal inputs including resumes. `goals` counts only current-format objectives eligible for the recovery experiment. A recorded completion claim is not delivery; a tool returning without error is not proof of receipt.
+A recorded completion claim is not delivery; a tool returning without error is not proof of receipt.
 
-[Evidence and limits for all nine extensions](session-audit.md) · [简体中文](session-audit.zh.md)
+[Extension results and limitations](session-audit.md) · [简体中文](session-audit.zh.md)
 
 Default tests use temporary fixtures. The first command explicitly reads **local history** and emits aggregates only. Supply the Pi session root, a file modification cutoff and a session start split. Adjust the dates for your corpus; writing to an old session can remove it from the sample.
 

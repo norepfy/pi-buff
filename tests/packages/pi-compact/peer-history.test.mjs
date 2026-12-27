@@ -19,8 +19,8 @@ function transcript(answer, updates) {
   try {
     const sm = SessionManager.inMemory();
     user(sm, "Review the patch and docs, then release R42.");
-    const job = main.send(main.lookup("review"), "ask", "Review the patch", "patch").id;
-    const other = main.send(main.lookup("docs"), "ask", "Check the docs", "docs").id;
+    const job = main.send({ name: "review" }, "ask", "Review the patch", "patch").id;
+    const other = main.send({ name: "docs" }, "ask", "Check the docs", "docs").id;
     review.take();
     docs.take();
     const correctionId = user(sm, correction);
@@ -41,7 +41,7 @@ function transcript(answer, updates) {
     else review.interrupt();
     const entry = receive();
     for (let i = 0; i < updates; i++) {
-      docs.send(docs.thread(other), "tell", "Reading section " + i, "section-" + i);
+      docs.send({ thread: other }, "tell", "Reading section " + i, "section-" + i);
       receive();
     }
     // Reopen only the persisted session, without the peer extension or its database.

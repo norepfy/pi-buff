@@ -78,7 +78,7 @@ const msg = (id: string, text: string, extra: Partial<IncomingMessage> = {}): In
 
 test("built-in names cannot be shadowed by configured commands", () => {
   for (const name of ["new", "STOP", "Model"]) {
-    assert.throws(() => validateConfig(makeConfig({ commands: { [name]: { argv: ["git", "status"] } } })), /内置/);
+    assert.throws(() => validateConfig(makeConfig({ commands: { [name]: { argv: ["git", "status"] } } })), /built in/);
   }
 });
 
@@ -92,13 +92,13 @@ test("only a standalone /new resets history", async () => {
     await bot.receive(msg("args", "/new 帮我解释一下"));
     await bot.receive(msg("lines", "/NEW\nhello\nworld"));
     await bot.receive(msg("quote", "/new", { parentMessageId: "previous" }));
-    await bot.receive(msg("post", "/new [文件: a]", { commandText: "/new", resourceReferences: [
+    await bot.receive(msg("post", "/new [File: a]", { commandText: "/new", resourceReferences: [
       { type: "file", key: "f", name: "a", apiType: "file" },
     ] }));
     await bot.drain();
     assert.deepEqual(workers.resets, []);
     assert.deepEqual(workers.calls, []);
-    assert.equal(transport.sends.filter(s => s.text.includes("用法：/new")).length, 4);
+    assert.equal(transport.sends.filter(s => s.text.includes("Usage: /new")).length, 4);
     await bot.receive(msg("only", " /NEW "));
     await bot.drain();
     assert.deepEqual(workers.resets, ["ou_alice"]);
@@ -158,11 +158,11 @@ test("command failures, empty output, extra args, quotes and attachments never r
     const calls = await invocations(log);
     assert.deepEqual(calls.map((line) => line.mode).sort(), ["empty", "fail"], "only exact argument-free commands execute");
     const failReply = transport.sends.find((send) => send.replyTo === "fail")!.text;
-    assert(failReply.includes("非零退出"));
+    assert(failReply.includes("nonzero"));
     assert(!failReply.includes("synthetic-error"));
-    assert(transport.sends.find((send) => send.replyTo === "empty")?.text.includes("无输出"));
-    assert(transport.sends.find((send) => send.replyTo === "extra")?.text.includes("不接受额外参数"));
-    assert(transport.sends.find((send) => send.replyTo === "quote")?.text.includes("不接受引用或附件"));
+    assert(transport.sends.find((send) => send.replyTo === "empty")?.text.includes("no output"));
+    assert(transport.sends.find((send) => send.replyTo === "extra")?.text.includes("no extra arguments"));
+    assert(transport.sends.find((send) => send.replyTo === "quote")?.text.includes("does not accept quotes or attachments"));
   } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -263,7 +263,7 @@ test("unbound v2 config does not start a listener; commands redact secrets and e
   const { root, project, stateDir, log } = await projectWith(makeConfig({ adminId: undefined }));
   const idleTransport = new FakeTransport();
   const idle = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport: idleTransport, workers: new FakeWorkers(), projectDir: project });
-  await assert.rejects(idle.start(), /管理员/);
+  await assert.rejects(idle.start(), /administrator/);
   assert.equal(idle.status.active, false);
   assert.equal(idleTransport.stopped, false);
   await idle.stop();
@@ -291,9 +291,9 @@ test("unbound v2 config does not start a listener; commands redact secrets and e
     const secretReply = transport.sends.find((send) => send.replyTo === "secret")!.text;
     assert(!secretReply.includes(SECRET));
     assert(secretReply.includes("[REDACTED]"));
-    assert(transport.sends.find((send) => send.replyTo === "slow")!.text.includes("超时"));
+    assert(transport.sends.find((send) => send.replyTo === "slow")!.text.includes("timed out"));
     const largeReply = transport.sends.find((send) => send.replyTo === "large")!.text;
-    assert(largeReply.includes("输出超过上限"));
+    assert(largeReply.includes("Output limit"));
     assert(largeReply.length < 1000);
   } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });
@@ -362,9 +362,9 @@ test("/stop cancels only the configured command running in its own chat", { time
     while (!reply("stop") && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
     await writeFile(gate, "");
     await bot.drain();
-    assert.match(reply("stop"), /命令.*\/wait/);
-    assert.doesNotMatch(reply("stop"), /Pi|没有会话/);
-    assert.match(reply("alice"), /已停止/);
+    assert.match(reply("stop"), /command.*\/wait/);
+    assert.doesNotMatch(reply("stop"), /Pi|No active session/);
+    assert.match(reply("alice"), /stopped/);
     assert.equal(reply("admin"), "done");
   } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });

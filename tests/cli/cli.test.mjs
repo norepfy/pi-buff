@@ -97,7 +97,7 @@ echo '{"packages":["'"$4"'"]}' > .pi/settings.json
   assert.ok(!existsSync(global));
 });
 
-test("repeat installs keep user edits, skip exact copies and still install new items", t => {
+test("explicit repeat installs use skills for existing and new items", t => {
   const { run, cwd } = fixture(t);
   const args = ["--skill", "beta", "gamma", "--project", "-y"];
   assert.equal(run(...args).status, 0);
@@ -105,10 +105,10 @@ test("repeat installs keep user edits, skip exact copies and still install new i
   writeFileSync(skill, "personal edit");
   const result = run(...args, "--skill", "alpha");
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /beta — unchanged/);
+  assert.match(result.stdout, /beta — installed/);
   assert.match(result.stdout, /alpha — installed/);
-  assert.match(result.stdout, /gamma — unchanged/);
-  assert.equal(readFileSync(skill, "utf8"), "personal edit");
+  assert.match(result.stdout, /gamma — installed/);
+  assert.equal(readFileSync(skill, "utf8"), "gamma");
   assert.deepEqual(readdirSync(cwd).sort(), [".agents", "skills-lock.json"]);
   assert.ok(!existsSync(join(cwd, ".pi/.pi-buff-lock.json")));
   assert.ok(!readdirSync(join(cwd, ".agents/skills")).some(name => name.startsWith(".pibuff-")));

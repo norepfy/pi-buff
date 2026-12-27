@@ -14,7 +14,6 @@ import { serviceTier } from "../../packages/pi-codex/src/speed.ts";
 import { checkpoint, MAX_CHARS } from "../../packages/pi-compact/extensions/checkpoint.ts";
 import { registerRecall } from "../../packages/pi-compact/extensions/recall.ts";
 import footer from "../../packages/pi-footer/extensions/index.ts";
-import goal from "../../packages/pi-goal/extensions/index.ts";
 import { incoming } from "../../packages/pi-peer/extensions/copy.ts";
 import web from "../../packages/pi-search/index.ts";
 import { anonymousSources, search } from "../../packages/pi-search/src/search.mjs";
@@ -203,33 +202,6 @@ async function recallProbes(sessionManager, branch, edits, last, row) {
   }
 }
 
-// Inspect the editable objective on its own branch and try one explicit
-// resume. Intercept the request locally; never send session data to a model.
-async function resume(branch, start, row) {
-  const end = branch.findIndex((e, i) => i > start && e.type === "custom" && e.customType === "goal");
-  const prefix = end < 0 ? branch : branch.slice(0, end);
-  const source = prefix[start];
-  const edit = latestEdits(prefix).get(source.id);
-  const objective = body(edit?.content ?? source.content);
-  let command, notice, starts = 0;
-  goal({
-    on: noop, registerMessageRenderer: noop,
-    registerCommand: (_, spec) => { command = spec.handler; },
-    sendMessage: (_, options) => { if (options.triggerTurn) starts++; },
-  });
-  const ctx = {
-    mode: "print", model: {}, sessionManager: { getBranch: () => prefix },
-    ui: { setStatus: noop, notify: text => { notice = text; } },
-    waitForIdle: noop, isIdle: () => true,
-  };
-  await command("", ctx);
-  if (starts) return add(row, "unexpectedStart");
-  await command("resume", ctx);
-  if (starts === 0) return add(row, "blocked");
-  if (starts !== 1 || !notice?.includes(objective)) return add(row, "incomplete");
-  add(row, "resumed");
-}
-
 function renderPeer(entry, row) {
   const theme = { fg: (_, s) => s, bold: s => s };
   const view = incoming(entry, { expanded: true, outputPad: 0 }, theme);
@@ -242,13 +214,13 @@ async function inspect(entries) {
   const branch = sm.getBranch();
   const edits = latestEdits(branch);
   const input = branch.find(e => (e.message?.role === "user" ||
-    (e.type === "custom_message" && ["goal", "peer", "lark"].includes(e.customType))) && edits.get(e.id) !== null);
+    (e.type === "custom_message" && ["peer", "lark"].includes(e.customType))) && edits.get(e.id) !== null);
   const first = input && body(edits.get(input.id)?.content ?? input.message?.content ?? input.content);
   if (!first?.trim()) return;
   const row = {};
   const receipts = new Set();
   let model, thinkingLevel;
-  for (const [index, e] of branch.entries()) {
+  for (const e of branch) {
     const m = e.message;
     if (m?.role === "assistant") {
       add(row, "responses");
@@ -267,15 +239,6 @@ async function inspect(entries) {
       for (const call of m.nestedCalls?.calls ?? []) await nested(call, row);
     }
     if (e.type !== "custom_message" || edits.get(e.id) === null) continue;
-    if (e.customType === "goal") {
-      add(row, "goalTurns");
-      // Count observed starts and resumes regardless of the storage format.
-      // Only a current, editable objective can be used in the cold-resume probe.
-      if (e.details?.history?.kind === "objective") {
-        add(row, "goals");
-        await resume(branch, index, row);
-      }
-    }
     if (e.customType === "peer") {
       add(row, "incoming");
       renderPeer(e, row);
@@ -310,7 +273,7 @@ function report(sessions) {
   const stats = {};
   for (const [key, outcome] of Object.entries({
     responses: "responsesAPI", browse: "browseErrors", search: "searchErrors", read_page: "read_pageErrors",
-    goalTurns: null, goals: "resumed", incoming: "peerIntact", wake: null, cuts: null, archived: "verbatim", receipts: "byPrefix",
+    incoming: "peerIntact", wake: null, cuts: null, archived: "verbatim", receipts: "byPrefix",
     peer: "peerErrors", lark_reply: "lark_replyErrors", lark_push: "lark_pushErrors",
     lark_manage: "lark_manageErrors", session_recall: "session_recallErrors",
   })) {
@@ -376,6 +339,6 @@ const groups = { all, unique, withoutLargest: all.filter(s => s.cwd !== largest)
   early, late, newDirs: late.filter(s => !priorDirs.has(s.cwd)) };
 const results = Object.fromEntries(Object.entries(groups).map(([key, group]) => [key, report(group)]));
 console.log(JSON.stringify({ excluded, ...results }));
-const failures = ["badCheckpoint", "invalidCut", "exposed", "unexpectedTier", "unexpectedStart", "incomplete",
+const failures = ["badCheckpoint", "invalidCut", "exposed", "unexpectedTier",
   "fallbackFailures", "reflowFailures", "foreignReceipt", "repeatedKey"];
 if (!all.length || excluded.failed || failures.some(key => results.all.totals[key])) process.exitCode = 1;

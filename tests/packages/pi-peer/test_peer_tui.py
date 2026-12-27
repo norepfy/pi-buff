@@ -90,7 +90,12 @@ class Terminal:
         self.pi = case.enterContext(subprocess.Popen(cmd, cwd=cwd, env=case.env, stdin=slave, stdout=slave, stderr=slave))
         case.addCleanup(self.pi.kill)
         self.ready = self.wait("peer-test-ready")
-        self.path, self.commands = json.loads((cwd / "identity").read_text())
+        self.path = (cwd / "identity").read_text()
+        self.cwd = cwd
+
+    def commands(self):
+        self.submit("/inspect-commands", "commands-ready")
+        return json.loads((self.cwd / "commands").read_text())
 
     def wait(self, expected):
         output = b""
@@ -145,12 +150,19 @@ class PeerTerminal(unittest.TestCase):
         (agent / "models.json").write_text(json.dumps({"providers": {"mock": provider}}))
         (self.home / "observe.ts").write_text("""
             import { writeFileSync } from "node:fs";
-            export default pi => pi.on("session_start", (_, ctx) => {
-                const commands = pi.getCommands().filter(c => ["peer", "wake", "goal"].includes(c.name))
-                    .map(c => [c.name, c.sourceInfo.scope]);
-                writeFileSync("identity", JSON.stringify([ctx.sessionManager.getSessionFile(), commands]));
-                ctx.ui.notify("peer-test-ready");
-            });
+            export default pi => {
+                pi.on("session_start", (_, ctx) => {
+                    writeFileSync("identity", ctx.sessionManager.getSessionFile());
+                    ctx.ui.notify("peer-test-ready");
+                });
+                // Inspect after every session_start listener has had a chance to bind.
+                pi.registerCommand("inspect-commands", { handler(_, ctx) {
+                    const commands = pi.getCommands().filter(c => ["peer", "wake"].includes(c.name))
+                        .map(c => [c.name, c.sourceInfo.scope]);
+                    writeFileSync("commands", JSON.stringify(commands));
+                    ctx.ui.notify("commands-ready");
+                } });
+            };
         """)
 
     def test_automatic_anonymous_round_trip_uses_real_main_tools(self):
@@ -472,7 +484,7 @@ else:
         # The worker resumes a saved session: an eager listener can seize its mailbox at startup.
         agent = self.home / ".pi/agent"
         project = self.home / "remote"
-        names = ["peer", "wake", "goal"]
+        names = ["peer", "wake"]
         for base in (agent, project / ".pi"):
             sources = []
             for name in names:
@@ -486,14 +498,14 @@ else:
             (base / "settings.json").write_text(json.dumps({"packages": sources}))
         (agent / "trust.json").write_text(json.dumps({str(project): True}))
         local = Terminal(self, "local", installed=True)
-        self.assertCountEqual(local.commands, [[n, "user"] for n in names])
+        self.assertCountEqual(local.commands(), [[n, "user"] for n in names])
         local.start("Alice")
         saved = Terminal(self, "remote", installed=True)
         expected = [[n, "project"] for n in names]
-        self.assertCountEqual(saved.commands, expected)
+        self.assertCountEqual(saved.commands(), expected)
         saved.submit("save history", "fixture-response")
-        saved.submit("/reload", "peer-test-ready")
-        self.assertCountEqual(json.loads((project / "identity").read_text())[1], expected)
+        saved.submit("/reload", "Reloaded keybindings")
+        self.assertCountEqual(saved.commands(), expected)
         saved.stop()
         server = self.enterContext(socket.socket(socket.AF_UNIX))
         path = str(self.home / "lark.sock")
@@ -501,20 +513,14 @@ else:
         server.listen()
         server.settimeout(10)
         lark = ROOT / "packages/pi-lark"
-        version = json.loads((lark / "package.json").read_text())["version"]
-        # pi-lark and pi-peer ship independently. Exercise the actual launch
-        # contract for the version pinned by the parent repository.
-        managed = tuple(map(int, version.split(".")[:2])) >= (0, 6)
-        self.env.update(PI_LARK_WORKER="1", PI_LARK_SOCKET=path, PI_LARK_TOKEN="test", PI_LARK_RUN_ID="run")
-        if managed:
-            self.env.update(PI_SESSION_ENTRY="managed", PI_LARK_ADMIN_DM="1")
-        remote = Terminal(self, "remote", "-e", str(lark / "src/worker-extension.ts"),
-                          "--session", saved.path, installed=True)
-        if managed:
-            self.assertCountEqual(remote.commands, expected)
-        sock = self.enterContext(server.accept()[0])
-        sock.settimeout(8)
-        stream = self.enterContext(sock.makefile("rb"))
+        self.env.update(PI_LARK_WORKER="1", PI_LARK_SOCKET=path, PI_LARK_TOKEN="test", PI_LARK_RUN_ID="run",
+                        PI_SESSION_ENTRY="managed")
+
+        def worker(*args):
+            terminal = Terminal(self, "remote", "-e", str(lark / "src/worker-extension.ts"), *args, installed=True)
+            sock = self.enterContext(server.accept()[0])
+            sock.settimeout(8)
+            return terminal, sock, self.enterContext(sock.makefile("rb"))
 
         def send(**fields):
             sock.sendall((json.dumps(fields) + "\n").encode())
@@ -524,120 +530,103 @@ else:
                 row = json.loads(stream.readline())
                 if row["type"] == kind:
                     return row
-                self.assertNotEqual(row["type"], "done", row)
+                self.assertNotIn(row["type"], ("request", "done"), row)
 
+        for chat, user in [("group", "admin"), ("p2p", "guest")]:
+            with self.subTest(chat=chat):
+                restricted, sock, stream = worker()
+                self.assertNotIn("peer", [cmd for cmd, _ in restricted.commands()])
+                receive("ready")
+                self.calls[chat] = dict(op="tell", name="Alice", text="blocked")
+                send(type="prompt", id=chat, text="provider-call-" + chat,
+                     sender=dict(userId=user, chatId=chat, chatType=chat))
+                receive("accepted")
+                receive("done")
+                receive("release")
+                self.assertEqual(self.requests[-1]["messages"][-1]["tool_call_id"], "call-" + chat)
+                self.assertNotIn("peer", [t["function"]["name"] for t in self.requests[-1]["tools"]])
+                self.assertEqual(self.rows("SELECT * FROM mail"), [])
+                restricted.stop()
+
+        self.env["PI_LARK_ADMIN_DM"] = "1"
+        remote, sock, stream = worker("--session", saved.path)
+        self.assertCountEqual(remote.commands(), expected)
         self.assertEqual(receive("hello")["token"], "test")
         receive("ready")
 
-        if not managed:
-            # A legacy worker must not fall back to trusted terminal access.
-            self.calls["legacy"] = dict(op="tell", name="Alice", text="must-not-send")
-            done = f"tool-finished-{len(self.requests) + 2}"
-            send(type="prompt", id="legacy", text="provider-call-legacy",
-                 sender=dict(userId="admin", chatId="dm", chatType="p2p"))
-            receive("accepted")
-            remote.wait(done)
-            receive("done")
-            self.assertNotIn("peer", [t["function"]["name"] for t in self.requests[-2].get("tools", [])])
-            self.assertIn("not found", str(self.requests[-1]["messages"][-1]["content"]))
-            self.assertEqual(self.rows("SELECT * FROM mail"), [])
-            remote.stop()
-            return
-
-        def call(key, request, preview, allow=True):
+        def begin(key, request, preview=None, allow=True):
             self.calls[key] = request
             done = f"tool-finished-{len(self.requests) + 2}"
             send(type="prompt", id=key, text="provider-call-" + key,
                  sender=dict(userId="admin", chatId="dm", chatType="p2p"))
             receive("accepted")
-            for expected in [None, preview]:
-                auth = receive("request")
-                self.assertEqual((auth["action"], auth["deliveryId"]), ("admin-dm", key))
-                if expected:
-                    self.assertIn(expected, auth["preview"])
-                else:
-                    self.assertNotIn("preview", auth)
-                send(type="response", id=auth["id"], ok=allow or not expected, text="cancelled")
-            remote.wait(done)  # Drain the PTY as a terminal emulator would.
+            auth = receive("request")
+            self.assertEqual((auth["action"], auth["deliveryId"]), ("admin-dm", key))
+            if preview:
+                self.assertIn(preview, auth["preview"])
+            else:
+                self.assertNotIn("preview", auth)
+            send(type="response", id=auth["id"], ok=allow, text="cancelled")
+            return done
+
+        def name(key, alias, allow=True):
+            remote.wait(begin(key, dict(op="name", name=alias), alias, allow))
             receive("done")
+            receive("release")
             return str(self.requests[-1]["messages"][-1]["content"])
 
-        self.assertIn("cancelled", call("deny", dict(op="name", name="example"), "example", False))
-        call("publish", dict(op="name", name="bridge"), "bridge")
+        self.assertIn("cancelled", name("deny", "example", False))
+        name("publish", "bridge")
         self.assertIn(("bridge",), self.rows("SELECT name FROM contacts"))
-        self.assertEqual(self.rows("SELECT * FROM mail"), [])
         local.submit("/peer name B", "😎 B")
-        quote_done = f"tool-finished-{len(self.requests) + 2}"
-        # Same proposed call; only the authenticated input, not quoted context, can support it.
-        self.calls["direct"] = dict(op="ask", name="B", text="做得怎么样了", dm="问问 B")
-        send(type="prompt", id="quote", text="provider-call-direct\n\nQuote:\n问问 B 做得怎么样了",
-             userText="provider-call-direct", sender=dict(userId="admin", chatId="dm", chatType="p2p"))
-        receive("accepted")
-        auth = receive("request")
-        send(type="response", id=auth["id"], ok=True, text="")
-        preview = receive("request")
-        self.assertIn("B", preview["preview"])
-        send(type="response", id=preview["id"], ok=False, text="cancelled")
-        remote.wait(quote_done)
+        remote.wait(begin("revoked", dict(op="tell", name="B", text="private"), allow=False))
         receive("done")
         receive("release")
         self.assertEqual(self.rows("SELECT * FROM mail"), [])
-        ask_done = f"tool-finished-{len(self.requests) + 2}"
-        send(type="prompt", id="original", text="provider-call-direct", userText="问问 B 做得怎么样了",
-             sender=dict(userId="admin", chatId="dm", chatType="p2p"))
-        receive("accepted")
-        check = receive("request")
-        self.assertEqual((check["action"], check["deliveryId"]), ("admin-dm", "original"))
-        self.assertNotIn("preview", check)
-        send(type="response", id=check["id"], ok=True, text="")
-        deferred = receive("defer")
-        self.assertEqual(deferred["deliveryId"], "original")
-        remote.wait(ask_done)
-        receive("done")
-        receive("release")
-        result = receive("request")
-        self.assertEqual((result["action"], result["token"], result["text"]),
-                         ("resume", deferred["id"], "reply-做得怎么样了"))
-        send(type="response", id=result["id"], ok=True, text="")
-        self.calls["followup"] = dict(op="ask", name="B", text="做得怎么样了", dm="继续问他")
-        done = f"tool-finished-{len(self.requests) + 2}"
-        send(type="prompt", id="second", previous="original", text="provider-call-followup",
-             userText="继续问他", sender=dict(userId="admin", chatId="dm", chatType="p2p"))
-        receive("accepted")
-        check = receive("request")
-        self.assertEqual((check["action"], check["deliveryId"]), ("admin-dm", "second"))
-        self.assertNotIn("preview", check)
-        send(type="response", id=check["id"], ok=True, text="")
-        deferred = receive("defer")
-        self.assertEqual(deferred["deliveryId"], "second")
-        remote.wait(done)
-        self.assertIn("B", receive("done")["text"])
-        receive("release")
-        result = receive("request")
-        self.assertEqual((result["action"], result["token"]), ("resume", deferred["id"]))
-        self.assertEqual(result["text"], "reply-做得怎么样了")
-        send(type="response", id=result["id"], ok=True, text="")
-        remote.submit("provider-call-direct", "reported-reply-做得怎么样了")
-        self.assertFalse(select.select([sock], [], [], 0.3)[0])
-        remote.stop()
 
-    def test_provider_cannot_call_peer_in_child_sessions(self):
+        def ask(key, text, **target):
+            done = begin(key, dict(op="ask", text=text, **target))
+            deferred = receive("defer")
+            self.assertEqual(deferred["deliveryId"], key)
+            remote.wait(done)
+            self.assertIn("B", receive("done")["text"])
+            receive("release")
+            result = receive("request")
+            self.assertEqual((result["action"], result["token"], result["text"]),
+                             ("resume", deferred["id"], "reply-" + text))
+            send(type="response", id=result["id"], ok=True, text="")
+
+        ask("direct", "status", name="B")
+        thread, = self.rows("SELECT id FROM mail")[0]
+        ask("followup", "remaining work", thread=thread)
+        remote.submit("provider-call-direct", "reported-reply-status")
+        self.assertFalse(select.select([sock], [], [], 0.3)[0])
+
+    def test_unrelated_worker_variable_and_extension_flag_do_not_hide_peer(self):
+        self.env["PI_UNRELATED_WORKER"] = "1"
         a = Terminal(self, "left")
         a.start("Alice")
-        (self.home / "flag.ts").write_text(
-            'export default pi => pi.registerFlag("delegation-socket", { type: "string" });')
-        socket = ["-e", str(self.home / "flag.ts"), "--delegation-socket", str(self.home / "unused")]
-        parent = self.env
-        for name, env, args in [("lark", {"PI_LARK_WORKER": "1"}, []), ("delegation", {}, socket)]:
-            with self.subTest(name):
-                self.env = {**parent, **env}
-                child = Terminal(self, name, *args)
-                _, result = self.call(child, name, op="tell", name="Alice", text="child-payload")
-                self.assertIn("not found", result)
-                for request in self.requests[-2:]:
-                    self.assertNotIn("peer", [t["function"]["name"] for t in request.get("tools", [])])
-                self.assertEqual(self.rows("SELECT * FROM mail"), [])
-                child.stop()
+        del self.env["PI_UNRELATED_WORKER"]
+        flag = self.home / "flag.ts"
+        flag.write_text('export default pi => pi.registerFlag("delegation-socket", { type: "string" });')
+        b = Terminal(self, "right", "-e", str(flag), "--delegation-socket", "unused")
+        b.send(self, "Alice", "local")
+        b.wait("reported-reply-local")
+
+    def test_managed_without_entry_cannot_claim_an_alias_or_send(self):
+        a = Terminal(self, "left")
+        a.start("Alice")
+        saved = Terminal(self, "right")
+        saved.start("Bob")
+        saved.stop()
+        self.env["PI_SESSION_ENTRY"] = "managed"
+        child = Terminal(self, "right", "--session", saved.path)
+        self.assertEqual(child.commands(), [])
+        self.call(child, "blocked", op="tell", name="Alice", text="child-payload")
+        for request in self.requests[-2:]:
+            self.assertNotIn("peer", [t["function"]["name"] for t in request.get("tools", [])])
+        a.submit("/peer name Bob", "😎 Bob")
+        self.assertEqual(self.rows("SELECT * FROM mail"), [])
 
     @unittest.skipUnless(shutil.which("script") and Path("/proc/self").exists(), "Linux script PTY")
     def test_delegation_continues_by_receipt_without_peer_registration(self):

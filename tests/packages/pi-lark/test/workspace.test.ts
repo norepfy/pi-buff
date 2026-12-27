@@ -101,6 +101,10 @@ if (args[0] === "base" && args[1] === "+record-delete" || args.slice(0,3).join("
   console.log(JSON.stringify({ok:true}));
   process.exit(0);
 }
+if (process.argv.includes("api-error")) {
+  console.error(JSON.stringify({error:{code:12345,message:"private_token"}}));
+  process.exit(1);
+}
 if (process.argv.includes("oversize")) { console.log("x".repeat(100000)); }
 if (process.argv.includes("confirm")) {
   console.error(JSON.stringify({error:{type:"confirmation_required"}}));
@@ -187,7 +191,7 @@ test("extension authorization requires the admin DM and a fresh matching card, n
 test("workspace: bot only in groups, isolated native CLI, no inherited login or CLI management", async t => {
   const f = await fixture(t);
   const group = "group:oc_group";
-  assert.match((await f.run(group, "ou_a", user)).text, /私聊/);
+  assert.match((await f.run(group, "ou_a", user)).text, /DM/);
   assert.equal((await f.run("ou_a", "ou_b", user)).ok, false);
   for (const args of [["im","+messages-send"], ["auth","login"], ["config","show"], ["api","GET","/"], ["docs","--profile=x"], ["docs","--as","user"]])
     assert.equal((await f.run("ou_a", "ou_a", { args })).ok, false);
@@ -205,9 +209,13 @@ test("workspace: bot only in groups, isolated native CLI, no inherited login or 
   const missing = await f.run(group, "ou_a", { args: ["docs", "missing"] });
   assert.match(missing.text, /scope-apply.*cli_test.*docs%3Adocument%3Aread/);
   assert.doesNotMatch(missing.text, /private|%2C|docs%3Adocument(?!%3Aread)/);
+  const rejected = await f.run(group, "ou_a", { args: ["task", "api-error"] });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.text, /12345/);
+  assert.doesNotMatch(rejected.text, /private/);
   const partial = await f.run(group, "ou_a", { args: ["task", "partial"] });
   assert.equal(partial.ok, false);
-  assert.match(partial.text, /部分成功.*\n.*item1/);
+  assert.match(partial.text, /partial success.*\n.*item1/);
   assert.doesNotMatch(partial.text, /private|time zone warning/);
 });
 
@@ -221,7 +229,7 @@ test("workspace: Luna's --yes and broad scope cannot skip a sender-bound one-sho
   const card = await f.nextCard();
   assert.equal((f.calls[0].init.body as URLSearchParams).get("scope"), scopes);
   assert.equal(card.chat, "dm-ou_a");
-  assert.match(JSON.stringify(card.card), /权限测试文档.*docxABC.*个人账号/);
+  assert.match(JSON.stringify(card.card), /权限测试文档.*docxABC.*personal account/);
   assert.doesNotMatch(JSON.stringify(card.card), /private_|drive:drive|--yes/);
   assert.deepEqual(Object.keys(card.confirm).sort(), ["action", "approval"]);
   const click = f.controller.handleCardAction.bind(f.controller);
@@ -237,7 +245,7 @@ test("workspace: Luna's --yes and broad scope cannot skip a sender-bound one-sho
   assert.equal((await result).ok, true);
   await approve();
   assert.deepEqual(JSON.parse(await f.deletes()), { args: [...removeDoc().args, "--yes"], identity: "user" });
-  assert.match(f.updates.get(card.id)!, /已删除/);
+  assert.match(f.updates.get(card.id)!, /Deleted/);
   assert.doesNotMatch(f.updates.get(card.id)!, /button/);
 });
 
@@ -246,18 +254,18 @@ test("workspace: two group deletions have distinct approvals; others cannot appr
   const run = (file: string) => f.run("group:oc_group", "ou_a", removeDoc(file));
   const first = run("one"), a = await f.nextCard();
   const second = run("async"), b = await f.nextCard(1);
-  assert.match(JSON.stringify(a.card), /机器人/);
+  assert.match(JSON.stringify(a.card), /the bot/);
   const click = f.controller.handleCardAction.bind(f.controller);
   await click(a.id, a.chat, "ou_b", a.confirm);
   await click(b.id, b.chat, "ou_admin", b.cancel);
   await click(a.id, a.chat, "ou_a", b.confirm);
   await click(a.id, a.chat, "ou_a", a.cancel);
-  assert.match((await first).text, /已取消/);
+  assert.match((await first).text, /Cancelled/);
   await click(a.id, a.chat, "ou_a", a.confirm);
   assert.equal(await f.deletes(), "");
   await click(b.id, b.chat, "ou_a", b.confirm);
   assert.equal((await second).ok, true);
-  assert.match(f.updates.get(b.id)!, /尚未确认完成/);
+  assert.match(f.updates.get(b.id)!, /not yet confirmed/);
   assert.deepEqual(JSON.parse(await f.deletes()), { args: [...removeDoc("async").args, "--yes"], identity: "bot" });
 });
 
@@ -290,7 +298,7 @@ test("workspace: structured CLI challenge and raw calendar delete each require o
   const unknown = f.run("ou_a","ou_a",{args:[...args.slice(0,7),"uncertain"]});
   const last = await f.nextCard(2);
   await f.controller.handleCardAction(last.id,last.chat,"ou_a",last.confirm);
-  assert.match((await unknown).text,/可能已执行.*勿重复/);
+  assert.match((await unknown).text, /exit.*1.*may have run.*do not resubmit/);
 });
 
 test("workspace: no indirect, sensitive, misleading or oversized command in an approval", async t => {
@@ -302,7 +310,7 @@ test("workspace: no indirect, sensitive, misleading or oversized command in an a
   assert.equal(f.cards.length,0);
   const folder = f.run("ou_a","ou_a",{args:["drive","+delete","--file-token=folder","--type=folder"]});
   const card = await f.nextCard();
-  assert.match(JSON.stringify(card.card),/整个文件夹及其内容/);
+  assert.match(JSON.stringify(card.card),/entire folder and its contents/);
   await f.controller.handleCardAction(card.id,card.chat,"ou_a",card.cancel);
   assert.equal((await folder).ok,false);
   assert.equal(await f.deletes(),"");
@@ -320,7 +328,7 @@ test("workspace: invalid targets and changes after the prompt fail closed", asyn
   const card = await f.nextCard();
   await writeFile(f.titleFile, "different");
   await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
-  assert.match((await pending).text, /变化/);
+  assert.match((await pending).text, /changed/);
   assert.equal(await f.deletes(), "");
 });
 
@@ -344,7 +352,7 @@ for (const reason of ["timeout", "stop", "new", "revoke", "disconnect", "shutdow
     await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
     const result = await pending;
     assert.equal(result.ok, false);
-    if (reason === "timeout") assert.match(result.text, /超时/);
+    if (reason === "timeout") assert.match(result.text, /timed out/);
     assert.doesNotMatch(f.updates.get(card.id)!, /button/);
     assert.equal(await f.deletes(), "");
   });
@@ -353,7 +361,7 @@ for (const reason of ["timeout", "stop", "new", "revoke", "disconnect", "shutdow
 test("workspace: default agenda uses the DM user's read-only grant, never an empty bot calendar", async t => {
   const f = await fixture(t, [device, { ...token, scope: "auth:user.id:read " + scope }, account("ou_a")]);
   const agenda = { args: ["calendar", "+agenda"] };
-  assert.match((await f.run("group:oc_group", "ou_a", agenda)).text, /私聊/);
+  assert.match((await f.run("group:oc_group", "ou_a", agenda)).text, /DM/);
   assert.equal((await f.run("ou_a", "ou_a", { args: [...agenda.args, "--help"] })).ok, true);
   const shared = await f.run("group:oc_group", "ou_a", { args: [...agenda.args, "--calendar-id", "shared"] });
   assert.equal(JSON.parse(shared.text).identity, "bot");
@@ -390,7 +398,7 @@ test("workspace: retry only transient account checks, not token exchange or writ
 test("workspace: warning before CLI auth error invalidates cached login without echoing secrets", async t => {
   const f = await fixture(t, [device, token, account("ou_a"), device, token, account("ou_a")]);
   const result = await f.run("ou_a", "ou_a", { ...user, args: ["calendar", "expired"] });
-  assert.match(result.text, /授权已失效/);
+  assert.match(result.text, /authorization expired/);
   assert.doesNotMatch(result.text, /private/);
   assert.equal((await f.run("ou_a", "ou_a", user)).ok, true);
   assert.equal(f.sent.length, 2);
@@ -401,12 +409,12 @@ test("workspace: confirmation and oversized output are distinct from partial wri
   for (const args of [["drive", "confirm"], ["drive", "+delete", "--yes"]]) {
     const result = await f.run("ou_a", "ou_a", { args });
     assert.equal(result.ok, false);
-    assert.match(result.text, /高风险/);
+    assert.match(result.text, /high-risk/i);
   }
   const big = await f.run("ou_a", "ou_a", { args: ["schema", "oversize"] });
   assert.equal(big.ok, false);
-  assert.match(big.text, /输出过大/);
-  assert.doesNotMatch(big.text, /部分成功|xxxxx/);
+  assert.match(big.text, /too large/);
+  assert.doesNotMatch(big.text, /partial success|xxxxx/);
 });
 
 test("workspace: downloads survive cleanup in separate private directories, not the CLI home", async t => {
@@ -415,7 +423,7 @@ test("workspace: downloads survive cleanup in separate private directories, not 
   for (const key of ["ou_a", "ou_b"]) {
     const result = await f.run(key, key, { args: ["drive", "download"] });
     assert.equal(result.ok, true, result.text);
-    const [output, dir] = result.text.trim().split("\n下载目录：");
+    const [output, dir] = result.text.trim().split("\nDownload directory: ");
     assert.ok(dir);
     assert.equal(await readFile(join(dir, "report.pdf"), "utf8"), "report");
     assert.notEqual(JSON.parse(output).config, dir);
@@ -445,7 +453,7 @@ test("workspace: sends one DM link, polls, resumes with verified user only, neve
   assert.equal((f.calls[1].init.body as URLSearchParams).get("device_code"), device.device_code);
   assert.equal((await f.run("ou_a", "ou_a", user)).ok, true);
   assert.equal(f.calls.length, 4);
-  assert.match((await f.run("ou_b", "ou_b", user)).text, /账号/);
+  assert.match((await f.run("ou_b", "ou_b", user)).text, /account/);
   assert.equal(f.sent[1].chat, "dm-ou_b");
   assert.equal(f.calls.length, 7);
 });
@@ -456,23 +464,23 @@ test("workspace: /stop in the originating DM cancels authorization before token 
   while (!f.sent.length) await new Promise(r => setTimeout(r, 10));
   await f.controller.receive({ id: "stop", userId: "ou_a", chatId: "dm-ou_a", chatType: "p2p", text: "/stop" });
   await f.controller.drain();
-  assert.match((await pending).text, /中断/);
+  assert.match((await pending).text, /Interrupted/);
   assert.equal(f.calls.length, 1);
 });
 
 test("workspace: reject, expiry, interruption and access revocation never resume a command", async t => {
   const f = await fixture(t, [device, {error:"access_denied"}, {...device,expires_in:0}, device, device, token, account("ou_a")]);
-  assert.match((await f.run("ou_a", "ou_a", user)).text, /拒绝/);
-  assert.match((await f.run("ou_a", "ou_a", user)).text, /过期/);
+  assert.match((await f.run("ou_a", "ou_a", user)).text, /declined/);
+  assert.match((await f.run("ou_a", "ou_a", user)).text, /expired/);
   const abort = new AbortController();
   const pending = f.run("ou_a", "ou_a", user, abort.signal);
   while (f.sent.length < 2) await new Promise(r => setTimeout(r, 10));
   abort.abort();
-  assert.match((await pending).text, /中断/);
+  assert.match((await pending).text, /Interrupted/);
   const late = f.run("ou_a", "ou_a", user);
   while (f.sent.length < 3) await new Promise(r => setTimeout(r, 10));
   f.config.allowlist = [];
   await f.save();
-  assert.match((await late).text, /权限|中断/);
+  assert.match((await late).text, /permissions|Interrupted/);
   assert.equal((await f.run("ou_a", "ou_a", { args: ["docs","--help"] })).ok, false);
 });

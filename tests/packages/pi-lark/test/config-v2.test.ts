@@ -35,7 +35,7 @@ test("unsupported configs fail closed without importing or altering files, even 
     for (const operation of [
       () => loadConfig(stateDir), () => readConfigSnapshot(stateDir), () => updateConfig(stateDir, () => assert.fail()),
       () => saveCredentials(stateDir, { ...credentials, appSecret: BETA_SECRET, adminId: "ou_new" }),
-    ]) await assert.rejects(operation, (e: Error) => /仅支持 version 2/.test(e.message) && !e.message.includes(SECRET));
+    ]) await assert.rejects(operation, (e: Error) => /only version 2/.test(e.message) && !e.message.includes(SECRET));
     for (const [file, data] of Object.entries(files))
       assert.equal(await readFile(join(stateDir, file), "utf8"), JSON.stringify(data));
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -47,9 +47,9 @@ test("malformed configs are rejected atomically without leaking secrets", async 
     const stateDir = await prepareState(root, ".pi");
     const path = join(stateDir, "config.json");
     for (const [content, expected] of [
-      [JSON.stringify(v2({ appId: "" })), /机器人配置无效/],
-      [JSON.stringify(v2({ appSecret: "   " })), /机器人配置无效/],
-      [`{"version":2,"appSecret":"${SECRET}",bad`, /JSON 格式无效/],
+      [JSON.stringify(v2({ appId: "" })), /Invalid bot configuration/],
+      [JSON.stringify(v2({ appSecret: "   " })), /Invalid bot configuration/],
+      [`{"version":2,"appSecret":"${SECRET}",bad`, /Invalid JSON/],
     ] as const) {
       await writeFile(path, content);
       await assert.rejects(updateConfig(stateDir, () => assert.fail()), (error: Error) =>
@@ -75,7 +75,7 @@ test("symlinked and oversized configs are rejected without following or truncati
 
     const oversized = `{"version":2,"appSecret":"SYNTHETIC_SECRET_OVERSIZED_DO_NOT_LEAK","padding":"${"x".repeat(4_194_305)}"}`;
     await writeFile(join(stateDir, "config.json"), oversized);
-    await assert.rejects(() => loadConfig(stateDir), (error: Error) => /私有文件无效或过大/.test(error.message) && !error.message.includes("SYNTHETIC_SECRET_OVERSIZED_DO_NOT_LEAK"));
+    await assert.rejects(() => loadConfig(stateDir), (error: Error) => /Invalid or oversized private file/.test(error.message) && !error.message.includes("SYNTHETIC_SECRET_OVERSIZED_DO_NOT_LEAK"));
     assert.equal(await readFile(join(stateDir, "config.json"), "utf8"), oversized);
     assert(!(await lstat(join(stateDir, "config.json"))).isSymbolicLink());
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -183,7 +183,7 @@ test("concurrent v2 writers preserve disjoint fields and invalid command updates
     const bytesBefore = await readFile(join(stateDir, "config.json"), "utf8");
     await assert.rejects(() => updateConfig(stateDir, (config) => { config.commands.bad = { argv: [] }; }), (error: Error) => /argv/.test(error.message) && !error.message.includes(SECRET));
     assert.equal(await readFile(join(stateDir, "config.json"), "utf8"), bytesBefore);
-    await assert.rejects(() => updateConfig(stateDir, (config) => { config.commands["bad name"] = { argv: ["echo"] }; }), /命令名称无效/);
+    await assert.rejects(() => updateConfig(stateDir, (config) => { config.commands["bad name"] = { argv: ["echo"] }; }), /command names/);
     assert(!(await readdir(stateDir)).some((name) => name.endsWith(".tmp") || name === ".config.lock"));
     assert.equal((await stat(stateDir)).mode & 0o777, 0o700);
     assert.equal((await stat(join(stateDir, "config.json"))).mode & 0o777, 0o600);

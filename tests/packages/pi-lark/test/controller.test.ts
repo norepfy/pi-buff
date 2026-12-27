@@ -5,8 +5,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BotController, ProgressMessage, splitText } from "../../../../packages/pi-lark/src/controller.ts";
-import { readConfigSnapshot, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotConfig, BotTransport, IncomingMessage, PushTarget, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
+import { readConfigSnapshot, updateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
+import type { BotConfig, BotTransport, IncomingMessage, PushTarget, Sender, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
 
 const teamTarget: PushTarget = {
   version: 1, appId: "cli_test", chatId: "oc_team", chatType: "group", setBy: "ou_admin", setAt: "2026-01-01T00:00:00Z",
@@ -42,6 +42,40 @@ class FakeTransport implements BotTransport {
     return { update: (value: string) => this.update(id, value), close: async () => {} };
   }
   async update(_id: string, text: string) { this.updates.push(text); }
+}
+
+function settingsHarness() {
+  const transport = new FakeTransport(), calls: string[] = [];
+  const turns: { key: string; sender: Sender }[] = [];
+  const workers: WorkerFactory = {
+    async open(key) { return { async run(text, _emit, _signal, sender) {
+      calls.push(`${key}|${text}`);
+      turns.push({ key, sender: sender! });
+    }, async close() {} }; }, async close() {},
+  };
+  async function change(bot: BotController, message: IncomingMessage, operation: string, authorized = true) {
+    const before = turns.length;
+    await bot.receive(message); await bot.drain();
+    assert.equal(turns.length, before + 1);
+    const { key, sender } = turns[before]!;
+    assert.equal(calls.pop(), `${key}|${message.text}`);
+    assert.deepEqual(sender.management, authorized ? message : undefined);
+    const card = deferred<any>();
+    (transport as BotTransport).sendCard = async (chat, body, reply) => {
+      assert.equal(chat, message.chatId);
+      assert.equal(reply, message.id);
+      card.resolve(body);
+      return "card";
+    };
+    const pending = bot.handleWorkerRequest(key, { action: "manage", operation, senderId: sender.userId,
+      chatId: sender.chatId, management: sender.management });
+    const first = await Promise.race([pending, card.promise]);
+    if (!authorized) { assert.equal(first.ok, false); return; }
+    const button = first.body.elements.find((e: any) => e.tag === "button");
+    await bot.handleCardAction("card", message.chatId, message.userId, button.behaviors[0].value);
+    assert.equal((await pending).ok, true);
+  }
+  return { transport, workers, calls, change };
 }
 
 test("voice notes reach Pi as attachments with their origin, including without a transcription tool", async () => {
@@ -93,7 +127,7 @@ test("rejected IDs stay silent after grants, replays and a listener restart", as
     await bot.start();
     await bot.receive(old); await bot.receive(oldGroup); await bot.drain();
     assert.equal(transport.sends.length, 0);
-    await bot.receive({ ...management("grant", "授权 @user 使用你"), mentionedUsers: [old.userId] });
+    await updateConfig(dir, draft => { draft.allowlist.push(old.userId); });
     await bot.receive(old); await bot.drain();
     await bot.stop();
     bot = make(); await bot.start();
@@ -136,10 +170,10 @@ test("slow denial writes are batched before /stop without reordering grants or r
   try {
     await bot.start();
     await bot.receive(msg("active")); await bot.drain();
-    await bot.receive({ ...management("revoke", "撤销 @user 的授权"), mentionedUsers: ["ou_guest"] });
+    await updateConfig(dir, draft => { draft.allowlist = ["ou_a"]; });
     for (const message of denied) await bot.receive(message);
-    await bot.receive(stop); await bot.receive(stop);
-    await bot.receive({ ...management("grant", "授权 @user 使用你"), mentionedUsers: ["ou_guest"] });
+    await bot.receive(stop); await bot.receive(stop); await bot.drain();
+    await updateConfig(dir, draft => { draft.allowlist.push("ou_guest"); });
     await bot.receive(denied[0]!); await bot.receive(msg("fresh", "ou_guest"));
     await bot.drain();
     assert(writesAtStop > 0 && writesAtStop <= 2, `/stop waited for ${writesAtStop} denial writes`);
@@ -174,15 +208,16 @@ test("slow control replies do not block grants, another chat or /stop", { timeou
   try {
     await bot.start();
     await bot.receive(msg("active")); await bot.drain();
-    await bot.receive(management("slow", "查看推送目标")); await sending.promise;
+    await bot.receive({ ...msg("slow", "ou_admin"), text: "/stop" }); await sending.promise;
     await bot.receive({ ...msg("interrupt"), text: "/stop" });
-    await bot.receive({ ...management("grant", "授权 @user 使用你"), mentionedUsers: ["ou_guest"] });
+    await bot.receive({ ...msg("later", "ou_admin"), text: "/stop" });
+    await updateConfig(dir, draft => { draft.allowlist.push("ou_guest"); });
     await bot.receive(msg("other", "ou_guest"));
     await Promise.race([Promise.all([stopped.promise, ran.promise]), new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error("control reply blocked independent input")), 1500);
     })]);
     hold.resolve(); await bot.drain();
-    assert.deepEqual(transport.sends.filter(s => s.chat === "chat_ou_admin").map(s => s.reply), ["slow", "grant"]);
+    assert.deepEqual(transport.sends.filter(s => s.chat === "chat_ou_admin").map(s => s.reply), ["slow", "later"]);
   } finally {
     clearTimeout(timeout); hold.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true });
   }
@@ -208,7 +243,7 @@ test("slow worker interrupt acknowledgement cannot block another chat or report 
     ack.resolve(); await bot.drain();
     assert.equal(errors.length, 1);
     assert.equal(transport.sends.length, 1);
-    assert.match(transport.sends[0]!.text, /无法确认/);
+    assert.match(transport.sends[0]!.text, /Could not confirm/);
   } finally {
     clearTimeout(timeout); ack.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true });
   }
@@ -320,7 +355,7 @@ test("a listener cannot start without a locally bound admin", async () => {
     async open() { throw new Error("unused"); }, async close() {},
   } });
   try {
-    await assert.rejects(bot.start(), /管理员/);
+    await assert.rejects(bot.start(), /administrator/);
     assert.equal(bot.status.active, false);
     assert.equal(transport.receiver, undefined);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
@@ -328,10 +363,7 @@ test("a listener cannot start without a locally bound admin", async () => {
 
 test("only the admin can grant and revoke persistent user access across DMs and groups", async () => {
   const { dir, config } = await fixture("lark-allowlist-", { allowlist: ["ou_a"] });
-  const transport = new FakeTransport(), calls: string[] = [];
-  const workers: WorkerFactory = { async open(key) { return { async run(text) {
-    calls.push(`${key}|${text}`);
-  }, async close() {} }; }, async close() {} };
+  const { transport, workers, calls, change } = settingsHarness();
   const member = "ou_member000";
   const group: IncomingMessage = { ...msg("group", member), chatId: "oc_room", chatType: "group", mentionedBot: true };
   const grant = { ...management("grant", "授权 @user 使用你"), mentionedUsers: [member] };
@@ -339,16 +371,15 @@ test("only the admin can grant and revoke persistent user access across DMs and 
   const restored = new BotController({ config, stateDir: dir, transport, workers });
   try {
     await bot.start();
-    await bot.receive({ ...grant, id: "not-admin", userId: "ou_a", chatId: "chat_ou_a" });
-    await bot.drain();
+    await change(bot, { ...grant, id: "not-admin", userId: "ou_a", chatId: "chat_ou_a" }, "allow-user", false);
     assert.equal(bot.status.allowlisted, 1);
     await bot.receive(msg("denied", member));
     await bot.receive({ ...group, id: "denied-group" });
     await bot.drain();
-    assert.deepEqual(calls, [], "neither a management request nor unauthorized input invokes Pi");
+    assert.deepEqual(calls, [], "unauthorized input does not invoke Pi");
     assert(!transport.sends.some((send) => send.chat === group.chatId || send.chat === `chat_${member}`));
 
-    await bot.receive(grant); await bot.drain();
+    await change(bot, grant, "allow-user");
     assert.equal(bot.status.allowlisted, 2, "the admin is implicit");
     assert.deepEqual((await readConfigSnapshot(dir))?.config.allowlist, ["ou_a", member]);
     await Promise.all([bot.receive(msg("first", member)), bot.receive(msg("second", member)), bot.receive(group)]);
@@ -359,8 +390,7 @@ test("only the admin can grant and revoke persistent user access across DMs and 
     await restored.start();
     await restored.receive(msg("after-restart", member)); await restored.drain();
     assert.equal(calls.at(-1), "ou_member000|after-restart");
-    await restored.receive({ ...management("revoke", "撤销 @user 的授权"), mentionedUsers: [member] });
-    await restored.drain();
+    await change(restored, { ...management("revoke", "撤销 @user 的授权"), mentionedUsers: [member] }, "deny-user");
     assert.deepEqual((await readConfigSnapshot(dir))?.config.allowlist, ["ou_a"]);
     await restored.receive(msg("revoked", member));
     await restored.receive({ ...group, id: "revoked-group" }); await restored.drain();
@@ -429,7 +459,7 @@ test("quoted files are prepared only after authorization and their cache paths r
 test("mention-only replies resolve quotes after authorization before rejecting empty text", async () => {
   const { dir, config } = await fixture("lark-empty-quote-");
   const transport = new FakeTransport();
-  const prepared: string[] = [], prompts: string[] = [], origins: (string | undefined)[] = [];
+  const prepared: string[] = [], prompts: string[] = [];
   (transport as BotTransport).prepareMessage = async (message) => {
     prepared.push(message.id);
     if (message.id === "quote") return { ...message, quotedText: "请解释这段代码" };
@@ -439,7 +469,7 @@ test("mention-only replies resolve quotes after authorization before rejecting e
     return message;
   };
   const bot = new BotController({ config, stateDir: dir, transport,
-    workers: { async open() { return { async run(text, _emit, _signal, _sender, userText) { prompts.push(text); origins.push(userText); }, async close() {} }; }, async close() {} } });
+    workers: { async open() { return { async run(text) { prompts.push(text); }, async close() {} }; }, async close() {} } });
   try {
     await bot.start();
     for (const id of ["quote", "file", "empty", "unavailable", "no-parent", "denied"]) {
@@ -450,24 +480,21 @@ test("mention-only replies resolve quotes after authorization before rejecting e
     await bot.drain();
     assert.deepEqual(prepared, ["quote", "file", "empty", "unavailable"]);
     assert.equal(prompts.length, 2);
-    assert.deepEqual(origins, ["", ""]);
     assert.equal(prompts[0], "Quote:\n请解释这段代码");
     assert.match(prompts[1]!, /\/private\/cache\/report\.csv/);
     assert(prompts.every((text) => !text.includes("(empty)")));
-    assert(transport.sends.some((send) => send.reply === "empty" && send.text.includes("@ 之后没有内容")));
-    assert(transport.sends.some((send) => send.reply === "unavailable" && send.text.includes("引用消息无法读取")));
-    assert(transport.sends.some((send) => send.reply === "no-parent" && send.text.includes("@ 之后没有内容")));
+    assert(transport.sends.some((send) => send.reply === "empty" && send.text.includes("after the @mention")));
+    assert(transport.sends.some((send) => send.reply === "unavailable" && send.text.includes("Could not read the quoted message")));
+    assert(transport.sends.some((send) => send.reply === "no-parent" && send.text.includes("after the @mention")));
     assert(!transport.sends.some((send) => send.reply === "denied"));
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("admin DM quotes and attachments remain readable but cannot carry contact consent", async () => {
+test("admin DM quotes and attachments stay distinct from the user's message", async () => {
   const { dir, config } = await fixture("lark-dm-context-");
-  const prompts: Array<[string, string | undefined]> = [];
+  const prompts: string[] = [];
   const bot = new BotController({ config, stateDir: dir, transport: new FakeTransport(),
-    workers: { async open() { return { async run(text, _emit, _signal, _sender, userText) {
-      prompts.push([text, userText]);
-    }, async close() {} }; }, async close() {} } });
+    workers: { async open() { return { async run(text) { prompts.push(text); }, async close() {} }; }, async close() {} } });
   try {
     await bot.start();
     const direct = { ...msg("plain", config.adminId!), chatType: "p2p" as const, text: "ask main" };
@@ -476,8 +503,9 @@ test("admin DM quotes and attachments remain readable but cannot carry contact c
     await bot.receive({ ...direct, id: "attachment", attachments: [{ status: "ready", type: "file",
       path: "/cache/notes", name: "notes", size: 7, sourceMessageId: "attachment" }] });
     await bot.drain();
-    assert.deepEqual(prompts.map(p => p[1]), ["ask main", "", ""]);
-    assert(prompts[1]![0].includes("secret") && prompts[2]![0].includes("notes"));
+    assert.equal(prompts[0], "ask main");
+    assert.equal(prompts[1], "ask again\n\nQuote:\nsecret");
+    assert.match(prompts[2]!, /^ask main\n\nAttachments:.*notes/s);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -544,7 +572,7 @@ test("per-user queue and input-size limits reject excess work without invoking t
   const send = transport.send.bind(transport);
   transport.send = async (...args) => {
     const id = await send(...args);
-    if (args[1].includes("消息过长或队列已满")) rejected.resolve();
+    if (args[1].includes("queue full")) rejected.resolve();
     return id;
   };
   const workers: WorkerFactory = { async open() { return { async run(_text, emit) {
@@ -598,14 +626,14 @@ test("/stop bypasses a full FIFO, checks authorization, isolates chats and never
     assert(!transport.sends.some((s) => s.reply === "denied-stop"));
     assert.equal(calls.length, 2);
     await bot.receive(group("stop", "/stop", "ou_b")); await stopped.promise;
-    assert(transport.sends.some((s) => s.reply === "stop" && s.text.includes("已请求 Pi 中断")));
+    assert(transport.sends.some((s) => s.reply === "stop" && s.text.includes("Asked Pi to interrupt")));
     otherGate.resolve(); await bot.drain();
     assert.equal(calls.length, 21, "only the active group turn stops; queued messages still run");
     assert.equal(calls.filter((s) => s.endsWith("|first")).length, 1);
     assert.equal(bot.status.queued, 0, "handoff accounting is released");
     assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "reply", text: "late" })).ok, false);
     await bot.receive({ ...msg("idle-stop"), text: "/stop" }); await bot.drain();
-    assert(transport.sends.some((s) => s.reply === "idle-stop" && s.text === "当前没有会话。"));
+    assert(transport.sends.some((s) => s.reply === "idle-stop" && s.text === "No active session."));
     assert.deepEqual(errors, []);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -640,7 +668,7 @@ test("worker startup failures still get a reply without a preparation bubble", a
     await bot.start(); await bot.receive(msg("first")); await bot.drain();
     assert.equal(transport.sends.length, 1);
     assert.equal(transport.sends[0]!.reply, "first");
-    assert.match(transport.sends[0]!.text, /失败/);
+    assert.match(transport.sends[0]!.text, /failed/);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -673,7 +701,7 @@ test("terminal disconnect reports queued work in its own chat without replaying 
     disconnect();
     await bot.stop();
     assert.deepEqual(transport.sends.map(s => [s.chat, s.reply]), [["chat_ou_a", "waiting"], ["chat_ou_a", "new"]]);
-    assert(transport.sends.every(s => /未执行/.test(s.text)));
+    assert(transport.sends.every(s => /did not run/.test(s.text)));
     bot = make(); await bot.start();
     for (const message of messages) await bot.receive(message);
     await bot.receive(msg("fresh")); await bot.drain();
@@ -814,7 +842,7 @@ test("stop during asynchronous startup cannot resurrect a listener", async () =>
     workers: { async open() { throw new Error("unexpected"); }, async close() {} } });
   try {
     const starting = bot.start();
-    const rejected = assert.rejects(starting, /在启动期间已停止/);
+    const rejected = assert.rejects(starting, /stopped during startup/);
     await bot.stop(); await rejected;
     assert.equal(starts, 0); assert.equal(bot.status.active, false);
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -830,7 +858,7 @@ test("late transport handshake after stop is closed again and cannot report star
     workers: { async open() { throw new Error("unexpected"); }, async close() {} } });
   try {
     const starting = bot.start();
-    const rejected = assert.rejects(starting, /在建立连接期间已停止/);
+    const rejected = assert.rejects(starting, /stopped while connecting/);
     await began.promise; await bot.stop(); gate.resolve(); await rejected;
     assert.equal(live, false); assert.equal(bot.status.active, false);
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -891,25 +919,27 @@ test("unknown senders are silent; untrusted or ambiguous requests cannot grant a
 
 test("a whole-group grant is confined to that group, requires a mention and confers no admin rights", async () => {
   const { dir, config } = await fixture("lark-group-access-", { allowlist: [] });
-  const transport = new FakeTransport(), calls: string[] = [];
-  const bot = new BotController({ config, stateDir: dir, transport, workers: {
-    async open(key) { return { async run(text) { calls.push(`${key}|${text}`); }, async close() {} }; }, async close() {},
-  } });
+  const { transport, workers, calls, change } = settingsHarness();
+  const bot = new BotController({ config, stateDir: dir, transport, workers });
   const room = { chatType: "group" as const, chatId: "oc_room", mentionedBot: true };
   const member = "ou_member000";
   try {
     await bot.start();
-    await bot.receive({ ...management("grant", "允许本群使用你"), ...room }); await bot.drain();
+    const grant = "允许本群使用你";
+    await bot.receive({ ...management("punctuated", grant + "。"), ...room }); await bot.drain();
+    assert.deepEqual(calls.splice(0), ["group:oc_room|" + grant + "。"]);
+    assert.deepEqual((await readConfigSnapshot(dir))?.config.groups, []);
+    await change(bot, { ...management("grant", grant), ...room }, "allow-group");
     assert.deepEqual((await readConfigSnapshot(dir))?.config.groups, ["oc_room"]);
     await bot.receive({ ...msg("shared", member), ...room });
     await bot.receive({ ...msg("unmentioned", member), ...room, mentionedBot: false });
     await bot.receive({ ...msg("other", member), ...room, chatId: "oc_elsewhere" });
     await bot.receive(msg("private", member)); await bot.drain();
     assert.deepEqual(calls, ["group:oc_room|shared"]);
-    await bot.receive({ ...management("escalate", "授权 @user 使用你", member), ...room, mentionedUsers: ["ou_member001"] });
-    await bot.drain();
+    await change(bot, { ...management("escalate", "授权 @user 使用你", member), ...room,
+      mentionedUsers: ["ou_member001"] }, "allow-user", false);
     assert.deepEqual((await readConfigSnapshot(dir))?.config.allowlist, []);
-    await bot.receive({ ...management("revoke", "撤销本群授权"), ...room }); await bot.drain();
+    await change(bot, { ...management("revoke", "撤销本群授权"), ...room }, "deny-group");
     assert.deepEqual((await readConfigSnapshot(dir))?.config.groups, []);
     await bot.receive({ ...msg("revoked", member), ...room }); await bot.drain();
     assert(!calls.includes("group:oc_room|revoked"));
@@ -950,18 +980,18 @@ test("reply uses only the authorized bound chat, with independent file/text outc
     await bot.start();
     assert.equal((await reply()).ok, false);
     await ask("first");
-    assert.equal((await reply()).ok, true);
+    assert.deepEqual(await reply(), { ok: true, text: "Sent" });
     assert.deepEqual(transport.sends.map(s => [s.chat, s.text]), [["chat_ou_a", "result"]]);
     assert.equal((await reply("x".repeat(12001))).ok, false);
     transport.sendFile = async chat => { files.push(chat); return "file"; };
     assert.equal((await both()).ok, true);
     const send = transport.send;
     transport.send = async () => { throw new Error("ambiguous"); };
-    assert.match((await both()).text, /文件已发送.*文字未能确认.*勿自动重发/);
+    assert.match((await both()).text, /File sent.*Text: Delivery unknown.*Check chat/);
     transport.send = send;
     assert.deepEqual(files, ["chat_ou_a", "chat_ou_a"]);
     transport.sendFile = async () => { throw new Error("upload failed"); };
-    assert.match((await both()).text, /文字未发送/);
+    assert.match((await both()).text, /Text not sent/);
     assert.equal(transport.sends.length, 2);
     for (const cmd of ["/stop", "/new"]) {
       await ask(cmd);
@@ -1044,29 +1074,26 @@ test("group replies recheck access after upload; revocation blocks the file and 
 
 test("only the admin can set, replace and clear the persisted push target in chat", async () => {
   const { dir, config } = await fixture("lark-push-");
-  const transport = new FakeTransport(), notices: string[] = [];
-  const workers: WorkerFactory = {
-    async open() { return { async run() {}, async close() {} }; }, async close() {},
-  };
+  const { transport, workers, change } = settingsHarness();
+  const notices: string[] = [];
   const bot = new BotController({ config, stateDir: dir, transport, workers, onNotice: (text) => notices.push(text) });
   const restored = new BotController({ config, stateDir: dir, transport, workers });
   const set = "以后把消息推送到这里", clear = "清除推送目标";
   try {
     await bot.start();
     assert.equal((await bot.push("nothing yet")).ok, false, "no target means no pushing");
-    await bot.receive(management("not-admin", set, "ou_a")); await bot.drain();
+    await change(bot, management("not-admin", set, "ou_a"), "set-here", false);
     assert.equal(bot.status.pushTarget, undefined);
-    await bot.receive(management("dm", set)); await bot.drain();
+    await change(bot, management("dm", set), "set-here");
     assert.deepEqual(bot.status.pushTarget, { chatId: "chat_ou_admin", chatType: "p2p" });
-    await bot.receive({ ...management("group", set), chatId: "oc_team", chatType: "group", mentionedBot: true });
-    await bot.drain();
+    await change(bot, { ...management("group", set), chatId: "oc_team", chatType: "group", mentionedBot: true }, "set-here");
     assert.equal(notices.length, 2);
-    assert(notices.every((text) => text.includes("推送目标")));
+    assert(notices.every((text) => text.includes("push target")));
     const target = (await readConfigSnapshot(dir))?.config.pushTarget;
     assert.equal(target?.chatId, "oc_team");
     assert.equal(target?.setBy, "ou_admin");
     assert.deepEqual(bot.status.pushTarget, { chatId: "oc_team", chatType: "group" });
-    await bot.receive(management("unauthorized-clear", clear, "ou_a")); await bot.drain();
+    await change(bot, management("unauthorized-clear", clear, "ou_a"), "clear-target", false);
 
     transport.sends.length = 0;
     assert.equal((await bot.push("build finished")).ok, true);
@@ -1077,7 +1104,7 @@ test("only the admin can set, replace and clear the persisted push target in cha
 
     await restored.start();
     assert.deepEqual(restored.status.pushTarget, { chatId: "oc_team", chatType: "group" });
-    await restored.receive(management("clear", clear)); await restored.drain();
+    await change(restored, management("clear", clear), "clear-target");
     assert.equal(restored.status.pushTarget, undefined);
     assert.equal((await readConfigSnapshot(dir))?.config.pushTarget, null);
     assert.equal((await restored.push("after clear")).ok, false);
@@ -1135,7 +1162,7 @@ test("pushes are rate limited and truncated, and stop with the listener", async 
     transport.sends.length = 0;
     assert.equal((await bot.push(long)).ok, true);
     assert.equal(transport.sends.length, 4, "an oversized push is capped at four cards");
-    assert(transport.sends.at(-1)!.text.endsWith("（内容过长，已截断）"));
+    assert(transport.sends.at(-1)!.text.endsWith("(Message truncated)"));
 
     for (let i = 0; i < 15; i++) assert.equal((await bot.push(`n${i}`)).ok, true);
     assert.equal(transport.sends.length, 19);
@@ -1145,7 +1172,7 @@ test("pushes are rate limited and truncated, and stop with the listener", async 
     assert.equal((await bot.push("last one")).ok, true, "a single card still fits the remaining budget");
     const blocked = await bot.push("one too many");
     assert.equal(blocked.ok, false);
-    assert(blocked.text.includes("过于频繁"));
+    assert(blocked.text.includes("rate limit"));
 
     await bot.stop();
     assert.equal((await bot.push("after stop")).ok, false);
@@ -1189,9 +1216,9 @@ test("a message addressed to the bot is always answered, even when it cannot be 
     assert.equal(opened, 0, "an unusable message never starts a session");
     const replies = transport.sends.map((send) => send.text);
     assert.equal(replies.length, 3, "every addressed message got exactly one answer");
-    assert(replies[0]!.includes("暂不支持") && replies[0]!.includes("(image)"));
-    assert(replies[1]!.includes("无法解析"));
-    assert(replies[2]!.includes("@ 之后没有内容"));
+    assert(replies[0]!.includes("Unsupported") && replies[0]!.includes("(image)"));
+    assert(replies[1]!.includes("Could not parse"));
+    assert(replies[2]!.includes("after the @mention"));
     assert(transport.sends.every((send) => send.reply), "each answer quotes the message it refers to");
     await bot.stop();
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -1245,7 +1272,7 @@ test("stop waits for active stream cleanup", async () => {
   } finally { gate.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("failed final delivery is reported in Chinese without resending the answer", async () => {
+test("failed final delivery is reported to the chat without resending the answer", async () => {
   const { dir, config } = await fixture("lark-output-failure-");
   const transport = new FakeTransport(); let errors = 0, attempts = 0;
   transport.update = async () => { attempts++; throw new Error("private SDK error"); };
@@ -1255,7 +1282,7 @@ test("failed final delivery is reported in Chinese without resending the answer"
   try {
     await bot.start(); await bot.receive(msg("question")); await bot.drain();
     assert.equal(errors, 1); assert.equal(attempts, 1);
-    assert.match(transport.sends.at(-1)!.text, /回复发送失败/);
+    assert.match(transport.sends.at(-1)!.text, /Reply failed/);
     assert(!JSON.stringify(transport.sends).includes("private SDK error"));
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -1290,7 +1317,7 @@ test("expanded quotes and attachment metadata are checked before opening a worke
     await bot.drain();
     assert.equal(opens, 0); assert.deepEqual(prompts, []);
     assert.equal(transport.sends.length, 2);
-    assert(transport.sends.every((send) => send.text.includes("消息及引用内容过长")));
+    assert(transport.sends.every((send) => send.text.includes("64,000 bytes")));
     await bot.receive({ ...msg("valid"), text: "x".repeat(64_000) }); await bot.drain();
     assert.equal(opens, 1); assert.equal(Buffer.byteLength(prompts[0]!), 64_000);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
@@ -1353,7 +1380,7 @@ test("model failures never cause automatic re-delivery, even in a cold session",
         return {
           async run(text, emit) {
             runs.push(text);
-            if (failNext) { failNext = false; emit({ type: "done", text: "处理失败：请稍后重试。", error: true }); return; }
+            if (failNext) { failNext = false; emit({ type: "done", text: "Processing failed. Try again later.", error: true }); return; }
             emit({ type: "done", text: `Answer ${text}` });
           },
           async close() {},
@@ -1367,7 +1394,7 @@ test("model failures never cause automatic re-delivery, even in a cold session",
     await bot.receive(msg("cold"));
     await bot.drain();
     assert.deepEqual(runs, ["cold"], "delivery cannot be retried based on model results");
-    assert.equal(transport.updates.at(-1), "处理失败：请稍后重试。");
+    assert.equal(transport.updates.at(-1), "Processing failed. Try again later.");
 
     // The same rule applies to every later message.
     failNext = true;
@@ -1375,7 +1402,7 @@ test("model failures never cause automatic re-delivery, even in a cold session",
     await bot.receive(msg("warm"));
     await bot.drain();
     assert.deepEqual(runs, ["warm"], "a warmed session never re-runs a request");
-    assert.equal(transport.updates.at(-1), "处理失败：请稍后重试。");
+    assert.equal(transport.updates.at(-1), "Processing failed. Try again later.");
     await bot.stop();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

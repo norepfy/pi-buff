@@ -126,6 +126,12 @@ export async function observeReceipt(receipt: string, wait: boolean) {
   }
 }
 
+function takeoverNote(saved: Pointer) {
+  if (saved.pi && saved.cleanup === 'kept' && saved.reason === 'user_active') {
+    return { message: 'User took over. Tracking stopped. Tab kept.' };
+  }
+}
+
 export function recovered(onDamaged: () => void, view?: { workspace: string; resources: Map<string, { terminal?: string; state: string }> }) {
   return state.receipts(!!view).flatMap(name => {
     try {
@@ -140,7 +146,7 @@ export function recovered(onDamaged: () => void, view?: { workspace: string; res
       const status = saved.failure ? 'failed' : saved.answerHash || saved.proof ? 'done' :
         cleanup === 'pending' && !lost ? 'running' : 'unconfirmed';
       const resource = !live ? 'gone' : terminal && live.terminal !== terminal ? 'changed' : live.state;
-      return [{ ...row, kind: saved.kind ?? 'pi', status, cleanup, resource,
+      return [{ ...row, kind: saved.kind ?? 'pi', status, cleanup, resource, ...takeoverNote(saved),
         ...saved.failure, reason: saved.failure?.reason ?? saved.reason ?? saved.error ?? (lost ? 'owner_unavailable' : undefined) }];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') onDamaged();
@@ -187,7 +193,8 @@ export async function verify(saved: Pointer, direct = false) {
   const { receipt, end: expectedEnd, answerHash } = saved;
   const cleanup = saved.cleanup === 'closed' ? (direct ? 'closed' : 'recovered') : saved.cleanup;
   if (!answerHash || expectedEnd === undefined) {
-    return { status: 'unconfirmed', reason: saved.cleanup === 'pending' ? 'pi_turn_unconfirmed' : (saved.reason ?? 'pi_turn_unconfirmed'), pane: saved.target.pane, receipt, cleanup };
+    const reason = saved.cleanup === 'pending' ? 'pi_turn_unconfirmed' : (saved.reason ?? 'pi_turn_unconfirmed');
+    return { status: 'unconfirmed', reason, ...takeoverNote(saved), pane: saved.target.pane, receipt, cleanup };
   }
   const [, , anchor, , id] = receipt.split('.');
   const model = id ? Buffer.from(id, 'base64url').toString() : undefined;

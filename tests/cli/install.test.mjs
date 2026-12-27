@@ -14,7 +14,7 @@ function fixture(t) {
   return { root, scope: installationScopes(root)[0] };
 }
 
-test("skills delegate install to npx skills and never merge into a modified tree", async t => {
+test("skills add owns repeated installs and local edits", async t => {
   const { root, scope } = fixture(t);
   const path = process.env.PATH;
   const fakeSource = process.env.FAKE_NPX_SOURCE;
@@ -39,10 +39,9 @@ test("skills delegate install to npx skills and never merge into a modified tree
   assert.equal(await install(skill, scope), "installed");
   assert.ok(lstatSync(join(target, "bin/run")).mode & 0o100);
   assert.equal(lstatSync(join(target, "__pycache__"), { throwIfNoEntry: false }), undefined);
-  assert.equal(await install(skill, scope), "unchanged");
   writeFileSync(join(target, "SKILL.md"), "local");
-  assert.equal(await install(skill, scope), "unchanged");
-  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "local");
+  assert.equal(await install(skill, scope), "installed");
+  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "hello");
 });
 
 test("prompts install flat and reject symlinks even when dangling", async t => {
@@ -64,7 +63,7 @@ test("prompts install flat and reject symlinks even when dangling", async t => {
   await assert.rejects(install(prompt, scope), /symlink/);
 });
 
-test("a symlink in a skill aborts without leaving a partial copy", async t => {
+test("a skills error has no fallback copy", async t => {
   const { root, scope } = fixture(t);
   const path = process.env.PATH;
   t.after(() => { process.env.PATH = path; });

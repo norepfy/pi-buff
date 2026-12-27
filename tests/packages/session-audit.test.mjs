@@ -110,26 +110,6 @@ test("recorded page failures are not inferred from today's schema or echoed inpu
   assert.equal(totals.pageOtherError, 1);
 });
 
-test("goal audit inspects the saved objective and starts only on explicit resume", t => {
-  const { session, write, run } = fixture(t);
-  const rows = session("one", "01", "task", 1, "a");
-  function append(entry) {
-    rows.push({ id: "step" + rows.length, parentId: rows.at(-1).id, timestamp: rows[0].timestamp, ...entry });
-  }
-  const details = { history: { kind: "objective", id: "g" } };
-  append({ type: "custom", customType: "goal", data: details });
-  append({ type: "custom_message", customType: "goal", details, content: secret });
-  const targetId = rows.at(-1).id;
-  append({ type: "message", message: { role: "user", content: "preview only" } });
-  append({ type: "context_edit", targetId, replacement: { content: "review only" } });
-  append({ type: "custom_message", customType: "goal", details: { history: { kind: "control" } }, content: "Resume the goal." });
-  write("starts", rows);
-  const { totals } = run(0).all;
-  assert.equal(totals.goalTurns, 2);
-  assert.equal(totals.goals, 1);
-  assert.equal(totals.resumed, 1);
-});
-
 test("broken branches are counted, not silently dropped or printed", t => {
   const { session, write, run } = fixture(t);
   write("valid", session("one", "01", "valid", 1, "a"));

@@ -64,8 +64,8 @@ test("/new and /model are scoped to the sender's DM or the current group", async
     await bot.drain();
     assert.deepEqual(resets, ["ou_alice", "group:oc_team"]);
     assert.deepEqual(models, [{ key: "ou_alice", model: "openai/fast" }]);
-    assert(transport.sent.includes("已开启新的 Pi 会话。"));
-    assert(transport.sent.some((text) => text.includes("当前模型：openai/fast") && text.includes("openai/default")));
+    assert(transport.sent.includes("Started a new Pi session."));
+    assert(transport.sent.some((text) => text.includes("Current model: openai/fast") && text.includes("openai/default")));
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
@@ -103,7 +103,7 @@ test("failed resets and model changes reply in-chat and leave the worker and pic
     await bot.drain();
     await click();
     assert.deepEqual(replies.map(r => r.replyTo), ["reset", "change", "picker"]);
-    assert(replies.every(r => r.chat === "chat_ou_user" && /失败/.test(r.text) && !r.text.includes("private")));
+    assert(replies.every(r => r.chat === "chat_ou_user" && /failed/.test(r.text) && !r.text.includes("private")));
     assert.equal(errors.length, 3);
     emit({ type: "done", text: "still running" });
     await bot.drain();
@@ -127,8 +127,10 @@ test("/new cuts the admin DM reply path without moving or cancelling an explicit
   try {
     await bot.start();
     const dm = (id: string, text: string) => ({ ...message(id, text, "ou_admin"), chatType: "p2p" as const });
-    const set = "以后把消息推送到这里";
-    await bot.receive({ ...dm("set", set), managementText: set });
+    await updateConfig(stateDir, draft => {
+      draft.pushTarget = { version: 1, appId: draft.appId, chatId: "chat_ou_admin", chatType: "p2p",
+        setBy: "ou_admin", setAt: new Date().toISOString() };
+    });
     await bot.receive(dm("ask", "hello"));
     await bot.drain();
     await bot.receive(dm("reset", "/new"));
@@ -167,10 +169,10 @@ test("a failed /new or /model after pane closure drops the channel but keeps the
       await bot.receive(message("work" + command, "hello"));
       await bot.receive(message("picker" + command, "/model"));
       await bot.receive(message(command, command)); await bot.drain();
-      assert.match(transport.sent.at(-1)!, /失败/);
+      assert.match(transport.sent.at(-1)!, /failed/);
       await bot.receive(message("stop" + command, "/stop")); await bot.drain();
       assert.equal(interrupts, 0);
-      assert.equal(transport.sent.at(-1), "当前没有会话。");
+      assert.equal(transport.sent.at(-1), "No active session.");
     }
     await bot.handleCardAction("picker", "chat_ou_user", "ou_user", { action: "set_model", key: "p/fast" });
     assert(selected);

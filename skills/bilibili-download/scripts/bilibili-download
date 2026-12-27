@@ -13,6 +13,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -56,7 +58,7 @@ def read_response(urls, headers, read, *, offset=0, timeout=30):
             error = type(exc).__name__
         except DownloadError as exc:
             error = str(exc)
-    raise DownloadError(f"请求失败: {error}")
+    raise DownloadError(f"Request failed: {error}")
 
 
 def identify_video(value: str) -> tuple[str, str]:
@@ -71,13 +73,13 @@ def identify_video(value: str) -> tuple[str, str]:
             or parsed.hostname not in hosts
             or not video.startswith("/video/")
         ):
-            raise DownloadError("无法识别 Bilibili 视频链接")
+            raise DownloadError("Unrecognized Bilibili video URL")
         video = video[len("/video/"):].rstrip("/")
     elif video.isascii() and video.isdecimal():
         return "aid", video
     match = VIDEO_ID.fullmatch(video)
     if not match:
-        raise DownloadError("无法从输入中识别 BV 号或 AV 号")
+        raise DownloadError("Cannot identify a BV or AV number")
     if match[1]:
         return "bvid", match[1]
     return "aid", match[2]
@@ -96,16 +98,16 @@ def api_data(url: str, page_url: str, cookie: str | None, action: str) -> list |
     code = payload.get("code")
     if code != 0 or not payload.get("data"):
         # API messages may echo credentials or signed URLs.
-        reason = "请登录有访问权限的账号" if code == -101 else "请检查视频和访问权限"
-        status = f"（API {code}）" if isinstance(code, int) else ""
-        raise DownloadError(f"{action}失败{status}: {reason}")
+        reason = "Sign in with an authorized account" if code == -101 else "Check the video and your access"
+        status = f" (API {code})" if isinstance(code, int) else ""
+        raise DownloadError(f"{action} failed{status}: {reason}")
     return payload["data"]
 
 
 def get_pages(video_kind: str, video_id: str, page_url: str, cookie: str | None) -> list[dict]:
     query = {video_kind: video_id}
     url = "https://api.bilibili.com/x/player/pagelist?" + urlencode(query)
-    return api_data(url, page_url, cookie, "获取分 P 信息")
+    return api_data(url, page_url, cookie, "Getting video parts")
 
 
 def get_playurl(video_kind: str, video_id: str, cid: int, quality: int, page_url: str, cookie: str | None) -> dict:
@@ -119,7 +121,7 @@ def get_playurl(video_kind: str, video_id: str, cid: int, quality: int, page_url
         "platform": "html5",
     }
     url = "https://api.bilibili.com/x/player/playurl?" + urlencode(query)
-    return api_data(url, page_url, cookie, "获取视频地址")
+    return api_data(url, page_url, cookie, "Getting media URL")
 
 
 def safe_filename(value: str, fallback: str, max_bytes: int = 255) -> str:
@@ -155,13 +157,13 @@ def probe_size(urls: list[str], page_url: str, cookie: str | None) -> int:
                 return int(match[1])
         if response.status == 200 and response.headers.get("Content-Length"):
             return int(response.headers["Content-Length"])
-        raise DownloadError("无法确定媒体大小")
+        raise DownloadError("Cannot determine media size")
 
     return read_response(urls, headers, read_size)
 
 
 def validate_mp4(path: Path, size: int) -> None:
-    """Check the top-level MP4 boxes without loading the media payload."""
+    """Check container boundaries and decode a frame from a non-cover video stream."""
     missing = {b"ftyp", b"moov", b"mdat"}
     with path.open("rb") as stream:
         while stream.tell() < size:
@@ -172,21 +174,27 @@ def validate_mp4(path: Path, size: int) -> None:
             if length == 1:  # extended size
                 length = int.from_bytes(stream.read(8), "big")
                 if length < 16:
-                    raise DownloadError("MP4 扩展块长度无效")
+                    raise DownloadError("Invalid extended MP4 box size")
             elif length == 0:  # last box extends to EOF
                 length = size - start
             end = start + length
             if len(header) != 8 or not stream.tell() <= end <= size:
-                raise DownloadError("下载内容不是完整的 MP4 文件")
+                raise DownloadError("Incomplete MP4 file")
             payload = end - stream.tell()
             if kind == b"ftyp":
                 if payload < 8 or not re.fullmatch(rb"isom|iso[2-9]|mp4[12]|avc1|M4V ", stream.read(4)):
-                    raise DownloadError("下载内容不是支持的 MP4 格式，请使用 ffmpeg 工具")
+                    raise DownloadError("Not a supported MP4 format")
             if payload:
                 missing.discard(kind)
             stream.seek(end)
     if missing:
-        raise DownloadError("下载内容缺少 MP4 文件类型、影片信息或媒体数据")
+        raise DownloadError("Missing MP4 file type, movie information or media data")
+    result = subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-f", "mov", "-i", str(path),
+        "-map", "0:V:0", "-frames:v", "1", "-abort_on", "empty_output", "-f", "null", "-",
+    ], stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise DownloadError("No decodable MP4 video frame")
 
 
 def download_parallel(
@@ -201,7 +209,9 @@ def download_parallel(
     force: bool = False,
 ) -> float:
     if size <= 0:
-        raise DownloadError("媒体大小无效")
+        raise DownloadError("Invalid media size")
+    if not shutil.which("ffmpeg"):
+        raise DownloadError("Install ffmpeg to verify the MP4 before downloading.")
     output.parent.mkdir(parents=True, exist_ok=True)
     chunks = [(start, min(start + chunk_size, size) - 1) for start in range(0, size, chunk_size)]
     progress_lock = Lock()
@@ -221,13 +231,13 @@ def download_parallel(
 
         def read_chunk(response):
             if response.status != 206:
-                raise DownloadError(f"CDN 对 Range 请求返回 HTTP {response.status}")
+                raise DownloadError(f"CDN returned HTTP {response.status} for a range request")
             if response.headers.get("Content-Range", "").strip() != f"bytes {start}-{end}/{size}":
-                raise DownloadError("CDN 返回了错误的 Content-Range")
+                raise DownloadError("CDN returned an incorrect Content-Range")
             length = end - start + 1
             data = response.read(length + 1)
             if len(data) != length:
-                raise DownloadError(f"分片长度不符: 需要 {length}，实际 {len(data)}")
+                raise DownloadError(f"Chunk size mismatch: expected {length}, got {len(data)}")
             return data
 
         try:
@@ -235,7 +245,7 @@ def download_parallel(
             with part.open("r+b") as handle:
                 handle.seek(start)
                 if handle.write(data) != len(data):
-                    raise DownloadError("分片写入不完整")
+                    raise DownloadError("Incomplete chunk write")
         except (DownloadError, OSError):
             failed.set()
             raise
@@ -245,8 +255,8 @@ def download_parallel(
                 elapsed = max(time.perf_counter() - started, 1e-9)
                 rate = completed / elapsed / 1024 / 1024
                 print(
-                    f"\r下载中 {completed / size:6.1%}  {rate:,.2f} MiB/s  "
-                    f"({index + 1}/{len(chunks)} 分片)",
+                    f"\rDownloading {completed / size:6.1%}  {rate:,.2f} MiB/s  "
+                    f"(chunk {index + 1}/{len(chunks)})",
                     end="",
                     flush=True,
                 )
@@ -259,7 +269,7 @@ def download_parallel(
             try:
                 os.link(part, Path(staging) / "link-test")
             except OSError as exc:
-                raise DownloadError("无法安全发布文件，请选择支持硬链接的输出目录") from exc
+                raise DownloadError("Cannot publish safely. Choose a directory that supports hard links.") from exc
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
             futures = [pool.submit(fetch_chunk, i, start, end) for i, (start, end) in enumerate(chunks)]
             for future in as_completed(futures):
@@ -267,7 +277,7 @@ def download_parallel(
         if show_progress:
             print()
         if completed != size or part.stat().st_size != size:
-            raise DownloadError("下载文件大小不符")
+            raise DownloadError("Downloaded size mismatch")
         validate_mp4(part, size)
         if force:
             os.replace(part, output)
@@ -279,29 +289,29 @@ def download_parallel(
                 else:
                     os.link(part, output)
             except FileExistsError as exc:
-                raise DownloadError(f"输出文件已存在（使用 --force 覆盖）: {output}") from exc
+                raise DownloadError(f"Output exists (use --force to overwrite): {output}") from exc
     return time.perf_counter() - started
 
 
 class ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         if "--json" in sys.argv:
-            raise DownloadError("命令行参数无效，请查看 --help")
+            raise DownloadError("Invalid arguments. See --help.")
         super().error(message)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = ArgumentParser(description="下载可访问的 Bilibili 视频（仅单段渐进式 MP4，不合并 DASH 或多段流）")
-    parser.add_argument("url", help="Bilibili 视频 URL、BV 号或 AV 号")
-    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help=f"输出目录（默认: {DEFAULT_OUTPUT_DIR}）")
-    parser.add_argument("--output", type=Path, help="输出文件路径；指定后覆盖 --output-dir 和自动文件名")
-    parser.add_argument("--page", type=int, help="下载第几个分 P（从 1 开始；默认使用 URL 的 p 参数或第 1 个）")
-    parser.add_argument("--quality", type=int, default=64, help="请求清晰度 qn（默认 64，高清 720P；权限允许时可尝试 80）")
-    parser.add_argument("--workers", type=int, default=8, help="并发下载数（默认 8）")
-    parser.add_argument("--chunk-size-mib", type=int, default=8, help="每个 Range 分片大小（默认 8 MiB）")
-    parser.add_argument("--cookie", help="可选 Cookie 字符串；不绕过权限，仅用于已有访问权限的账号")
-    parser.add_argument("--force", action="store_true", help="覆盖已有输出文件")
-    parser.add_argument("--json", action="store_true", dest="as_json", help="只输出一行 JSON 结果")
+    parser = ArgumentParser(description="Download an accessible Bilibili video (single progressive MP4 only; requires FFmpeg)")
+    parser.add_argument("url", help="Bilibili video URL, BV or AV number")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help=f"Output directory (default: {DEFAULT_OUTPUT_DIR})")
+    parser.add_argument("--output", type=Path, help="Output file, overriding --output-dir and the generated name")
+    parser.add_argument("--page", type=int, help="Part number, starting at 1 (default: URL p parameter or 1)")
+    parser.add_argument("--quality", type=int, default=64, help="Quality code (default: 64 for 720p; try 80 if allowed)")
+    parser.add_argument("--workers", type=int, default=8, help="Parallel downloads (default: 8)")
+    parser.add_argument("--chunk-size-mib", type=int, default=8, help="Range size in MiB (default: 8)")
+    parser.add_argument("--cookie", help="Optional cookies for an account with access")
+    parser.add_argument("--force", action="store_true", help="Overwrite an existing output file")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Print a single line of JSON")
     return parser.parse_args()
 
 
@@ -310,38 +320,38 @@ def main() -> int:
     try:
         args = parse_args()
         if args.workers < 1 or args.chunk_size_mib < 1:
-            raise DownloadError("--workers 和 --chunk-size-mib 必须为正数")
+            raise DownloadError("--workers and --chunk-size-mib must be positive")
         video_kind, video_id = identify_video(args.url)
         requested_page = args.page
         if requested_page is None:
             values = parse_qs(urlparse(args.url).query, keep_blank_values=True).get("p", ["1"])
             if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
-                raise DownloadError("分 P 参数 p 必须是单个正整数")
+                raise DownloadError("Part parameter p must be one positive integer")
             requested_page = int(values[0])
         if requested_page < 1:
-            raise DownloadError("分 P 必须从 1 开始")
+            raise DownloadError("Part numbers start at 1")
         reference = f"av{video_id}" if video_kind == "aid" else video_id
         page_url = f"https://www.bilibili.com/video/{reference}/"
         cookie = args.cookie
         pages = get_pages(video_kind, video_id, page_url, cookie)
         if requested_page > len(pages):
-            raise DownloadError(f"分 P 不存在：共有 {len(pages)} 个分 P")
+            raise DownloadError(f"Part not found. This video has {len(pages)} parts.")
         page = pages[requested_page - 1]
         cid = int(page["cid"])
         title = page.get("part") or video_id
         playurl = get_playurl(video_kind, video_id, cid, args.quality, page_url, cookie)
         durl_entries = playurl.get("durl") or []
         if len(durl_entries) > 1:
-            raise DownloadError("该视频被拆成多个渐进式分段；当前工具为避免静默丢片，暂不下载这种流，请使用 DASH/ffmpeg 工具。")
+            raise DownloadError("Multiple progressive segments are not supported. Use a tool that can merge them with ffmpeg.")
         urls = media_urls(playurl)
         if not urls:
             if playurl.get("dash"):
-                raise DownloadError("该清晰度只提供 DASH 音视频流；当前工具需要 ffmpeg 才能合并，暂未下载。请降低 --quality 或安装 yt-dlp/ffmpeg。")
-            raise DownloadError("Bilibili 没有返回可下载的媒体地址，可能需要登录或视频无权访问")
+                raise DownloadError("Only DASH streams available at this quality. Try a lower --quality or a DASH downloader with ffmpeg.")
+            raise DownloadError("No media URL returned. Check sign-in and video access.")
         entry = durl_entries[0]
         for declared in (playurl.get("format"), entry.get("format")):
             if declared and not re.fullmatch(r"(?:hd)?mp4(?:_?[0-9]+)?", declared, re.IGNORECASE):
-                raise DownloadError("当前工具仅支持单段渐进式 MP4，请使用 ffmpeg 工具处理其他格式")
+                raise DownloadError("Only single progressive MP4 streams are supported. Use ffmpeg for other formats.")
         size = int(entry.get("size") or 0)
         if size <= 0:
             size = probe_size(urls, page_url, cookie)
@@ -350,12 +360,12 @@ def main() -> int:
         name = safe_filename(title, video_id, 255 - len(prefix) - len(".mp4"))
         output = args.output or (args.output_dir / f"{prefix}{name}.mp4")
         if output.exists() and not args.force:
-            raise DownloadError(f"输出文件已存在（使用 --force 覆盖）: {output}")
+            raise DownloadError(f"Output exists (use --force to overwrite): {output}")
         if not args.as_json:
-            print(f"标题: {title}")
-            print(f"清晰度: qn={actual_quality}，大小: {size / 1024 / 1024:.2f} MiB")
-            print(f"并发: {args.workers}，分片: {args.chunk_size_mib} MiB")
-            print(f"输出: {output}")
+            print(f"Title: {title}")
+            print(f"Quality: qn={actual_quality}, size: {size / 1024 / 1024:.2f} MiB")
+            print(f"Workers: {args.workers}, chunk size: {args.chunk_size_mib} MiB")
+            print(f"Output: {output}")
         transfer_seconds = download_parallel(
             urls,
             output,
@@ -384,20 +394,20 @@ def main() -> int:
         if args.as_json:
             print(json.dumps(result, ensure_ascii=False))
         else:
-            print(f"完成：{output}")
-            print(f"下载耗时: {transfer_seconds:.3f} 秒；总耗时: {total_seconds:.3f} 秒；平均速度: {result['average_mib_per_second']:.3f} MiB/s")
+            print(f"Saved: {output}")
+            print(f"Transfer: {transfer_seconds:.3f}s; total: {total_seconds:.3f}s; average: {result['average_mib_per_second']:.3f} MiB/s")
         return 0
     except (DownloadError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         if isinstance(exc, DownloadError):
             error = str(exc)
         elif isinstance(exc, OSError):
-            error = f"文件操作失败: {exc.strerror or type(exc).__name__}"
+            error = f"File operation failed: {exc.strerror or type(exc).__name__}"
         else:
-            error = f"输入或 API 数据无效: {type(exc).__name__}"
+            error = f"Invalid input or API data: {type(exc).__name__}"
         if "--json" in sys.argv:
             print(json.dumps({"ok": False, "error": error}, ensure_ascii=False))
         else:
-            print(f"错误: {error}", file=sys.stderr)
+            print(f"Error: {error}", file=sys.stderr)
         return 1
 
 

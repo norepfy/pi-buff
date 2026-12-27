@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -68,12 +69,17 @@ class MediaUrlTests(unittest.TestCase):
         )
 
 
-# Synthetic ISO BMFF boxes, no encoded media.
-MP4 = (
-    b"\0\0\0\x14ftypisom\0\0\0\0mp42"
-    b"\0\0\0\x10moov\0\0\0\x08trak"
-    b"\0\0\0\x0cmdatabcd"
-)
+def sample_mp4():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "frame.mp4"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32",
+            "-frames:v", "1", "-c:v", "mpeg4", str(path),
+        ], check=True)
+        return path.read_bytes()
+
+
+MP4 = sample_mp4()
 RANGE = f"bytes 0-{len(MP4) - 1}/{len(MP4)}"
 
 
@@ -127,7 +133,7 @@ class DownloadTests(unittest.TestCase):
     def test_invalid_page_never_defaults_to_first_but_explicit_page_wins(self):
         for query in ("p=no", "p=", "p", "p=0", "p=-1", "p=1&p=2", "p=1.5"):
             with self.subTest(query=query):
-                self.assertIn("分 P", self.cli("av12345?" + query)["error"])
+                self.assertIn("Part", self.cli("av12345?" + query)["error"])
                 self.assertEqual(list(self.directory.iterdir()), [])
         self.urlopen.assert_not_called()
         result = self.cli("av12345?p=no", "--page", "2", ok=True)
@@ -144,7 +150,8 @@ class DownloadTests(unittest.TestCase):
         self.output.write_bytes(b"original")
         for self.media in (
             b"FLV".ljust(len(MP4)), b"<html>".ljust(len(MP4)), MP4[:20] + bytes(len(MP4) - 20),
-            MP4.replace(b"isom", b"qt  "), MP4.replace(b"\x0cmdat", b"\xffmdat"),
+            MP4.replace(b"isom", b"qt  "), MP4.replace(b"mdat", b"free"),
+            MP4.replace(b"trak", b"free"),  # valid top-level boxes, no video track
         ):
             with self.subTest(media=self.media):
                 self.assertIn("MP4", self.cli("av12345", "--output", str(self.output), "--force")["error"])
@@ -214,7 +221,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_api_denial_stops_before_media(self):
         self.urlopen.side_effect = [Response(json.dumps({"code": -101, "message": "请登录"}).encode())]
-        self.assertIn("请登录", self.cli("av12345")["error"])
+        self.assertIn("Sign in", self.cli("av12345")["error"])
         self.assertEqual(self.urlopen.call_count, 1)
 
     def test_api_failures_never_echo_private_details(self):
@@ -230,13 +237,13 @@ class DownloadTests(unittest.TestCase):
     def test_denial_stops_queued_chunks(self):
         self.urlopen.side_effect = HTTPError(self.urls[0], 403, "denied", {}, None)
         with self.assertRaisesRegex(module.DownloadError, "403"):
-            self.download([self.urls[0]], size=400)
+            self.download([self.urls[0]], size=400, chunk_size=48)
         self.assertLessEqual(self.urlopen.call_count, 2)
 
     @unittest.skipIf(module.os.name == "nt", "Windows uses rename")
     def test_no_hardlinks_fails_before_media_transfer(self):
         with patch.object(module.os, "link", side_effect=PermissionError()):
-            self.assertIn("硬链接", self.cli("av12345")["error"])
+            self.assertIn("hard links", self.cli("av12345")["error"])
         self.assertEqual(self.urlopen.call_count, 2)
         self.assertEqual(list(self.directory.iterdir()), [])
 
@@ -280,13 +287,13 @@ class DownloadTests(unittest.TestCase):
 
     def test_concurrent_writers_publish_only_one_complete_file(self):
         barrier = Barrier(4, timeout=5)
-        chunk_size = len(MP4) // 2
-        streams = {self.urls[0]: MP4, self.urls[1]: MP4.replace(b"isom", b"mp42").replace(b"abcd", b"efgh")}
+        chunk_size = (len(MP4) + 1) // 2
+        streams = {self.urls[0]: MP4, self.urls[1]: MP4.replace(b"isom", b"mp42")}
 
         def concurrent_read(request, timeout):
             barrier.wait()
             start = int(request.get_header("Range").split("=")[1].split("-")[0])
-            end = start + chunk_size
+            end = min(start + chunk_size, len(MP4))
             return Response(streams[request.full_url][start:end], f"bytes {start}-{end - 1}/{len(MP4)}")
 
         self.urlopen.side_effect = concurrent_read

@@ -117,16 +117,16 @@ test("P0-1: command failures expose only fixed categories, never stream contents
     assert.deepEqual(workers.calls, []);
     const reply = (id: string) => transport.sends.find((send) => send.replyTo === id)?.text ?? "";
     const fail = reply("fail");
-    assert(fail.includes("非零退出"));
+    assert(fail.includes("nonzero"));
     assert(!fail.includes("OUTPART-TOKEN") && !fail.includes("ERRPART-TOKEN") && !fail.includes(SECRET));
     const slow = reply("slow");
-    assert(slow.includes("超时"));
+    assert(slow.includes("timed out"));
     assert(!slow.includes("OUTPART-TOKEN") && !slow.includes("ERRPART-TOKEN") && !slow.includes(SECRET));
     const large = reply("large");
-    assert(large.includes("上限"));
+    assert(large.includes("limit"));
     assert(!large.includes("ERRPART-TOKEN") && !large.includes(SECRET) && !large.includes("xxxx"));
     const missing = reply("missing");
-    assert(missing.includes("启动失败"));
+    assert(missing.includes("Could not start"));
     assert(!missing.includes(SECRET) && !missing.includes("/nonexistent"));
     const ok = reply("ok");
     assert(ok.includes("GOOD-fixed"));
@@ -202,7 +202,7 @@ test("P0-2: startup handshake re-reads config before admitting messages", async 
     await disabledStart;
     await writePrivateJson(disabledEnv.configPath, { ...disabledInitial, adminId: undefined });
     releaseDisabled();
-    await assert.rejects(starting, /停用|取消启动/);
+    await assert.rejects(starting, /stopped|Startup cancelled/);
     assert.equal(disabledBot.status.active, false);
     await disabledBot.receive(msg("after-disabled", "/ping"));
     await disabledBot.drain();
@@ -240,17 +240,17 @@ test("P1-1: post commands carrying image/file resources are rejected for both co
     projectDir: env.project });
   try {
     await bot.start();
-    await bot.receive(msg("img", "/ping[图片]", { resourceReferences: [{ key: "img_k", name: "image.bin", type: "image", apiType: "image" }] }));
-    await bot.receive(msg("file", "/ping[文件: report.csv]", { resourceReferences: [{ key: "file_k", name: "report.csv", type: "file", apiType: "file" }] }));
+    await bot.receive(msg("img", "/ping[Image]", { resourceReferences: [{ key: "img_k", name: "image.bin", type: "image", apiType: "image" }] }));
+    await bot.receive(msg("file", "/ping[File: report.csv]", { resourceReferences: [{ key: "file_k", name: "report.csv", type: "file", apiType: "file" }] }));
     await bot.drain();
     assert.deepEqual(await invocations(env.log), []);
     assert.deepEqual(workers.calls, []);
-    assert(transport.sends.find((send) => send.replyTo === "img")?.text.includes("不接受引用或附件"));
-    assert(transport.sends.find((send) => send.replyTo === "file")?.text.includes("不接受引用或附件"));
+    assert(transport.sends.find((send) => send.replyTo === "img")?.text.includes("does not accept quotes or attachments"));
+    assert(transport.sends.find((send) => send.replyTo === "file")?.text.includes("does not accept quotes or attachments"));
 
-    await bot.receive(msg("ordinary", "please explain [图片]", { resourceReferences: [{ key: "img_k", name: "image.bin", type: "image", apiType: "image" }] }));
+    await bot.receive(msg("ordinary", "please explain [Image]", { resourceReferences: [{ key: "img_k", name: "image.bin", type: "image", apiType: "image" }] }));
     await bot.drain();
-    assert.deepEqual((workers.calls as Array<{ key: string; text: string }>).map((call) => call.text), ["please explain [图片]"]);
+    assert.deepEqual((workers.calls as Array<{ key: string; text: string }>).map((call) => call.text), ["please explain [Image]"]);
     assert(transport.sends.every((send) => send.replyTo !== "ordinary"), "ordinary post still goes to the model");
   } finally { await bot.stop(); await rm(env.root, { recursive: true, force: true }); }
 });
@@ -280,7 +280,7 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
     release();
     await bot.drain();
     assert.deepEqual(await invocations(env.log), [], "neither OLD nor NEW runs for the stale queued task");
-    assert(transport.sends.find((send) => send.replyTo === "queued-change")?.text.includes("配置已变化或已删除"));
+    assert(transport.sends.find((send) => send.replyTo === "queued-change")?.text.includes("changed or was removed"));
     assert.deepEqual(workers.calls.map((call) => call.text), ["hold"], "stale command must not fall through to AI");
   } finally { await bot.stop(); await rm(env.root, { recursive: true, force: true }); }
 
@@ -309,7 +309,7 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
     releaseDeleted();
     await deletedBot.drain();
     assert.deepEqual(await invocations(deletedEnv.log), []);
-    assert(deletedTransport.sends.find((send) => send.replyTo === "queued-delete")?.text.includes("配置已变化或已删除"));
+    assert(deletedTransport.sends.find((send) => send.replyTo === "queued-delete")?.text.includes("changed or was removed"));
     assert.deepEqual(deletedWorkers.calls.map((call) => call.text), ["hold"]);
   } finally { await deletedBot.stop(); await rm(deletedEnv.root, { recursive: true, force: true }); }
 
@@ -447,7 +447,7 @@ test("startup snapshot applies the same config version even if the file changes 
 test("multi-process stale config lock recovery never loses concurrent updates", { timeout: 60_000 }, async () => {
   const pexec = promisify(execFile);
   const env = await setupProject();
-  const cli = resolve("node_modules/tsx/dist/cli.mjs");
+  const tsx = import.meta.resolve("tsx");
   const script = join(env.root, "worker.mts");
   await writeFile(script, `import { updateConfig } from ${JSON.stringify(resolve(import.meta.dirname, "../../../../packages/pi-lark/src/storage.ts"))};\n` +
     `const [stateDir, id] = process.argv.slice(2);\n` +
@@ -458,7 +458,7 @@ test("multi-process stale config lock recovery never loses concurrent updates", 
   await utimes(stale, old, old);
   const count = 6;
   await Promise.all(Array.from({ length: count }, (_, i) =>
-    pexec(process.execPath, [cli, script, env.stateDir, String(i)], { cwd: resolve("."), timeout: 30_000 })));
+    pexec(process.execPath, ["--import", tsx, script, env.stateDir, String(i)], { timeout: 30_000 })));
   const final = await loadConfig(env.stateDir) as BotConfig;
   for (let i = 0; i < count; i++) for (let j = 0; j < 10; j++) {
     assert(final.commands[`cmd_${i}_${j}`], `missing cmd_${i}_${j}`);
@@ -516,7 +516,7 @@ test("real Lark post parsing with special attachment filenames never lets a conf
     await bot.drain();
     assert.deepEqual(await invocations(env.log), [], "attached commands never execute");
     for (const id of ["special-1", "special-2", "special-3", "special-4"]) {
-      assert(sent.find((entry) => entry.replyTo === id)?.text.includes("不接受引用或附件"), id);
+      assert(sent.find((entry) => entry.replyTo === id)?.text.includes("does not accept quotes or attachments"), id);
     }
     assert.equal(workers.calls.length, 1, "ordinary post still reaches the model");
     assert(workers.calls[0]!.text.includes("please describe /ping in words"));

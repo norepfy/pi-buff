@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -43,6 +43,11 @@ function fixture(t) {
   writeFileSync(join(bin, "pi"), `#!/bin/sh
 set -e
 echo "$@" >> "$PI_LOG"
+if [ "$1" = install ]; then
+  [ "$2" = --local ] && [ "$3" = --approve ]
+  printf '{"packages":["%s"]}\n' "$4" > .pi/settings.json
+  exit 0
+fi
 if [ "$2" = --approve ]; then
   echo "$PI_CODING_AGENT_DIR" > "$PI_LOG.dir"
   cp "$PI_CODING_AGENT_DIR/settings.json" "$PI_LOG.settings"
@@ -64,6 +69,32 @@ echo "Pi result"
     });
     assert.ifError(result.error);
     return result;
+  }
+  function keys(args, prompt, input) {
+    // Exercise Clack's real key handling with pipes in place of a terminal.
+    const tty = "process.stdin.isTTY = process.stdout.isTTY = true; process.stdin.setRawMode = () => {}; process.stdout.columns = 100;";
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(tty),
+        join(kit, "cli/pibuff.mjs"), ...args], { cwd, env, timeout: 5000 });
+      let output = "", sent = false;
+      child.stdin.on("error", reject);
+      child.stdout.on("data", chunk => {
+        output += chunk;
+        if (!sent && output.includes(prompt)) {
+          sent = true;
+          child.stdin.end(input);
+        }
+      });
+      child.stderr.on("data", chunk => { output += chunk; });
+      child.on("error", reject);
+      child.on("close", (code, signal) => {
+        try {
+          assert.equal(code, 0, `${signal ?? ""}\n${output}`);
+          assert.ok(sent, output);
+          resolve(output);
+        } catch (error) { reject(error); }
+      });
+    });
   }
   function ok(...args) {
     const result = run(...args);
@@ -101,8 +132,46 @@ url = https://${repo}.git
   git(cwd, "clone", "-q", "https://" + repo, checkout);
   writeFileSync(settings, JSON.stringify({ theme: "dark", packages: [{ source, skills: [] }] }));
   release("new");
-  return { cwd, home, global, catalog, publish, checkout, settings, skill, prompt, git, run, ok, upstream, env };
+  return { cwd, home, global, catalog, publish, checkout, settings, skill, prompt, git, run, keys, ok, upstream, env };
 }
+
+test("install confirmation needs explicit approval before installing or trusting project files", async t => {
+  const { keys, settings, prompt, env } = fixture(t);
+  const original = '{"theme":"dark","packages":[]}';
+  writeFileSync(settings, original);
+  rmSync(prompt);
+  const args = ["--project", "--package", "demo", "--prompt", "demo"];
+  await keys(args, "Trust project files", "\r\r");
+  assert.equal(readFileSync(settings, "utf8"), original);
+  assert.ok(!existsSync(prompt));
+  assert.ok(!existsSync(env.PI_LOG));
+
+  await keys(args, "Trust project files", "\x1b[D\r");
+  assert.equal(readFileSync(prompt, "utf8"), "new");
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).packages, [source]);
+  assert.equal(readFileSync(env.PI_LOG, "utf8"), `install --local --approve ${source}\n`);
+});
+
+test("interactive updates require selecting items, even with an explicit filter", async t => {
+  const { keys, git, checkout, settings, skill, prompt, env } = fixture(t);
+  const head = git(checkout, "rev-parse", "HEAD");
+  const original = readFileSync(settings, "utf8");
+  const args = ["update", "--project", "--package", "demo"];
+  for (const selection of [["update", "--project"], args]) {
+    await keys(selection, "Select updates to apply", "\r\r");
+    assert.equal(git(checkout, "rev-parse", "HEAD"), head);
+    assert.equal(readFileSync(settings, "utf8"), original);
+    assert.equal(readFileSync(skill, "utf8"), "old");
+    assert.equal(readFileSync(prompt, "utf8"), "old");
+    assert.ok(!existsSync(env.PI_LOG));
+  }
+
+  await keys(args, "Select updates to apply", " \r");
+  assert.notEqual(git(checkout, "rev-parse", "HEAD"), head);
+  assert.equal(readFileSync(env.PI_LOG, "utf8"), `update --approve ${source}\n`);
+  assert.equal(readFileSync(skill, "utf8"), "old");
+  assert.equal(readFileSync(prompt, "utf8"), "old");
+});
 
 function cachedFixture(t) {
   const ctx = fixture(t);
@@ -466,6 +535,23 @@ test("skills resolves tracked refs, even when the default branch has different u
   assert.equal(readFileSync(skill, "utf8"), "branch update");
   assert.equal(JSON.parse(readFileSync(scope.lock)).skills.demo.ref, "feature/demo");
   assert.match(ok("check", "-p", "--skill", "demo"), /skills\/demo — current/);
+});
+
+test("the upstream lock still selects a skill whose files disappeared", t => {
+  const { ok, skill } = fixture(t);
+  rmSync(dirname(skill), { recursive: true });
+  assert.match(ok("update", "-p", "--skill", "demo", "-y"), /skills\/demo — updated/);
+  assert.equal(readFileSync(skill, "utf8"), "new");
+});
+
+test("an explicit skill update goes straight to skills, even with local edits", t => {
+  const { env, skill, ok } = fixture(t);
+  env.FAKE_NPX_LOG = join(env.HOME, "npx.log");
+  writeFileSync(skill, "local change");
+  ok("update", "-p", "--skill", "demo", "-y");
+  const calls = readFileSync(env.FAKE_NPX_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(calls.map(args => args[args.indexOf("skills") + 1]), ["update"]);
+  assert.equal(readFileSync(skill, "utf8"), "new");
 });
 
 test("skills owns the installed version when the catalog snapshot differs", t => {

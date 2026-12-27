@@ -97,6 +97,18 @@ test("parallel batches overlap across queries and sources; a failure preserves i
   assert.equal(calls.length, 4);
 });
 
+test("total failure names each source and cause without leaking provider data", async () => {
+  const result = await search({ query: "q" }, config, null, null, async (id) => {
+    if (id === "keenable") throw new DOMException("secret", "TimeoutError");
+    if (id === "exa-mcp") throw new SyntaxError("secret");
+    throw Object.assign(Error("secret"), { cause: { code: "ECONNRESET" } });
+  });
+  assert.match(result, /keenable: timeout/i);
+  assert.match(result, /exa-mcp: invalid JSON/i);
+  assert.match(result, /parallel-mcp: ECONNRESET/);
+  assert.doesNotMatch(result, /secret/);
+});
+
 test("ordered retry on HTTP 429 and timeout, never calls a disabled provider", async () => {
   const calls = [];
   const result = await search({ query: "q" }, config, null, null, async (id) => {

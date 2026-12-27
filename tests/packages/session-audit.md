@@ -1,4 +1,4 @@
-# Acceptance review of nine extensions · 2026-12-26
+# Extension acceptance review · 2026-12-26
 
 [简体中文](session-audit.zh.md) · [Reproduce](README.md#local-history-and-paired-comparisons) · [Project goals](../../GOAL.md)
 
@@ -13,24 +13,11 @@ Type checking passed. The extension suites passed 767 Node checks, 122 compact c
 | [pi-search](pi-search/bench/) | [Shared-source comparison](pi-search/bench/comparison.md): 10 tasks × 2 rounds. Tokens per success fell 72.6% vs Lite and 62.7% vs Access. Leaving one task out still saved 68.8–74.4% and 55.0–67.3%. Success was +5 percentage points vs each, with task bootstrap ranges [0, 15] and [−10, 20]. | Token savings on these tasks are credible, general non-inferiority is not established. [Read limits](pi-search/bench/choice.md) saved 14.31% vs the previous version but cost 25.96% more without RFC 9110. [Duel B](pi-search/bench/duel.md) vs Lite went from 27/28 vs 24/28 to 23/24 vs 24/24 without two PDFs. Keep strata separate; reused tasks cannot decide defaults alone. |
 | [pi-browse](pi-browse/bench/) | [Earlier instruction experiment](pi-browse/bench/RESULTS.md): both 9/9, lean → guided total tokens 191,679 → 184,013. Without continuous work, still including idle, 57,670 → 58,120. Only 27 sessions produced 753 observed calls; one contributed 333, and 60 calls were marked as errors overall. | No blanket efficiency claim. Compare final states on more signed-in sites at equal budgets, separating censoring and anti-abuse interference. [Earlier validation](pi-browse/bench/VALIDATION.md) also saw round reversals. All 15 isolated Chrome checks passed; no daily tabs or live submissions. |
 | [pi-compact](pi-compact/) | 627 of 641 rebuilt checkpoints contained the last archived user text. In 37 of those it still appeared after hiding its source. All 263 selected receipts were readable by ID, only 234 from a first-page literal prefix. | A substring is not proof of provenance, authority or correct action. Prioritize independent interleaved tasks, repeated prefixes and corrections rather than tuning excerpt weights. |
-| [pi-goal](pi-goal/evaluation.md) | 37 starts in 10 sessions, 30 segments with later user inputs. After simulated full archival with a 128k window, explicit resume included the goal and user texts in order 37/37. The old matched comparison had only three deliverables and one blocked task. | Resumption is not delivery. Add independent open-ended tasks and grade artifacts, false positives, premature stops, nudges and cost per delivery, not the completion marker. |
 | pi-wake | 352 wake inputs across 32 sessions, maximum 211 in one session. 573 keys in 321 keyed batches, no within-session duplicates; 31 unkeyed. | Reconstructed batches and turn states in disposable queues: 321 acknowledgements, no old batch started a model turn, one fresh control did. Received history cannot measure missed events; keep crash, draft and dialog probes. |
 | [pi-peer](pi-peer/evaluation.md) | Just two inbound batches in two sessions from one directory. Both rendered intact when expanded, ignoring layout whitespace. | Insufficient to estimate language routing. Keep 3+2 batching, anonymous replies, alias contention, restart and offline tests. |
 | pi-lark | One separate older chat sequence, replayed in order using substituted bodies, current input envelopes and mock local IPC. Of 22 inputs, 19 normal final replies appeared once, one aborted and two failed. No test markers from 127 thinking blocks or 97 tool results reached the output. | Evidence of forwarding isolation on this sequence only. Group grants, revocations, personal identity, file delivery and live platform permissions need separate checks. No real bot was connected. |
 | pi-codex | Of 169,571 assistant records, 154,374 used the target Responses paths. No acceleration under Standard or on unrelated paths. Fast / Ultrafast matched 154,372 / 68,364 recorded model and provider combinations, counting repeats. | Local gating, not entitlement, charges or measured speed. No balance lookup, redemption or speed change. Account isolation, sync and throttling remain simulated. |
 | pi-footer | Reflowed actual paths, titles, usage and last model for 4,838 sessions at 512 → 20/44/80/132 → 512 columns. No overflow or lost content vs wide rendering, ignoring whitespace. | No width tuning indicated. This does not verify billing or every terminal font. PTY resize tested separately. |
-
-## Goal activity and delivery
-
-The audit checks the branch's editable objective and one explicit restart.
-It does not require pi-goal to replay conversation history or interpret
-assistant text. The earlier 37/37 measured the old replay, not delivery. For example, historical notifications
-arrived shortly after reports of pending reviews. Timing alone cannot
-identify a job or establish what the agent subsequently delivered.
-
-[SDK checks](pi-goal/wake.test.mjs) distinguish a new ordinary input from
-an explicit resume. [Live comparisons](pi-goal/evaluation.md) separately
-check artifacts, blockers and the final reply received by the user.
 
 ## Other paired checks
 
@@ -40,7 +27,7 @@ check artifacts, blockers and the final reply received by the user.
 
 ## Population and method
 
-[Offline audit](session-audit.mjs): regular JSONL files one directory below the Pi session root, modified before 2026-12-26 13:40 UTC. V3 sessions with no parent, working directories below home, a selected first user/chat/goal input containing text and an assistant record on the active branch. Directories are not necessarily independent projects, and root sessions may be automated. Nothing was uploaded; no source text, queries, paths, IDs or signatures are archived. Files modified later can leave the cohort.
+[Offline audit](session-audit.mjs): regular JSONL files one directory below the Pi session root, modified before 2026-12-26 13:40 UTC. V3 sessions with no parent, working directories below home, a selected first user or chat input containing text and an assistant record on the active branch. Directories are not necessarily independent projects, and root sessions may be automated. Nothing was uploaded; no source text, queries, paths, IDs or signatures are archived. Files modified later can leave the cohort.
 
 - 4,838 sessions, 174 directories, 2,492 sessions from the largest. Assistant records per session: median 16, p95 111, maximum 3,743. Keeping the earliest session per NFKC/whitespace-normalized first input leaves 4,287. This can merge different tasks and miss near-duplicates.
 - Split deduplicated sessions at 00:00 UTC on Dec 20. New directories must also be absent from all earlier sessions. These are **sensitivity analyses, not unseen external holdouts**. Web observations are recorded nested calls in unedited results; 1,425 nested logs were marked incomplete. Missing calls are not zeros.

@@ -51,8 +51,8 @@ function fixture(t) {
     scripting:{executeScript:async opts=>{
       assert.equal(opts.world,"ISOLATED");
       const tab = pages.get(opts.target.tabId);
-      assert.deepEqual(opts.args,[tab.url,"org-demo"]);
-      return [{documentId:tab.documentId,result:tab.url.endsWith("/general")?"match":"table " + ++balance}];
+      assert.deepEqual(opts.args,[tab.url]);
+      return [{documentId:tab.documentId,result:tab.url.endsWith("/general")?"org-demo":"table " + ++balance}];
     }},
   };
   const owner = createPlatformCredits(api);
@@ -72,9 +72,9 @@ function fixture(t) {
 
 test("refreshes reuse one inactive tab, recheck the org and read fresh grants; idle cleanup resets", async t => {
   const {calls,run,api,tick} = fixture(t);
-  assert.equal(await run(),"table 1");
+  assert.deepEqual(await run(),{org:"org-demo",table:"table 1"});
   await tick(5 * 60_000);
-  assert.equal(await run(),"table 2");
+  assert.deepEqual(await run(),{org:"org-demo",table:"table 2"});
   await tick(5 * 60_000);
   assert.deepEqual(calls,["open 7","general 7","credit-grants 7","general 7","credit-grants 7"]);
   await tick(5 * 60_000);
@@ -89,12 +89,9 @@ test("overlapping checks share work only within the same organization", async t 
   const second = credits("org-demo",Date.now()+3000);
   const other = credits("org-other",Date.now()+3000);
   other.catch(() => {});
-  assert.deepEqual(await Promise.all([first,second]),["table 1","table 1"]);
+  assert.deepEqual(await Promise.all([first,second]),Array(2).fill({org:"org-demo",table:"table 1"}));
   assert.deepEqual(calls,["open 7","general 7","credit-grants 7","general 7"]);
-  api.scripting.executeScript = async opts => {
-    assert.equal(opts.args[1],"org-other");
-    return [{documentId:"other",result:"mismatch"}];
-  };
+  api.scripting.executeScript = async () => [{documentId:"other",result:"org-demo"}];
   await tick(300);
   await assert.rejects(other,/mismatch/);
   assert.equal(calls.at(-1),"close 7");
@@ -105,7 +102,7 @@ test("activation permanently revokes ownership, even after switching away", asyn
   api.scripting.executeScript = async () => {
     api.tabs.onActivated.send({tabId:7});
     api.tabs.onActivated.send({tabId:1});
-    return [{documentId:"doc",result:"match"}];
+    return [{documentId:"doc",result:"org-demo"}];
   };
   await assert.rejects(run(), /changed/);
   assert.deepEqual(calls,["open 7","general 7"]);
@@ -148,9 +145,9 @@ test("wrong organization on reuse never reaches billing; unrelated tabs are left
   await run();
   api.scripting.executeScript = async () => {
     api.tabs.onActivated.send({tabId:1});
-    return [{documentId:"doc",result:"mismatch"}];
+    return [{documentId:"doc",result:"org-other"}];
   };
-  await assert.rejects(run(), /mismatch/);
+  await assert.rejects(run(), {code:"organization"});
   assert.deepEqual(calls,["open 7","general 7","credit-grants 7","general 7","close 7"]);
 });
 
@@ -175,7 +172,7 @@ test("same-document loading is not takeover; even same-URL document replacement 
   page.status = "complete";
   await tick(300);
   await tick(300);
-  assert.equal(await refresh,"table 2");
+  assert.deepEqual(await refresh,{org:"org-demo",table:"table 2"});
   api.webNavigation.onCommitted.send({tabId:7,frameId:0,documentId:"replacement"});
   assert.ok(!owner.owns(7));
   await owner.closeIdle();

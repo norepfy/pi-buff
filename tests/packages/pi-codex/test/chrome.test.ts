@@ -1,19 +1,15 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { browserWarning, creditConnection, connectCredits, disconnectCredits, refreshCredits } from "../../../../packages/pi-codex/src/chrome.ts";
 
-test("browser diagnostics distinguish failure stages without printing raw errors", () => {
-	const messages = ["Browser client unavailable", "Chrome not connected", "Unknown browse operation.",
-		"Platform sign-in required", "Platform organization mismatch", "sensitive string"]
-		.map(message => browserWarning(Error(message)));
-	assert.equal(new Set(messages).size, messages.length);
-	assert.doesNotMatch(messages.join(" "), /sensitive string/);
-});
+const channel = "openai:platform-grants:v1";
+const table = "Received State Balance Expires\nDec 1, 2026 Available US$38.40 / US$100.00 -";
 
-test("only verified opt-in uses Pi Browse; failures, other accounts and disconnect hide balances", async t => {
+async function setup(t: TestContext) {
 	const dir = await mkdtemp(join(tmpdir(), "pi-plan-"));
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = dir;
@@ -22,36 +18,100 @@ test("only verified opt-in uses Pi Browse; failures, other accounts and disconne
 		else process.env.PI_CODING_AGENT_DIR = previous;
 		await rm(dir, { recursive: true, force: true });
 	});
-	const native = join(dir, "git/github.com/norepfy/pi-browse/native");
-	await mkdir(native, { recursive:true });
-	await writeFile(join(native,"client.mjs"), `
-		let calls = 0;
-		export async function request(cmd,signal,prepare) {
-			if (cmd.op !== "platformCredits" || cmd.org !== "org-demo" || prepare || signal.aborted) throw Error();
-			if (++calls > 1) throw Error("offline");
-			return "Received State Balance Expires\\nDec 1, 2026 Available US$38.40 / US$100.00 -";
-		}
-	`);
+	const events = createEventBus();
 	const benefit = {org:"org-demo", expiresAt: Date.now() + 86400000};
 	const signal = AbortSignal.timeout(5000);
-	const read = (account = "acct") => refreshCredits(account, benefit, signal);
+	let current = true;
+	const access = {events, signal, current:async () => current};
+	const connect = (stop = signal) => connectCredits({...access, signal:stop}, "acct", benefit);
+	const read = (account = "acct", linked = benefit) => refreshCredits(access, account, linked);
+	return {dir, events, benefit, connect, read, logout: () => { current = false; }};
+}
+
+test("browser diagnostics distinguish failure stages without printing raw errors", () => {
+	const messages = ["unavailable", "offline", "profiles", "sign-in", "organization", "unverified", "other"]
+		.map(code => browserWarning(Object.assign(Error("sensitive string"), {code})));
+	assert.equal(new Set(messages).size, messages.length);
+	assert.doesNotMatch(messages.join(" "), /sensitive string/);
+});
+
+test("only verified opt-in uses one deferred reader; other accounts, organizations and disconnect never query", async t => {
+	const {dir, events, benefit, connect, read} = await setup(t);
+	let calls = 0, discoveries = 0;
+	events.on(channel, (offer: any) => {
+		discoveries++;
+		offer(async (org: string, signal: AbortSignal) => {
+			assert.equal(org, benefit.org);
+			assert.equal(signal.aborted, false);
+			if (++calls > 1) throw Error("offline");
+			return {org, table};
+		});
+	});
 	assert.deepEqual(await read(), benefit);
-	await connectCredits("acct",benefit,signal);
+	assert.equal(discoveries, 0);
+	const verified = await connect();
+	await assert.rejects(connect()); // A second pending prompt lost the shared lock race.
 	assert.doesNotMatch(await readFile(join(dir, "codex", "credits-connection"), "utf8"), /org-demo|acct|38.40/);
-	assert.deepEqual(await read("other"), benefit);
-	const verified = await read();
 	assert.equal(verified.verified,true);
 	assert.equal(verified.snapshot?.grants[0].cents,3840);
+	assert.deepEqual(await read("other"), benefit);
+	const changed = {...benefit, org:"org-other"};
+	assert.deepEqual(await read("acct",changed), changed);
+	assert.equal(discoveries, 1);
 	assert.deepEqual(await read(),{...benefit, stale:true});
+	assert.equal(calls, 2);
 	await disconnectCredits();
 	assert.equal(await creditConnection(),"");
 	assert.deepEqual(await read(), benefit);
+	assert.equal(discoveries, 2);
+});
 
-	const project = join(dir, "project/.pi/git/github.com/norepfy/pi-browse");
-	const entry = join(project,"src/index.ts");
-	await mkdir(join(project,"native"), {recursive:true});
-	await writeFile(join(project,"native/client.mjs"), await readFile(join(native,"client.mjs")));
-	await connectCredits("acct",benefit,signal,entry);
-	assert.equal((await refreshCredits("acct",benefit,signal,undefined,entry)).verified,true);
-	await disconnectCredits();
+test("missing, malformed, duplicate, late or removed offers never cause a read", async t => {
+	const {events, connect} = await setup(t);
+	let calls = 0;
+	const read = async () => { calls++; return {org:"org-demo", table}; };
+	await assert.rejects(connect());
+	const late = events.on(channel, async (offer: any) => { await Promise.resolve(); offer(read); });
+	await assert.rejects(connect());
+	late();
+	const stop = events.on(channel, (offer: any) => offer(read));
+	for (const extra of [read, null]) {
+		const remove = events.on(channel, (offer: any) => offer(extra));
+		await assert.rejects(connect());
+		remove();
+	}
+	stop();
+	await assert.rejects(connect());
+	assert.equal(calls, 0);
+	assert.equal(await creditConnection(),"");
+});
+
+test("logout before discovery or while reading cannot connect the previous account", async t => {
+	const {events, connect, logout} = await setup(t);
+	let calls = 0;
+	events.on(channel, (offer: any) => offer(async (org: string) => {
+		calls++;
+		logout();
+		return {org, table};
+	}));
+	await assert.rejects(connect());
+	await assert.rejects(connect());
+	assert.equal(calls, 1);
+	assert.equal(await creditConnection(), "");
+});
+
+test("wrong organization, invalid data and a cancelled reply cannot establish consent", async t => {
+	const {events, connect} = await setup(t);
+	for (const reply of [{org:"org-other",table}, {org:"org-demo",table:"unreadable"}, table, null]) {
+		const stop = events.on(channel, (offer: any) => offer(async () => reply));
+		await assert.rejects(connect());
+		stop();
+	}
+	const controller = new AbortController();
+	events.on(channel, (offer: any) => offer(async () => {
+		controller.abort();
+		return {org:"org-demo",table};
+	}));
+	await assert.rejects(connect(controller.signal));
+	assert.equal(await creditConnection(),"");
 });

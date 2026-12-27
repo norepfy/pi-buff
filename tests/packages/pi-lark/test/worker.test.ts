@@ -80,7 +80,7 @@ test("busy Pi accepts successive follow-ups without waiting for any answer, even
     assert.deepEqual(await h.until("accepted"), { type: "accepted", id });
   }
   assert.deepEqual(h.prompts, ["first", "second", "/not-a-command"].map((text) => ({
-    message: { customType: "lark", content: text, display: true },
+    message: { customType: "lark", content: text, display: true, details: { history: { kind: "request" } } },
     options: { triggerTurn: true, deliverAs: "followUp" } })));
   assert.equal(h.messages.some((m) => m.type === "done"), false);
 });

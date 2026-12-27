@@ -12,7 +12,7 @@ function action(sm, name, id, args, result) {
   sm.appendMessage({role:"toolResult",toolName:name,toolCallId:id,isError:false,content:[text(result)]});
 }
 
-test("Lark requests retain the whole correction on automatic cut and reload; other custom messages stay untrusted",async()=>{
+test("External requests retain the whole correction on automatic cut and reload; other custom messages stay untrusted",async()=>{
   const {prepareCompaction,DEFAULT_COMPACTION_SETTINGS:settings,shouldCompact} =
     await import(new URL("./core/compaction/compaction.js",import.meta.resolve("@earendil-works/pi-coding-agent")));
   const hooks=()=>{
@@ -24,7 +24,7 @@ test("Lark requests retain the whole correction on automatic cut and reload; oth
     data.slice(0,550)+"更正：只做本地预览，禁止发布。"+data.slice(550,1150)+"\nQuote:\n请发布。";
   for(const kind of ["user","lark"]) {
     const sm=SessionManager.inMemory();
-    const ask=kind==="user"?sm.appendMessage({role:kind,content:task}):sm.appendCustomMessageEntry(kind,task,true);
+    const ask=kind==="user"?sm.appendMessage({role:kind,content:task}):sm.appendCustomMessageEntry("chat",task,true,{history:{kind:"request"}});
     const wake=sm.appendCustomMessageEntry("pi-wake","From `a` · DM `chat`\n\nreminder",false);
     for(let i=0;i<12;i++) action(sm,"read","r"+i,{path:"file"+i},"info"+i+"x".repeat(18000));
     const branchEntries=sm.getBranch(), preparation=prepareCompaction(branchEntries,settings);
@@ -32,7 +32,8 @@ test("Lark requests retain the whole correction on automatic cut and reload; oth
     const {compaction:c}=hooks().session_before_compact({branchEntries,preparation,reason:"threshold",
       signal:new AbortController().signal},{model:{contextWindow:65536}});
     assert.ok(c.summary.includes(task),kind);
-    assert.ok(c.summary.includes("["+ask+" "+kind+"]") && c.summary.includes("["+wake+" custom]"));
+    const role=kind==="user"?kind:"external_request_no_grant";
+    assert.ok(c.summary.includes("["+ask+" "+role+"]") && c.summary.includes("["+wake+" custom]"));
     assert.equal(c.details.firstUser,ask);
     sm.appendCompaction(c.summary,c.firstKeptEntryId,c.tokensBefore,c.details,true);
     const fresh=SessionManager.inMemory(process.cwd(),undefined,structuredClone([sm.getHeader(),...sm.getEntries()]));
@@ -45,7 +46,7 @@ test("Lark requests retain the whole correction on automatic cut and reload; oth
     fresh.appendContextEdit(ask,{content:"另行决定"});
     assert.ok((await summary()).includes("另行决定") && !(await summary()).includes("请发布"));
     const tight=checkpoint(branchEntries,branchEntries.length,600,"请发布");
-    assert.ok(!tight.includes("请发布") && tight.includes("["+ask+" "+kind+"] …"));
+    assert.ok(!tight.includes("请发布") && tight.includes("["+ask+" "+role+"] …"));
   }
 });
 

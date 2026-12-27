@@ -16,8 +16,8 @@ function setup(t) {
     for (const box of boxes) box.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  function open(owner) {
-    const box = new Mailbox(dir, owner);
+  function open(owner, name, reload) {
+    const box = new Mailbox(dir, owner, name, reload);
     boxes.push(box);
     return box;
   }
@@ -47,7 +47,7 @@ test("online only: accepted mail and answers stay pinned through restart, confli
   assert.equal(c.self(), undefined);
   c.name("Bob");
   const resumed = open("b");
-  assert.match(resumed.notice, /Bob already taken/);
+  assert.equal(resumed.notice, undefined);
   assert.equal(resumed.self(), undefined);
   assert.deepEqual(c.take(), []);
   assert.throws(() => c.get(id), /Unknown/);
@@ -57,28 +57,54 @@ test("online only: accepted mail and answers stay pinned through restart, confli
   assert.throws(() => resumed.respond(id, "duplicate"), /open request/);
   c.name("Alice");
   const sender = open("a");
-  assert.match(sender.notice, /Alice already taken/);
+  assert.equal(sender.notice, undefined);
+  assert.equal(sender.self(), undefined);
   assert.deepEqual(c.take(), []);
   assert.deepEqual(sender.take().map(r => r.mail.answer), ["real"]);
   assert.equal(sender.get(id).toName, "Bob");
   assert.deepEqual(sender.take(), []);
   resumed.close();
-  assert.equal(open("b").self().name, "Bob");
+  assert.equal(open("b").self(), undefined);
   sender.leave();
   sender.close();
   c.close();
   assert.equal(open("a").self(), undefined);
 });
 
-test("explicit launch name overrides a conflict without a false anonymous warning", t => {
-  const { a, b, dir } = setup(t);
+test("explicit launch names never steal a live name or fall back to a former one", t => {
+  const { a, b, open } = setup(t);
   b.close();
-  a.name("Bob");
-  const resumed = new Mailbox(dir, "b", "New");
-  try {
-    assert.equal(resumed.notice, undefined);
-    assert.equal(a.lookup("New").owner, "b");
-  } finally { resumed.close(); }
+  for (const name of ["Alice", "invalid name"]) {
+    const resumed = open("b", name);
+    assert.ok(resumed.notice);
+    assert.equal(resumed.self(), undefined);
+    assert.equal(resumed.lookup("Alice").owner, "a");
+    resumed.close();
+  }
+  const renamed = open("b", "New");
+  assert.equal(renamed.notice, undefined);
+  assert.equal(a.lookup("New").owner, "b");
+});
+
+test("busy shutdown after reload releases Alice without reviving a stale contact", t => {
+  const { a, b, open, dir } = setup(t);
+  const manager = {};
+  a.close(manager);
+  const live = open("a", undefined, manager);
+  const stale = b.lookup("Alice");
+  const db = new DatabaseSync(join(dir, "mail.db"));
+  db.exec("BEGIN IMMEDIATE");
+  try { live.close(); } finally { db.close(); }
+  const former = open("a");
+  assert.equal(former.self(), undefined);
+  assert.equal(former.notice, undefined);
+  assert.throws(() => b.lookup("Alice"));
+  assert.throws(() => b.send(stale, "ask", "stale", "old"));
+  former.name("Alice");
+  assert.throws(() => b.send(stale, "ask", "stale", "old"));
+  former.leave();
+  b.name("Alice");
+  assert.equal(former.lookup("Alice").owner, "b");
 });
 
 test("reload preserves the name but stale lookups cannot address a new registration", t => {
@@ -87,30 +113,39 @@ test("reload preserves the name but stale lookups cannot address a new registrat
   const before = a.lookup("Bob");
   const db = new DatabaseSync(join(dir, "mail.db"));
   db.exec("BEGIN IMMEDIATE");
-  try { b.close(true); } finally { db.close(); }
+  const manager = {};
+  try { b.close(manager); } finally { db.close(); }
   assert.throws(() => a.lookup("Bob"), /offline/);
   assert.throws(() => a.name("bob"), /taken/);
-  const resumed = open("b");
+  assert.throws(() => open("b"), /already open/);
+  assert.throws(() => open("b", undefined, {}), /already open/);
+  const resumed = open("b", undefined, manager);
   assert.equal(resumed.self().name, "Bob");
   assert.throws(() => a.send(before, "ask", "old", "old"), /changed/);
-  resumed.close(true);
+  resumed.close(manager);
   t.mock.timers.tick(31_000);
+  assert.equal(open("b", undefined, manager).self(), undefined);
   a.name("Bob"); // Extension disabled rather than reloaded.
 });
 
-test("crash during the reload handoff frees the name immediately", async t => {
-  const { a, b, dir } = setup(t);
+test("crash during reload frees the name without letting the former owner pick it back up", async t => {
+  const { a, b, dir, open } = setup(t);
   b.close();
   const url = new URL("../../../packages/pi-peer/extensions/mailbox.ts", import.meta.url).href;
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import {Mailbox} from ${JSON.stringify(url)};
     const box = new Mailbox(process.argv[1], "b");
-    box.close(true);
+    box.name("Bob");
+    box.close({});
     process.kill(process.pid, "SIGKILL");
   `, dir], { stdio: "inherit" });
   assert.equal((await once(child, "exit"))[1], "SIGKILL");
   a.name("Bob");
   assert.equal(a.self().name, "Bob");
+  a.leave();
+  const former = open("b");
+  assert.equal(former.self(), undefined);
+  assert.equal(former.notice, undefined);
 });
 
 test("two live processes racing for a released name have exactly one winner", { timeout: 8000 }, async t => {
@@ -158,6 +193,73 @@ test("pending events survive restart and arrive once in commit order", t => {
   assert.deepEqual(open("a").take(), []);
 });
 
+test("tracked answers and interruptions stop at the first incoming request, even across reopen", t => {
+  const { a, b, ask, open } = setup(t);
+  const first = ask(), second = ask();
+  b.take();
+  b.respond(first, "done");
+  b.interrupt();
+  const incoming = b.send(b.lookup("Alice"), "ask", "unrelated?", "incoming").id;
+  const last = ask();
+  b.take();
+  b.respond(last, "later");
+
+  const tracked = new Set([first, second, last]);
+  assert.deepEqual(a.take(tracked).map(e => [e.mail.id, e.event]), [
+    [first, "answered"], [second, "interrupted"],
+  ]);
+  assert.equal(b.get(incoming).state, "delivered");
+  a.close();
+  const resumed = open("a");
+  assert.deepEqual(resumed.take(tracked).map(e => e.target.id), [incoming]);
+  assert.deepEqual(resumed.take(tracked).map(e => e.mail.id), [last]);
+  assert.deepEqual(resumed.take(tracked), []);
+});
+
+test("progress and untracked answers stay together ahead of a tracked answer", t => {
+  const { a, b, ask, open } = setup(t);
+  const other = ask(), id = ask();
+  b.take();
+  const progress = b.send(b.thread(id), "tell", "checking", "progress").id;
+  b.respond(other, "unrelated");
+  b.respond(id, "done");
+  const next = b.send(b.lookup("Alice"), "ask", "next?", "next").id;
+
+  const tracked = new Set([progress, id]); // A message is not terminal even if its ID matches.
+  assert.deepEqual(a.take(tracked).map(e => e.mail.id), [progress, other]);
+  a.close();
+  const resumed = open("a");
+  assert.deepEqual(resumed.take(tracked).map(e => e.mail.id), [id]);
+  assert.deepEqual(resumed.take(tracked).map(e => e.mail.id), [next]);
+  assert.deepEqual(resumed.take(tracked), []);
+});
+
+test("a superseded interruption cannot consume a late answer beyond the prefix", t => {
+  const { a, b, ask } = setup(t);
+  const id = ask();
+  b.take();
+  b.interrupt();
+  const incoming = b.send(b.lookup("Alice"), "ask", "unrelated?", "incoming").id;
+  b.respond(id, "late");
+
+  const tracked = new Set([id]);
+  assert.deepEqual(a.take(tracked), []);
+  assert.deepEqual(a.take(tracked).map(e => e.mail.id), [incoming]);
+  assert.deepEqual(a.take(tracked).map(e => [e.mail.id, e.event, e.mail.answer]), [[id, "answered", "late"]]);
+  assert.deepEqual(a.take(tracked), []);
+});
+
+test("without tracking, messages and terminal results still arrive in one batch", t => {
+  const { a, b, ask } = setup(t);
+  const answered = ask(), interrupted = ask();
+  b.take();
+  b.respond(answered, "done");
+  const incoming = b.send(b.lookup("Alice"), "ask", "next?", "next").id;
+  b.interrupt();
+  assert.deepEqual(a.take().map(e => e.mail.id), [answered, incoming, interrupted]);
+  assert.deepEqual(a.take(), []);
+});
+
 test("reopening preserves outstanding clarifications without reviving offline contacts", t => {
   const { open, a, b, ask } = setup(t);
   const id = ask();
@@ -166,7 +268,7 @@ test("reopening preserves outstanding clarifications without reviving offline co
   a.close();
   b.close();
   const sender = open("a");
-  assert.deepEqual(sender.contacts().map(c => c.name), ["Alice"]);
+  assert.deepEqual(sender.contacts(), []);
   assert.equal(sender.take()[0].clarification, true);
   sender.respond(q, "cents");
   const receiver = open("b");
@@ -221,17 +323,20 @@ test("SIGKILL after durable start releases owner lock, not permission to replay"
   const url = new URL("../../../packages/pi-peer/extensions/mailbox.ts", import.meta.url).href;
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import {Mailbox} from ${JSON.stringify(url)};
-    const box = new Mailbox(process.argv[1],"b");
+    const box = new Mailbox(process.argv[1], "b");
+    box.name("Bob");
     box.take();
     process.kill(process.pid,"SIGKILL");
   `, dir], { stdio: "inherit" });
   const [code, signal] = await once(child, "exit");
   assert.equal(signal, "SIGKILL", String(code));
   assert.equal(a.get(id).state, "started");
-  assert.deepEqual(a.contacts().map(c => c.name), ["Alice"]);
-  a.name("Bob");
   const resumed = open("b");
-  assert.match(resumed.notice, /Bob already taken/);
+  assert.deepEqual(a.contacts().map(c => c.name), ["Alice"]);
+  assert.equal(resumed.self(), undefined);
+  assert.equal(resumed.notice, undefined);
+  assert.throws(() => a.lookup("Bob"));
+  a.name("Bob");
   assert.equal(a.get(id).state, "interrupted");
   assert.deepEqual(resumed.take(), []);
 });

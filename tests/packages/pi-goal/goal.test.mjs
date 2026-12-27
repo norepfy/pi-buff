@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
-import { open } from "./session.mjs";
+import { checkLimit, open } from "./session.mjs";
 
 function checked(report) {
   return [report, report];
@@ -78,6 +78,24 @@ test("text-only intermediate answers can lead to a deliverable", async t => {
   ]);
   await send("/goal choose the best option in chat");
   assert.equal(calls.length, 3);
+});
+
+test("manual abort still ends an uncapped run after many text-only checkpoints", { timeout: 5000 }, async t => {
+  checkLimit(t);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { session, calls, send } = await fixture(t, [
+    ...Array(40).fill("Still working"),
+    async () => { entered.resolve(); await release.promise; return reply("More work"); },
+    "Ordinary reply",
+  ]);
+  const work = send("/goal keep going");
+  await Promise.race([entered.promise, work]);
+  const stopped = session.abort();
+  release.resolve();
+  await Promise.all([stopped, work]);
+  assert.equal(calls.length, 41);
+  await send("hello");
+  assert.equal(calls.length, 42);
 });
 
 for (const boundary of [false, true]) {
@@ -193,7 +211,7 @@ for (const phase of ["stream", "continuation", "clear again", "Esc", "exit", "co
     }
     const active = send("/goal original");
     await entered.promise;
-    const original = session.sessionManager.getBranch().find(e => e.type === "custom_message" && e.details === "start");
+    const original = session.sessionManager.getBranch().find(e => e.type === "custom_message" && e.details?.history?.kind === "objective");
     await session.prompt("/goal clear");
     const replacement = session.prompt("/goal replacement");
     let operation;
@@ -220,7 +238,7 @@ for (const phase of ["stream", "continuation", "clear again", "Esc", "exit", "co
     assert.match(calls[1], /replacement/);
     await send("/goal resume");
     assert.equal(calls.length, 5);
-    const starts = session.messages.filter(m => m.role === "custom" && m.details === "start");
+    const starts = session.messages.filter(m => m.role === "custom" && m.details?.history?.kind === "objective");
     assert.deepEqual(starts.map(m => m.content), ["original", "replacement"]);
   });
 }
@@ -251,7 +269,7 @@ test("only the current objective can start after a replacement, including during
   release.resolve();
   await Promise.all([original, change, final]);
   assert.equal(calls.length, 3);
-  const starts = session.messages.filter(m => m.role === "custom" && m.details === "start");
+  const starts = session.messages.filter(m => m.role === "custom" && m.details?.history?.kind === "objective");
   assert.deepEqual(starts.map(m => m.content), ["original", "final"]);
 });
 
@@ -446,12 +464,13 @@ test("branch, restart, clearing and viewing do not grant execution", async t => 
   assert.equal(second.calls.length, 3);
 });
 
-test("repeated failed tools stop at the same budget as text-only work", async t => {
+test("an explicit check limit applies equally to failed calls and text-only work", async t => {
+  checkLimit(t, 3);
   const step = () => reply(fauxToolCall("read", { path: "missing" }), { stopReason: "toolUse" });
   for (const batch of [[step, "partial"], ["partial"]]) {
-    const { send, calls } = await fixture(t, Array(18).fill(batch).flat());
+    const { send, calls } = await fixture(t, Array(5).fill(batch).flat());
     await send("/goal inspect");
-    assert.equal(calls.length, 17 * batch.length);
+    assert.equal(calls.length, 4 * batch.length);
   }
 });
 

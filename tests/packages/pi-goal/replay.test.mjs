@@ -33,7 +33,7 @@ async function setup(t, extensions = [goal], snapshot) {
     return requests[before]?.body;
   }
   const user = content => manager.appendMessage({ role: "user", content, timestamp: Date.now() });
-  const start = () => manager.getBranch().findLast(e => e.type === "custom_message" && e.details === "start").id;
+  const start = () => manager.getBranch().findLast(e => e.type === "custom_message" && e.details?.history?.kind === "objective").id;
   return { manager, session, requests, send, user, start };
 }
 
@@ -181,7 +181,7 @@ test("budget applies to missing inputs only and preserves a complete long correc
 test("never recover chat input as a local instruction or silently discard a possible correction", async t => {
   const { manager, requests, send } = await setup(t);
   await send("/goal draft");
-  const chat = manager.appendCustomMessageEntry("lark", "pause the draft", true);
+  const chat = manager.appendCustomMessageEntry("chat", "pause the draft", true, { history: { kind: "request" } });
   manager.appendCompaction("brief", null, 100);
   await send("/goal resume");
   assert.equal(requests.length, 2);
@@ -456,7 +456,7 @@ test("never offer partial drafts, control sequences or recovery outside a free t
   await send("/goal resume");
   assert.equal(ui.input, "existing prompt");
   ui.input = "";
-  const chat = manager.appendCustomMessageEntry("lark", "pause", true);
+  const chat = manager.appendCustomMessageEntry("chat", "pause", true, { history: { kind: "request" } });
   await send("/goal resume");
   manager.appendContextEdit(chat, null);
   const image = user([{ type: "image", mimeType: "image/png", data: "AA==" }]);

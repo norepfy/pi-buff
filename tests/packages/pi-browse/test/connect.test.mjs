@@ -62,6 +62,36 @@ test("MV3 reconnects without reusing the old port's responses or actions", async
   assert.equal(ports.length, 3);
 });
 
+test("private grants dispatch needs only the operation and organization, never a tool session", async t => {
+  const old = globalThis.chrome;
+  t.after(() => { globalThis.chrome = old; });
+  const replies = [];
+  const port = {onMessage:event(), onDisconnect:event(), postMessage:reply=>replies.push(reply)};
+  globalThis.chrome = {
+    runtime:{onStartup:event(), onInstalled:event(), connectNative:()=>port},
+    alarms:{onAlarm:event(), create(){}},
+  };
+  const reads = [];
+  connect(async () => { throw Error("not a tool operation"); }, {
+    async check(org) {
+      reads.push(org);
+      if (org === "org-other") throw Object.assign(Error("private"), {code:"organization"});
+      return {org, table:"rendered"};
+    },
+  });
+  const payload = {op:"platformCredits",org:"org-example"};
+  const send = (id,data) => port.onMessage.fire({id,payload:data,deadline:Date.now()+5000});
+  await send(1,payload);
+  assert.deepEqual(replies[0],{id:1,value:{org:payload.org,table:"rendered"}});
+  for (const key of ["session","tab","url","script"]) {
+    await send(2,{...payload,[key]:"extra"});
+    assert.ok(replies.at(-1).error);
+  }
+  assert.deepEqual(reads,[payload.org]);
+  await send(3,{...payload,org:"org-other"});
+  assert.equal(replies.at(-1).code,"organization");
+});
+
 test("reload is local, conditional, idle-only and rejects new work until replacement", async t => {
   const old = globalThis.chrome;
   t.after(() => { globalThis.chrome = old; });

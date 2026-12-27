@@ -3,9 +3,10 @@
 Chrome MV3：根据 `chrome/manifest.json` 的固定公钥计算扩展 ID：
 `aoebkilgolidopblipfbddagbhnbnjlc`。连接层需要 `nativeMessaging` 和 `alarms` 权限。
 
-- 模块型 service worker 顶层调用一次 `import { connect } from "./connect.js"; connect(handle);`。
+- 模块型 service worker 顶层调用一次 `import { connect } from "./connect.js"; connect(handle, credits);`。
   `async handle(payload)` 返回 JSON 值，失败 throw Error。请求可并发，独立返回。
-- Pi 侧 `import { request } from "./native/client.mjs"; await request(payload, signal);`。
+- 私有 `{op:"platformCredits",org}` 只允许这两个字段，返回 `{org,table}`，不属于普通浏览工具。扩展间通过 README 中的 `openai:platform-grants:v1` 约定协作，调用方不加载原生客户端。
+- Pi Browse 内部 `import { request } from "./native/client.mjs"; await request(payload, signal);`。
   signal 为可选 AbortSignal，默认超时 60 秒。超时、取消、断连不重发，也不保证动作未执行。
   请求连同协议字段最多 1 MiB，响应最多 16 MiB。
 

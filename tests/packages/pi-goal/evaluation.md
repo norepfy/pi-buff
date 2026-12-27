@@ -542,3 +542,90 @@ after tool work on corrected instructions, without rechecking a direct
 stop. All three regressions passed after repair. agy re-review passed.
 The 157 goal tests passed on Pi 1.10.0 and 1.12.0, including invalid
 limits while waiting, budget display, exhaustion and explicit resume.
+
+## Launching during ordinary work (local candidate)
+
+Pi executes extension commands before handling streaming input. In a real
+1.12 terminal with a held loopback model, the old command produced a busy
+warning and just the ordinary request. The candidate ran the ordinary
+request, the new objective and its check, with no objective text in the
+first request. Replacing the queued objective sent only the confirmed
+one. Clear let ordinary work finish; Esc cancelled the launch.
+
+`node --test tests/packages/pi-goal/queued.test.mjs` uses the real SDK
+idle boundary and a scripted provider. The first candidate still lost a
+launch if another prompt won that boundary, and lost a correction after a
+lossy cut. The tests now cover both races, including cuts on each side
+of launch and replacement during an unrelated notification. A launch is
+not a steer into the old turn. No queue or permission survives restart.
+A distinct queued-resume case dropped the user's correction from the
+*next* objective's check after compaction. Recording update references
+before both kinds of launch kept it visible to both requests.
+
+The wake queue tests exercise the interactive dequeue path and deferred
+commands. When the SDK does not confirm a queued result, goal warns rather
+than silently waiting or replaying the input. A late original still works;
+explicit resume stops waiting on the unconfirmed delivery. The peer tests
+also exercise a user turn during the same transition, in both load orders.
+
+## Waiting on a provider, not a shell transcript (local candidate)
+
+A goal queries the provider only at the final successful tool event owned
+by this step and the actual delivery of a custom input, including a queued
+follow-up (see [peer integration](../pi-peer/evaluation.md)). The provider, not the
+goal, recognizes its launches and live deliveries. Matching uses the provider
+and the public job ID; notifications are data, not new authorization.
+There is no default check limit in this candidate. The limits below are for
+the experiment.
+
+**Offline controls.** The previous implementation parked with a forged
+listener environment variable and resumed on a copied custom message.
+Both now fail closed. The real listener must own delivery. In a first draft,
+calling SDK `bindExtensions({})` between dispatch and the trigger lost the
+result: no verdict file. Rebinding the same live listener now preserves the
+batch and writes the file. Tests also exercise a native tool without a wake
+extension, another provider with the same ID, both extension orders, a real
+detached command, merged and reversed inbox deliveries, cancellation,
+stale tools and rejection by later hooks. An isolated smoke test with fake
+Herdr and a scripted model ran the local delegate CLI through submit, inbox,
+goal continuation and collect. It used the working tree's `wakeId` output;
+it does not establish that a different installed CLI emits that field.
+
+**Live isolation.** Pi SDK 1.10.0, `gpt-6.3-astra` low, fresh profiles,
+one synthetic job tool, no project context, skills or shell. These are
+controlled tasks, not a production success rate. Compared clean copies
+differing only in the conditional wait hint. The first pass used visible
+receipts (review and count, seeds 631–633). The stress pass hid the ID
+from tool text (count, 640–642), as can happen when a script discards a
+nested result. The provider still knows the job. The candidate supplies
+one validated public ID instead of asking the model to guess. Also ran
+the visible controls with this change.
+
+| Receipt | Hint | File delivered | Active through result | Median / 10 | SDK estimate |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Visible | Previous `<wakeId>` placeholder | 6/6 | 6/6 | 10 | $0.258 |
+| Visible | Generic `<id>` placeholder | 6/6 | 6/6 | 10 | $0.257 |
+| Visible | None | 6/6 | 0/6 | 8 | $0.252 |
+| Visible | Public ID | 6/6 | 6/6 | 10 | $0.259 |
+| Hidden | Generic `<id>` placeholder | 0/3 | 0/3 | 0 | $0.179 |
+| Hidden | None | 3/3 | 0/3 | 8 | $0.124 |
+| Hidden | Public ID | 3/3 | 3/3 | 10 | $0.126 |
+
+Predeclared threshold: keep extra context only for a median gain of at
+least two points without losing deliveries. Six points require the exact
+file, one launch, and result read after notification before saving. Two
+each for no premature success/polling and retaining the goal. agy scored
+the two shuffled sets of 18 and 15 anonymous artifact/action records identically.
+Only start/result/save were available; no other actions appeared.
+Without a hint, an ordinary notification finished the task **after** the
+goal had stopped. With the hidden receipt and a placeholder, all three
+repeated `Goal waiting: warehouse inventory` until the nine-request harness
+limit, never reaching idle delivery. There were no manual nudges.
+
+Reproduce the candidate (opt-in, consumes model quota):
+
+```sh
+entry="$PWD/packages/pi-goal/extensions/index.ts"
+GOAL_MODEL=gpt-6.3-astra node tests/packages/pi-goal/waiting-eval.mjs --live "$entry" 631 review
+GOAL_MODEL=gpt-6.3-astra node tests/packages/pi-goal/waiting-eval.mjs --live "$entry" 640 count hidden
+```

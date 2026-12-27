@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import timers from "node:timers";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import extension from "../../../../packages/pi-codex/src/index.ts";
 import { sharedRefresh } from "../../../../packages/pi-codex/src/shared.ts";
 import { formatResetWindow } from "../../../../packages/pi-codex/src/quota.ts";
@@ -47,10 +48,12 @@ async function setup(t: TestContext) {
 	t.mock.method(globalThis, "clearInterval", () => {});
 	const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 	// Each call is one pi session; all of them share the agent directory, the clock and the backend.
+	const events = createEventBus();
 	const session = (paste?: string) => {
 		const handlers = new Map();
 		const commands = new Map();
 		extension({
+			events,
 			on: (name, handler) => handlers.set(name, handler),
 			registerCommand: (name, command) => commands.set(name, command),
 		} as any);
@@ -122,6 +125,7 @@ async function setup(t: TestContext) {
 	};
 	return {
 		session,
+		events,
 		dir,
 		advance: (ms: number) => { now += ms; },
 		now: () => now,
@@ -148,7 +152,7 @@ test("a refresh finishing after reload leaves the old widget cleared", async t =
 		return Response.json(url.endsWith("/wham/usage") ? { plan_type: "pro" } : { credits: [] });
 	});
 	await old.start();
-	assert.equal(app.refreshes(), 1);
+	await t.waitFor(() => assert.equal(app.refreshes(), 1));
 	await old.shutdown();
 	gate.resolve();
 	const next = app.session();
@@ -260,16 +264,12 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 
 async function spentSession(t: TestContext) {
 	const app = await setup(t);
-	const native = join(app.dir, "git/github.com/norepfy/pi-browse/native");
-	await mkdir(native, { recursive: true });
-	const client = join(native, "client.mjs");
-	await writeFile(client, `
-		export let calls = 0;
-		export let table;
-		export function set(value) { table = value; }
-		export function request() { calls++; return table; }
-	`);
-	const chrome = await import(client);
+	let table = "";
+	const chrome = { calls: 0, set(value: string) { table = value; } };
+	app.events.on("openai:platform-grants:v1", (offer: any) => offer(async (org: string) => {
+		chrome.calls++;
+		return { org, table };
+	}));
 	const header = "Received State Balance Expires\n";
 	const spent = header + "Oct 24, 2026 Inactive $0.00 / $100.00 Nov 24, 2026";
 	chrome.set(spent);
@@ -459,6 +459,21 @@ test("renewal resumes checks even if the new grant hasn't posted yet", async t =
 	await first.turn();
 	assert.match(first.widget()![0], /\$100\/\$100/);
 	assert.equal(chrome.calls, 3);
+});
+
+test("removing the reader disables Chrome without affecting quota or revocation", async t => {
+	const {app, first, chrome, usage} = await spentSession(t);
+	app.events.clear();
+	const before = usage();
+	first.choose("Check balance");
+	await first.command("credits");
+	await t.waitFor(() => assert.equal(first.levels.at(-1), "warning"));
+	assert.equal(usage(), before + 1);
+	assert.doesNotMatch(first.widget()![0], /\$/);
+	first.choose("Disconnect Chrome");
+	await first.command("credits");
+	await assert.rejects(readFile(join(app.dir, "codex", "credits-connection")), {code:"ENOENT"});
+	assert.equal(chrome.calls, 1);
 });
 
 test("a failed Check balance hides a cached zero and retries next turn", async t => {

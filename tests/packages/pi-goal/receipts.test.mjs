@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall as call } from "@earendil-works/pi-ai";
 import { createCodemodeExtension, SessionManager } from "@earendil-works/pi-coding-agent";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
+import wake from "../../../packages/pi-wake/extensions/index.ts";
 import { open } from "./session.mjs";
 
 const job = "11223344556677889900aabbccddeeff";
@@ -18,18 +19,30 @@ const bash = (data, suffix = "") => {
   return `tools.bash(${JSON.stringify({ command })})`;
 };
 
-async function check(t, code, id, expected) {
+async function check(t, code, id, expected, extensions = [goal, wake]) {
   const dir = mkdtempSync(join(tmpdir(), "pi-goal-receipts-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const manager = SessionManager.inMemory(dir);
-  // Keep the SDK's spill file for long shell output inside this fixture.
-  for (const [key, value] of Object.entries({ TMPDIR: dir, PI_WAKE_ACTIVE_SESSION: manager.getSessionId() })) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => {
-      if (previous === undefined) delete process.env[key];
-      else process.env[key] = previous;
-    });
+  let session;
+  // Isolate wake's queue and the SDK's spill file for long shell output.
+  const forged = !extensions.includes(wake);
+  const env = { TMPDIR: dir, XDG_CACHE_HOME: dir, PI_SESSION_ID: manager.getSessionId(),
+    PI_WAKE_ACTIVE_SESSION: forged ? manager.getSessionId() : undefined };
+  const previous = Object.keys(env).map(key => [key, process.env[key]]);
+  t.after(async () => {
+    try {
+      await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    } finally {
+      session?.dispose();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
   let requests = 0, status;
   const fake = createFauxCore({});
@@ -40,9 +53,8 @@ async function check(t, code, id, expected) {
   ].map(message => () => { requests++; return message; }));
   const events = [];
   const record = pi => pi.on("tool_result", e => { events.push(e); });
-  const session = await open(dir, [], [createCodemodeExtension({ mode: "only", models: false }), record, goal],
+  session = await open(dir, [], [createCodemodeExtension({ mode: "only", models: false }), record, ...extensions],
     { manager, fake, tools: ["bash", "codemode"] });
-  t.after(() => session.dispose());
   await session.bindExtensions({ mode: "tui", commandContextActions: { waitForIdle: () => session.waitForIdle() },
     uiContext: {
       getEditorText: () => "", notify() {}, setStatus(k, value) { if (k === "goal") status = value; },
@@ -54,7 +66,8 @@ async function check(t, code, id, expected) {
   const outer = events.at(-1);
   assert.equal(outer?.toolName, "codemode");
   assert.equal(outer.isError, false, JSON.stringify(outer.content));
-  if (expected) assert.ok(events.length > 1);
+  if (expected || forged) assert.ok(events.length > 1);
+  if (forged) assert.equal(events[0].isError, false);
   for (const nested of events.slice(0, -1)) {
     assert.equal(nested.toolName, "bash");
     assert.equal(nested.parentToolCallId, outer.toolCallId);
@@ -66,7 +79,9 @@ async function check(t, code, id, expected) {
 const batch = [{ ...submitted, wakeId: "a".repeat(32) }, submitted];
 const parallel = `return await Promise.allSettled([${bash(batch)}, ${bash(started)}])`;
 test("nested delegate batch: can wait for the second submission", t => check(t, parallel, job, true));
-test("parallel background launch: can wait for the other shell result", t => check(t, parallel, watch, true));
+test("parallel background launch: can wait for the other shell result", t => check(t, parallel, watch, true, [wake, goal]));
+test("a forged PI_WAKE_ACTIVE_SESSION cannot park a goal without pi-wake", t =>
+  check(t, `await ${bash(started)}`, watch, false, [goal]));
 test("codemode can discard the receipt even when bash display output has scrolled past it", t =>
   check(t, `await ${bash(submitted, "; seq 3000")}`, job, true));
 

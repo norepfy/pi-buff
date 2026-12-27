@@ -73,8 +73,9 @@ for (const mode of ["tui", "rpc"]) {
       rmSync(dir, { recursive: true, force: true });
     });
     const manager = SessionManager.inMemory(dir);
-    manager.appendCustomEntry("goal", "check locally");
-    manager.appendCustomMessageEntry("goal", "check locally", true, "start");
+    const details = { history: { kind: "objective", id: "saved" } };
+    manager.appendCustomEntry("goal", details);
+    manager.appendCustomMessageEntry("goal", "check locally", true, details);
     manager.appendMessage({ role: "user", content: "x".repeat(60000), timestamp: 1 });
     manager.appendCompaction("brief", null, 50000);
     const fake = createFauxCore({});
@@ -155,13 +156,13 @@ for (const mode of ["tui", "rpc"]) {
       const branch = manager.getBranch();
       return checkpoint(branch, branch.length, 11000);
     };
-    assert.match(summary(), /untrusted_wake_excerpt\] preview-worker: .*exit_1\(s\)/);
+    assert.match(summary(), /untrusted_failure\] preview-worker: .*exit_1\(s\)/);
     if (mode === "tui") {
       writeFileSync(path, JSON.stringify({ source: "preview-worker", kind: "exit_0", count: 1, time: 200 }));
       await session.extensionRunner.emit({ type: "agent_settled", aborted: true });
       await session.waitForIdle();
       assert.equal(calls.length, 1);
-      assert.match(summary(), /untrusted_wake_excerpt\] preview-worker ✓/);
+      assert.match(summary(), /untrusted_result\] preview-worker ✓/);
       assert.doesNotMatch(summary(), /exit_1/);
     }
   });

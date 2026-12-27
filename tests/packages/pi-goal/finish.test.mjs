@@ -6,7 +6,7 @@ import test from "node:test";
 import { Type } from "typebox";
 import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
-import { open } from "./session.mjs";
+import { checkLimit, open } from "./session.mjs";
 
 const tool = (name, args) => reply(fauxToolCall(name, args), { stopReason: "toolUse" });
 const write = (path, content) => tool("write", { path, content });
@@ -310,9 +310,10 @@ test("an actual blocker settles after a check and does not fabricate data", asyn
   assert.equal(existsSync(file("release")), false);
 });
 
-test("repeating the same successful operation does not buy endless retries", async t => {
+test("a successful tool cannot replenish a user-set check limit", async t => {
+  checkLimit(t, 2);
   const duplicate = [read("result"), "I am still thinking"];
-  const { run, calls } = await trial(t, [write("result", "1"), ...Array(18).fill(duplicate).flat()]);
+  const { run, calls } = await trial(t, [write("result", "1"), ...Array(4).fill(duplicate).flat()]);
   await run("Improve result");
-  assert.equal(calls(), 1 + 17 * 2); // A write, then a read and a reply for each of 17 passes.
+  assert.equal(calls(), 1 + 3 * 2); // A write, then a read and a reply per pass.
 });

@@ -43,8 +43,9 @@ test("Chrome reuses the hidden grants tab until the user visits it", async t => 
   const working = await chrome.open(base);
   await until(async () => !!await request({op:"status"},undefined,false).catch(() => false),"native connection");
   const check = async n => {
-    const result = await request({session:"pi-codex",op:"platformCredits",org:"org-demo"},undefined,false);
-    assert.match(result,new RegExp("reading-" + n + "$"));
+    const result = await request({op:"platformCredits",org:"org-demo"},undefined,false);
+    assert.equal(result.org,"org-demo");
+    assert.match(result.table,new RegExp("reading-" + n + "$"));
     assert.equal(await chrome.evaluate(working,"document.visibilityState"),"visible");
     return (await chrome.pages()).filter(t => t.url === base + "billing/credit-grants").map(t => t.targetId);
   };

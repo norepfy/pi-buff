@@ -15,6 +15,10 @@ Offline tests, replay scripts, soak harness, and decision datasets for [`package
 | Publication grading ([goal-decisions.jsonl](goal-decisions.jsonl)) | Exact match `12/20 → 20/20` (8 `ASK → BLOCK`, 0 false `YES`) | 10 cases × 2 judges, not 20 independent tasks |
 | Receipt pressure ([receipt-20261224.jsonl](receipt-20261224.jsonl)) | Recall on: `6/6` (9 lookups/arm); recall off: current `0/3` confirmed (`VERIFY`) | 2 histories × 3 trials, not 24 independent tasks |
 
+## Structured history (local candidate)
+
+The [peer replay](peer-history.test.mjs) uses real SQLite and reopens only the session, without the original extension. At 11k units, 8 or 32 unrelated progress updates used to hide the verdict and its ID. Both now survive, as does an interrupted review. Edits, hiding and user corrections are checked separately. The [pressure sweep](wake-pressure.mjs) now generates visible text and event spans together. Across 1,500 histories: no stale-only group or budget overrun; 368/368 latest failures visible at 11k, 124/344 at 700. The earlier prose-only fixtures below used a different format; compare them only with their matching harness.
+
 ## Offline checks
 
 From the repository root after `npm ci --prefix packages` (no network or model credentials):

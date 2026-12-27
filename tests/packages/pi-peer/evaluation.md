@@ -2,6 +2,90 @@
 
 Development result log for parent `tests/packages/pi-peer`.
 
+## Alias lifetime and inbox timing (local candidate)
+
+The name belongs to an online registration, not a saved preference.
+`goal.test.mjs` reopens a real session file with Alice free, taken, and
+free again; all three resumes are silent and anonymous. `peer.test.mjs`
+covers competing claims, locked shutdown and process death. The terminal
+suite exercises live reload, startup flags, reuse and explicit resume.
+
+A diagnostic burst of 20 sequential tool sends through real SQLite reached
+the input hook in one ordered batch at the first one-second check. With
+a busy recipient followed by a whitespace draft, delivery waited until
+the draft cleared. These are observations with a controlled input hook,
+not a latency bound or model throughput measurement.
+
+A separate contention probe synchronized three sender processes against
+one temporary inbox. Each attempted 20 distinct lookup/send pairs, three
+rounds. On the installed version, 46 of 180 attempts returned SQLite busy;
+the other 134 IDs were all in the inbox, once each. The candidate produced
+53 busy errors, versus 16 on an isolated WAL experiment. No journal mode change
+shipped: it did not solve contention. These are local stress results, not
+a sending quota or a failure rate for ordinary interactive traffic.
+
+The two queue consumers share a rule, not a dispatcher: only an actual
+live input can report a background result. An unmatched wake can be
+journaled as a notice; a request with a return route cannot safely be
+replayed or reassigned. Both use Pi's own lifecycle, not a shared queue.
+
+## Waiting for another local session (development candidate)
+
+Two isolated, persistent Pi sessions, real native tools, real SQLite, scripted
+model responses. The requester asks for review, chooses a wait, acknowledges
+the returned verdict, then needs a continuation to save it. Only an exact
+file counts, not a completion claim. No prompts after launch. This tests the
+delivery mechanism, not how often a live model will choose the right action.
+
+| Same delayed review (Pi 1.10, both extension orders) | Still waiting before the answer | Exact verdict file | Reviewer calls per case |
+|---|---:|---:|---:|
+| Peer `e322132` + pre-integration provider-aware goal | 0/2 | 0/2 | 1 |
+| Candidate | 2/2 | 2/2 | 1 |
+
+The control made four requester calls before delivery and one afterwards;
+the candidate made two before and three afterwards. Both used five in total.
+The difference was whether verification ran after the actual result.
+
+- A first draft matched only the input starting a turn. Pi can queue a reply
+  behind another notification during settlement: history contained the
+  verdict, but no file appeared. Matching consumed custom inputs fixed this
+  for both peer and wake. Rebinding the same SDK session also used to lose a
+  live offer. Replacing the session or revoking trust must not preserve it.
+- A mixed-mail control sent the goal's private checkpoint instead of a
+  public answer. Explicit replies could overwrite the answer too. A
+  separate control with grouped follow-ups sent a joint answer to a visitor
+  in either order. Verify the recipient's actual mail, including interruption
+  when no individual reply is safe. Treating *all* additional context as
+  another input broke the existing deferred-delivery PTY case; only a
+  verified peer trigger keeps its startup context. An early custom steer
+  cannot be distinguished from that context.
+- The SDK can discard queued inputs without an extension notification.
+  After removing a result, later mail must still work; do not redeliver
+  discarded results. In the first advisory implementation a user status
+  question and a dequeue hid the warning when peer loaded before goal.
+  The regression now checks both orders with and without removal: only a
+  removed result needs manual resume, and a stale wait cannot park it again.
+  A discarded request with a return route can still
+  block mail until reload. If a reviewer exits before pickup, the goal
+  stays inspectable and stoppable, not completed. A second active request
+  from a result or its checkpoint is denied; use a new user turn.
+- Additional offline probes with both providers and the real wake inbox
+  checked separate and merged delivery, both arrival and load orders,
+  and a visitor instead of a peer result. The two SDK versions also ran
+  direct editor Esc, queue removal, abort and deferred-delivery controls.
+
+Rerun the checked-in regressions from the parent repository with its test
+dependencies available. On Pi 1.10.0 and 1.12.0 the first command passed
+261 tests per version. Both type checks passed. Terminal tests use a local
+scripted provider, not real accounts.
+
+```sh
+node --test tests/packages/pi-goal/*.test.mjs tests/packages/pi-peer/*.test.mjs tests/packages/slash-completion.test.mjs
+packages/node_modules/.bin/tsc -p tests/packages
+python3 -m unittest discover -s tests/packages/pi-peer
+python3 -m unittest discover -s tests/packages/pi-wake
+```
+
 ## Online names and minimal commands
 
 - Keep a saved name as a preference, not a permanent address. Only a live session accepts new traffic. Accepted requests, answers and clarification links stay bound to session identities. The extension still owns batching and route selection; Pi owns the actual agent run and approvals.

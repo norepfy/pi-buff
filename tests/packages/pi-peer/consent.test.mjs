@@ -9,6 +9,7 @@ import peer from "../../../packages/pi-peer/extensions/index.ts";
 const theme = { fg: (_, s) => s, bold: s => s };
 const lines = view => view.render(500).map(line => line.trimEnd()).join("\n");
 const settle = () => new Promise(resolve => setImmediate(resolve));
+const delivery = input => ({ type: "message_start", message: { role: "custom", ...input } });
 
 // Real extension and SQLite. Model output and Pi input events are under test control.
 async function setup(t) {
@@ -28,11 +29,11 @@ async function setup(t) {
     const events = {}, file = join(dir, id + ".jsonl");
     writeFileSync(file, "");
     let tool, handler, seq = 0;
-    const s = { id, draft: "", turns: [], notices: [], confirms: [], choices: [], model: { id: "model" } };
+    const s = { id, file, mode: "tui", draft: "", turns: [], notices: [], confirms: [], choices: [], model: { id: "model" } };
     const ctx = {
-      mode: "tui", get model() { return s.model; },
+      get mode() { return s.mode; }, get model() { return s.model; },
       isProjectTrusted: () => !s.untrusted, isIdle: () => !s.busy, hasPendingMessages: () => !!s.queued,
-      sessionManager: { getSessionId: () => s.id, getSessionFile: () => file,
+      sessionManager: { getSessionId: () => s.id, getSessionFile: () => s.file,
         getHeader: () => ({ timestamp: "birth" }), getLeafId: () => s.leaf },
       ui: { setStatus: (_, text) => { s.status = text; }, getEditorText: () => s.draft,
         notify: text => s.notices.push(text),
@@ -41,7 +42,18 @@ async function setup(t) {
     };
     s.emit = (name, event = {}) => events[name]?.(event, ctx);
     s.command = async args => { await handler(args, ctx); return s.notices.at(-1); };
-    s.tool = async (request, key = String(++seq)) => (await tool.execute(key, request)).content[0].text;
+    s.execute = async (request, toolCallId = String(++seq), isError = false) => {
+      const result = await tool.execute(toolCallId, request);
+      const event = { type: "tool_execution_end", toolName: tool.name, toolCallId, result, isError };
+      await s.emit(event.type, event);
+      return event;
+    };
+    s.tool = async (request, key) => (await s.execute(request, key)).result.content[0].text;
+    s.jobs = (event, sessionId = s.id) => {
+      const jobs = [];
+      api.events.emit("pi:background-jobs", { sessionId, event, add: (...job) => jobs.push(job) });
+      return jobs.slice(); // Only synchronous answers count.
+    };
     s.mail = (id) => {
       const db = new DatabaseSync(join(dir, "pi-peer", "mail.db"), { readOnly: true });
       try { return db.prepare("SELECT * FROM mail WHERE id=?").get(id); }
@@ -50,25 +62,34 @@ async function setup(t) {
     s.display = (message = s.turns.at(-1), expanded = false) =>
       lines(s.render(message, { expanded, outputPad: 0 }, theme));
     s.start = message => s.emit("message_start", { message });
-    s.finish = (text = "done", stopReason = "stop", extra = []) => {
+    s.answer = (text, stopReason = "stop", extra = []) => {
       const message = { role: "assistant", stopReason, content: [{ type: "text", text }, ...extra] };
       s.start(message);
       s.emit("message_end", { message });
+    };
+    s.finish = (text = "done", stopReason = "stop", extra = []) => {
+      s.answer(text, stopReason, extra);
       s.busy = false;
       s.emit("agent_settled", { aborted: stopReason === "aborted" });
     };
     s.rows = () => s.turns.at(-1).content.split("\n").slice(1).map(line => JSON.parse(line));
-    const on = (name, fn) => { events[name] = fn; };
-    const api = { on, events: { on }, registerMessageRenderer(_, render) { s.render = render; }, registerFlag() {}, getFlag: () => s.flag,
+    s.receive = (input = s.turns.at(-1)) => {
+      const event = delivery(input);
+      s.busy = true;
+      s.start(event.message);
+      s.receivedJobs = s.jobs(event);
+    };
+    const on = (name, fn) => {
+      events[name] = fn;
+      return () => { delete events[name]; };
+    };
+    const api = { on, events: { on, emit: s.emit }, registerMessageRenderer(_, render) { s.render = render; }, registerFlag() {}, getFlag: () => s.flag,
       registerTool: value => { s.definition = tool = value; },
       sendMessage(input, options) {
         assert.equal(input.display, true);
         assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
         s.turns.push(input);
-        if (!s.drop) {
-          s.busy = true;
-          s.start({ role: "custom", ...input });
-        }
+        if (!s.drop) s.receive(input);
       },
       registerCommand(_, value) { handler = value.handler; s.complete = value.getArgumentCompletions; } };
     const old = process.env.PI_SESSION_ENTRY;
@@ -85,6 +106,56 @@ async function setup(t) {
   const tick = async () => { t.mock.timers.tick(1000); await settle(); };
   return { a: await session("first", false), b: await session("main"), session, tick,
     lock() { const db = new DatabaseSync(join(dir, "pi-peer", "mail.db")); db.exec("BEGIN IMMEDIATE"); return db; } };
+}
+
+test("only the creating peer ask can register a background job", async t => {
+  const { a, b, tick } = await setup(t);
+  const ask = { op: "ask", name: "main", text: "status?" };
+  const end = await a.execute(ask, "original");
+  assert.deepEqual(a.jobs(end, b.id), []);
+  const forged = structuredClone(end);
+  await b.emit(forged.type, forged);
+  assert.deepEqual(b.jobs(forged), []);
+  assert.deepEqual(a.jobs({ ...end, toolCallId: "forged" }), []);
+  const jobs = a.jobs(end);
+  assert.deepEqual(a.jobs(await a.execute(ask, "original")), []);
+  await tick();
+  assert.deepEqual(jobs, [["pi-peer", b.rows()[0].replyTo]]);
+});
+
+test("failed final executions, tells and unregistered asks never report results", async t => {
+  const { a, b, tick } = await setup(t);
+  const ask = { op: "ask", name: "main", text: "status?" };
+  const failed = await a.execute(ask, "failed", true);
+  assert.deepEqual(a.jobs(failed), []);
+  assert.deepEqual(a.jobs({ ...failed, isError: false }), []);
+  assert.deepEqual(a.jobs(await a.execute({ ...ask, op: "tell" })), []);
+  await a.tool(ask);
+  await tick();
+  b.finish("", "aborted");
+  await tick();
+  assert.equal(a.rows().length, 3);
+  assert.deepEqual(a.receivedJobs, []);
+});
+
+for (const reason of ["stop", "aborted"]) {
+  test("only the live peer offer reports the registered ask once: " + reason, async t => {
+    const { a, b, tick } = await setup(t);
+    a.jobs(await a.execute({ op: "ask", name: "main", text: "status?" }));
+    await tick();
+    const [{ replyTo }] = b.rows();
+    assert.deepEqual(b.receivedJobs, []);
+    a.drop = true;
+    b.finish("done", reason);
+    await tick();
+    const [offer] = a.turns;
+    assert.deepEqual(a.jobs(delivery({ ...offer, details: { token: "synthetic" } })), []);
+    assert.deepEqual(a.jobs(delivery(offer), b.id), []);
+    assert.deepEqual(b.jobs(delivery(offer)), []);
+    a.receive();
+    assert.deepEqual(a.receivedJobs, [["pi-peer", replyTo]]);
+    assert.deepEqual(a.jobs(delivery(offer)), []);
+  });
 }
 
 for (const op of ["ask", "tell"]) {
@@ -112,30 +183,34 @@ for (const op of ["ask", "tell"]) {
 test("progress and reverse clarification return to the right request without a new conversation", async t => {
   const { a, b, tick, session } = await setup(t);
   const c = await session("other");
-  await a.tool({ op: "ask", name: "main", text: "refund units?" });
+  a.jobs(await a.execute({ op: "ask", name: "main", text: "refund units?" }));
   await tick();
   const [{ thread, replyTo }] = b.rows();
   await assert.rejects(c.tool({ op: "ask", thread, text: "wrong" }), /Unknown/);
-  await b.tool({ op: "tell", thread, text: "checking" });
+  assert.deepEqual(b.jobs(await b.execute({ op: "tell", thread, text: "checking" })), []);
   await tick();
+  assert.deepEqual(a.receivedJobs, []);
   assert.equal(a.rows()[0].kind, "progress");
   assert.equal(a.display(), "[peer] main reports progress\nchecking");
   a.finish("not a reply");
-  await b.tool({ op: "ask", thread, text: "which version?" });
+  assert.deepEqual(b.jobs(await b.execute({ op: "ask", thread, text: "which version?" })), []);
   b.finish("waiting");
   await tick();
+  assert.deepEqual(a.receivedJobs, []);
   assert.equal(a.mail(replyTo).state, "waiting");
   assert.equal(a.rows()[0].kind, "clarify");
   assert.equal(a.display(), "[peer] main follows up\nwhich version?");
   await assert.rejects(a.tool({ op: "ask", thread, text: "clarify again" }), /clarify/);
   a.finish("v2");
   await tick();
+  assert.deepEqual(b.receivedJobs, []);
   assert.equal(b.rows()[0].replyTo, replyTo);
   assert.equal(b.rows()[0].text, "v2");
   assert.equal(b.rows()[0].original, "refund units?");
   b.finish("cents");
   await tick();
   assert.equal(a.rows()[0].text, "cents");
+  assert.deepEqual(a.receivedJobs, [["pi-peer", replyTo]]);
   a.finish("reported");
   await tick();
   assert.equal(b.turns.length, 2);
@@ -317,7 +392,7 @@ test("a queued managed input after local work binds its own one-use return addre
   assert.equal(auth.length, 0);
   remote.start({ role: "assistant" });
   remote.start({ role: "custom", customType: "managed-input", content: "admin" });
-  await remote.tool({ op: "ask", name: "main", text: "status" });
+  assert.deepEqual(remote.jobs(await remote.execute({ op: "ask", name: "main", text: "status" })), []);
   assert.deepEqual(auth, [undefined]);
   remote.finish("sent");
   available = false;
@@ -400,6 +475,55 @@ test("accepted delivery survives alias changes, startup contention and duplicate
   assert.equal(a.rows()[0].text, "confirmed");
 });
 
+test("a launch name is applied once, not after a live rename or reload", async t => {
+  const { a, b, lock, tick } = await setup(t);
+  b.emit("session_shutdown");
+  b.flag = "Blue";
+  b.emit("session_start", { reason: "startup" });
+  assert.match(b.status, /Blue/);
+  await b.command("name Alice");
+  b.emit("session_shutdown", { reason: "reload" });
+  const db = lock();
+  try { b.emit("session_start", { reason: "reload" }); }
+  finally { db.close(); }
+  await a.command("name Alice");
+  assert.equal(a.status, undefined);
+  await tick();
+  assert.match(b.status, /Alice/);
+  b.emit("session_tree", { oldLeafId: "a", newLeafId: "b" });
+  await tick();
+  assert.match(b.status, /Alice/); // Moving within the live session is not an exit.
+});
+
+test("a reload reservation ends on a switch, including while startup is retrying", async t => {
+  const { a, b, lock } = await setup(t);
+  b.emit("session_shutdown", { reason: "reload" });
+  b.emit("session_start", { reason: "resume" });
+  assert.equal(b.status, undefined);
+  await a.command("name main");
+  assert.match(a.status, /main/);
+
+  a.emit("session_shutdown", { reason: "reload" });
+  const db = lock();
+  try {
+    a.emit("session_start", { reason: "reload" });
+    a.emit("session_shutdown", { reason: "quit" });
+  } finally { db.close(); }
+  await b.command("name main");
+  assert.match(b.status, /main/);
+});
+
+test("a fork or session switch never inherits a name or reapplies the launch flag", async t => {
+  const { a, b } = await setup(t);
+  b.flag = "old";
+  for (const reason of ["fork", "new", "resume"]) {
+    await b.command("name Alice");
+    b.emit("session_start", { reason });
+    assert.equal(b.status, undefined);
+    await assert.rejects(a.tool({ op: "ask", name: "Alice", text: "new work" }));
+  }
+});
+
 test("names are cancellable, completion never offers control commands or modifies text", async t => {
   const { a, b } = await setup(t);
   await assert.rejects(a.tool({ op: "name", name: "guest" }), /Cancelled/);
@@ -421,3 +545,136 @@ test("names are cancellable, completion never offers control commands or modifie
   for (const op of ["inbox", "sent", "read", "decline", "allow", "permit", "revoke", "auto", "handle", "wait"])
     await assert.rejects(a.tool({ op }), /Unknown peer operation/);
 });
+
+// A trigger can be deferred past another run or removed from Pi's queue.
+// Neither a timer nor an unrelated settlement proves delivery.
+for (const first of ["result", "request"]) {
+  for (const separate of [true, false]) {
+    test("late result and a new request: " + first + " first, separate answers: " + separate, async t => {
+      const { a, b, session, tick } = await setup(t);
+      await a.command("name Alice");
+      const c = await session("visitor");
+      const jobs = a.jobs(await a.execute({ op: "ask", name: "main", text: "review" }));
+      await tick();
+      a.drop = true;
+      b.finish("private result");
+      await tick();
+      await c.tool({ op: "ask", name: "Alice", text: "public?" });
+      a.emit("session_tree");
+      a.emit("agent_settled");
+      await tick();
+      assert.equal(a.turns.length, 1);
+      a.emit("agent_start");
+      a.finish("unrelated");
+      await tick();
+      assert.equal(a.turns.length, 2);
+      const [result, request] = a.turns;
+      const { replyTo } = a.rows()[0];
+      assert.deepEqual(a.jobs(delivery(structuredClone(result))), []);
+      const order = first === "result" ? [result, request] : [request, result];
+      for (const input of order) {
+        const event = delivery(input);
+        // The query may precede or follow the provider's message_start handler.
+        if (first === "result") a.start(event.message);
+        assert.deepEqual(a.jobs(event), input === result ? jobs : []);
+        if (first === "request") a.start(event.message);
+        assert.deepEqual(a.jobs(event), []);
+        if (separate) a.answer(input === request ? "public answer" : "private summary");
+      }
+      a.finish("private verification");
+      assert.equal(c.mail(replyTo).answer, separate ? "public answer" : null);
+      assert.equal(c.mail(replyTo).state, separate ? "answered" : "interrupted");
+      assert.deepEqual(a.jobs(delivery(result)), []);
+    });
+  }
+}
+
+test("a stop seals every reply route even through rebinding and later custom input", async t => {
+  const { a, b, tick } = await setup(t);
+  for (const text of ["one", "two", "three"]) await a.tool({ op: "ask", name: "main", text });
+  await tick();
+  const [first, second, third] = b.rows();
+  b.start({ role: "custom", customType: "context" });
+  const answer = (row, text) => b.tool({ op: "reply", id: row.id, text });
+  await answer(first, "first");
+  await answer(second, "second");
+  b.answer("");
+  b.emit("session_start", { reason: "startup" });
+  await assert.rejects(answer(third, "private"));
+  b.start({ role: "custom", customType: "notice" });
+  await assert.rejects(answer(third, "private again"));
+  assert.equal(a.mail(first.id).answer, "first");
+  assert.equal(a.mail(second.id).answer, "second");
+  assert.equal(a.mail(third.id).state, "interrupted");
+  b.start({ role: "user", content: "finish the third request" });
+  await answer(third, "third");
+  assert.equal(a.mail(third.id).answer, "third");
+});
+
+test("a retry and a tool call do not seal the current response", async t => {
+  const { a, b, tick } = await setup(t);
+  await a.tool({ op: "ask", name: "main", text: "status" });
+  await tick();
+  b.answer("incomplete", "error");
+  b.answer("", "toolUse");
+  await b.tool({ op: "tell", thread: b.rows()[0].thread, text: "checking" });
+  b.finish("ready");
+  await tick();
+  assert.deepEqual(a.rows().map(r => r.text), ["checking", "ready"]);
+});
+
+test("a managed follow-up cannot inherit a peer's permissions or start a new dialogue", async t => {
+  const { a, b, session, tick } = await setup(t);
+  let checks = 0;
+  const s = await session("remote", true, () => ({
+    input: "ask main", signal: new AbortController().signal, authorize: async () => { checks++; },
+    defer: () => async () => {},
+  }));
+  await a.tool({ op: "ask", name: "remote", text: "hello" });
+  await tick();
+  s.answer("public");
+  s.start({ role: "custom", customType: "managed-input" });
+  const ask = () => s.tool({ op: "ask", name: "main", text: "private" });
+  await assert.rejects(ask);
+  await tick();
+  assert.equal(b.turns.length, 0);
+  s.finish("done");
+  s.start({ role: "custom", customType: "managed-input" });
+  await ask();
+  await tick();
+  assert.equal(checks, 2);
+  assert.equal(b.turns.length, 1);
+});
+
+for (const change of ["trust", "mode", "file"]) {
+  test("a rebind releases an invalidated local session: " + change, async t => {
+    const { a, b } = await setup(t);
+    const old = b.definition;
+    if (change === "trust") b.untrusted = true;
+    if (change === "mode") b.mode = "rpc";
+    if (change === "file") b.file += ".new";
+    b.emit("session_start", { reason: "startup" });
+    await assert.rejects(old.execute("stale", { op: "list" }));
+    await assert.rejects(a.tool({ op: "ask", name: "main", text: "new work" }));
+  });
+}
+
+for (const interruption of ["abort", "toolUse", "error"]) {
+  test("only the initial context belongs to a peer trigger: " + interruption, async t => {
+    const { a, b, tick } = await setup(t);
+    b.drop = true;
+    await a.tool({ op: "ask", name: "main", text: "review" });
+    await tick();
+    const [offer] = b.turns;
+    b.emit("before_agent_start", { messageType: "custom", message: delivery(offer).message });
+    if (interruption === "abort") {
+      b.emit("agent_settled", { aborted: true });
+      b.emit("before_agent_start", { messageType: "custom", message: { role: "custom", customType: "other" } });
+    }
+    b.receive();
+    if (interruption !== "abort") b.answer("partial", interruption);
+    b.start({ role: "custom", customType: "another" });
+    b.finish("private");
+    assert.equal(a.mail(b.rows()[0].id).state, "interrupted");
+  });
+}

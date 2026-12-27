@@ -273,6 +273,8 @@ class PeerTerminal(unittest.TestCase):
         self.assertIn("offline", error)
         self.assertEqual(self.rows("SELECT * FROM mail"), [])
         b = Terminal(self, "two", "--session", b.path)
+        b.submit("/peer", "No online peers")
+        b.submit("/peer name Bob", "😎 Bob")
         os.write(b.master, b"pending-draft")
         b.wait("pending-draft")
         a.send(self, "Bob", "delayed")
@@ -284,24 +286,30 @@ class PeerTerminal(unittest.TestCase):
         self.assertNotIn("delayed", str(self.requests[5]["messages"][-1]))
         self.assertEqual(len(self.requests), 8)
 
-    def test_peer_name_conflict_reload_and_unsaved_exit(self):
+    def test_peer_name_conflict_reload_and_anonymous_resume(self):
         first = Terminal(self, "one", "--peer-name", "Blue")
         second = Terminal(self, "two", "--peer-name", "blue")
         if "already taken" not in second.ready:
             second.wait("already taken")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Blue",)])
-        first.submit("/peer name Red", "😎 Red")
+        first.submit("/peer name Alice", "😎 Alice")
         first.submit("/reload", "Reloaded keybindings")
-        second.send(self, "Red", "same-session", "tell")
+        second.send(self, "Alice", "same-session", "tell")
         second.wait("reported-reply-same-session")
-        first.stop()
-        second.submit("/peer name Red", "😎 Red")
+        os.write(first.master, b"/quit\r")
+        self.assertEqual(first.pi.wait(timeout=5), 0)
+
+        second.submit("/peer", "No online peers")
+        second.submit("/peer name Alice", "😎 Alice")
         original = Terminal(self, "one", "--session", first.path)
-        if "continuing unnamed" not in original.ready:
-            original.wait("continuing unnamed")
-        original.submit("/peer leave", "forgotten")
+        self.assertEqual(original.path, first.path)
+        listing = original.submit("/peer", "Alice#")
+        self.assertNotIn("Warning:", original.ready + listing)
+        self.assertNotIn("(you)", listing)
+        second.submit("/peer", "(you)")
         original.stop()
-        second.submit("/peer leave", "forgotten")
+
+        second.submit("/peer leave", "released")
         original = Terminal(self, "one", "--session", first.path)
         original.submit("/peer", "No online peers")
         self.assertEqual(len(self.requests), 4)
@@ -313,7 +321,7 @@ class PeerTerminal(unittest.TestCase):
         invalid = Terminal(self, "work", "--session", original.path, "--peer-name", "bad name")
         if "Use 1–32" not in invalid.ready:
             invalid.wait("Use 1–32")
-        self.assertEqual(self.rows("SELECT name FROM contacts"), [("Initial",)])
+        invalid.submit("/peer", "No online peers")
         invalid.stop()
         renamed = Terminal(self, "work", "--session", original.path, "--peer-name", "Changed")
         if "😎 Changed" not in renamed.ready:

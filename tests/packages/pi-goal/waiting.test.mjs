@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Type } from "typebox";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall as call } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
 import wake from "../../../packages/pi-wake/extensions/index.ts";
-import { open } from "./session.mjs";
+import { sessionQueue } from "../../../packages/pi-wake/extensions/queue.ts";
+import { checkLimit, open } from "./session.mjs";
 
 const job = "11223344556677889900aabbccddeeff";
 const receipt = JSON.stringify({ status: "submitted", wake: true, wakeId: job });
@@ -18,11 +19,11 @@ const other = "00112233445566778899aabbccddeeff";
 const both = shell("echo '[" + receipt + "," + receipt.replace(job, other) + "]'");
 const submit = shell("printf '%s\\n' 'receipt=example' '" + receipt + "'");
 
-async function setup(t, script, { live = false, maxChecks, beforeWake, before = [], after = [] } = {}) {
+async function setup(t, script, { maxChecks, beforeWake, before = [], after = [], extensions = [goal, wake] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pi-goal-await-"));
   const manager = SessionManager.inMemory(dir);
   const env = { XDG_CACHE_HOME: dir, PI_SESSION_ID: manager.getSessionId() };
-  if (maxChecks !== undefined) env.PI_GOAL_MAX_CHECKS = String(maxChecks);
+  checkLimit(t, maxChecks);
   for (const [name, value] of Object.entries(env)) {
     const old = process.env[name];
     process.env[name] = value;
@@ -42,7 +43,7 @@ async function setup(t, script, { live = false, maxChecks, beforeWake, before = 
       if (event.messageType === "custom" && event.message.customType === "pi-wake") return beforeWake();
     });
   };
-  const session = await open(dir, [], [...before, goal, wake, host, ...after], { manager, fake, tools: ["bash", "write", "goal_*"] });
+  const session = await open(dir, [], [...before, ...extensions, host, ...after], { manager, fake, tools: ["bash", "write", "goal_*"] });
   t.after(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     session.dispose();
@@ -56,14 +57,28 @@ async function setup(t, script, { live = false, maxChecks, beforeWake, before = 
     },
   });
   clock.mock.restore();
-  if (!live) poll = undefined;
   const send = async text => { await session.prompt(text); await session.waitForIdle(); };
-  const deliver = async (key, owner = manager.getSessionId()) => {
+  const synthetic = async (key, owner = manager.getSessionId()) => {
     emit({ customType: "pi-wake", details: { id: "notice", session: owner, keys: [key].flat().map(id => "event:" + id + ".json") },
       display: false, content: "Background event: " + key }, { triggerTurn: true, deliverAs: "followUp" });
     await session.waitForIdle();
   };
-  return { dir, send, session, manager, calls, deliver, poll, esc: () => input?.("\x1b"), active: () => !!status };
+  const inbox = join(dir, "pi-wake", "inbox", manager.getSessionId());
+  let now = Date.now();
+  const deliver = async key => {
+    mkdirSync(inbox, { recursive: true });
+    for (const id of [key].flat()) {
+      writeFileSync(join(inbox, id + ".json"), JSON.stringify({
+        source: id, kind: "exit_0", count: 1, time: Math.floor(now / 1000),
+      }));
+    }
+    // Advance past pi-wake's inbox cooldown without changing the model turn's clock.
+    now += 10_000;
+    const tick = t.mock.method(Date, "now", () => now);
+    try { await poll(); } finally { tick.mock.restore(); }
+    await session.waitForIdle();
+  };
+  return { dir, send, session, manager, calls, deliver, synthetic, poll, esc: () => input?.("\x1b"), active: () => !!status };
 }
 
 test("a delayed launch receipt from another goal cannot park its successor", { timeout: 5000 }, async t => {
@@ -109,14 +124,14 @@ test("a receipt rejected by a later tool hook cannot enable waiting", async t =>
 });
 
 test("only a matching delivery continues a pending goal; no polling or unrelated extra requests", async t => {
-  const { calls, manager, send, deliver, session, active } = await setup(t, [
+  const { calls, manager, send, deliver, synthetic, session, active } = await setup(t, [
     submit, waiting, "Other task", "Other session", "Checking the result", "Goal met: verified", "Duplicate",
   ]);
   await send("/goal review then verify");
   assert.equal(calls.length, 2);
   assert.ok(active());
   await deliver(job.slice(0, 16));
-  await deliver(job, "another");
+  await synthetic(job, "another");
   assert.equal(calls.length, 4);
   assert.equal(manager.getBranch().filter(e => e.customType === "goal.checkpoint").length, 0);
   manager.appendCompaction("brief", null, 20000);
@@ -130,9 +145,114 @@ test("only a matching delivery continues a pending goal; no polling or unrelated
   assert.equal(fakeRequests(session), 7);
 });
 
+function notice(pi) {
+  pi.registerCommand("notice", { handler() {
+    pi.sendMessage({ customType: "notice", display: false, content: "Unrelated" }, { triggerTurn: true });
+  } });
+}
+
+for (const wakeFirst of [false, true]) {
+  test("a wake queued behind a notice still delivers the verdict, wake first: " + wakeFirst, { timeout: 5000 }, async t => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const starts = [];
+    const pause = pi => {
+      pi.on("agent_settled", () => { entered.resolve(); return release.promise; });
+      pi.on("before_agent_start", event => {
+        if (event.messageType === "custom") starts.push(event.message.customType);
+      });
+    };
+    const { session, send, deliver, dir, active } = await setup(t, [
+      submit, waiting, "Unrelated notice", "Checking review", shell("echo approved >> verdict"), "Goal met: saved.",
+    ], { extensions: wakeFirst ? [wake, goal] : [goal, wake], after: [notice, pause] });
+    const launch = send("/goal store the review");
+    await entered.promise;
+    try {
+      await session.prompt("/notice");
+      await deliver(job);
+    } finally {
+      release.resolve();
+      await launch;
+      await session.waitForIdle();
+    }
+    assert.ok(starts.includes("notice") && !starts.includes("pi-wake"));
+    assert.equal(session.messages.filter(m => m.customType === "pi-wake").length, 1);
+    assert.equal(readFileSync(join(dir, "verdict"), "utf8"), "approved\n");
+    assert.equal(active(), false);
+  });
+}
+
+test("clear during unrelated notice startup does not swallow the next goal", { timeout: 5000 }, async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const pause = pi => pi.on("before_agent_start", event => {
+    if (event.messageType !== "custom" || event.message.customType !== "notice") return;
+    entered.resolve();
+    return release.promise;
+  });
+  const objective = "save fresh to replacement";
+  const { session, send, dir, calls, active } = await setup(t, [
+    submit, waiting, "Unrelated notice", shell("echo fresh >> replacement"), "Goal met: saved.", "Goal met: checked.",
+  ], { after: [notice, pause] });
+  await send("/goal original");
+  assert.ok(active());
+  await session.prompt("/notice");
+  await entered.promise;
+  let replacement;
+  try {
+    await session.prompt("/goal clear");
+    replacement = send("/goal " + objective);
+  } finally {
+    release.resolve();
+    await replacement;
+  }
+  assert.ok(calls.some(c => c.active && JSON.stringify(c.messages).includes(objective)));
+  assert.equal(readFileSync(join(dir, "replacement"), "utf8"), "fresh\n");
+  assert.equal(active(), false);
+});
+
+test("rebinding the same SDK session during delivery cannot lose the result", async t => {
+  let rebound = false;
+  const rebind = pi => pi.on("before_agent_start", async event => {
+    if (event.messageType !== "custom" || event.message.customType !== "pi-wake") return;
+    await session.bindExtensions({});
+    rebound = true;
+  });
+  const { session, send, deliver, dir, active } = await setup(t, [
+    submit, waiting, "Checking verdict", shell("echo approved > verdict"), "Goal met: saved.",
+  ], { before: [rebind] });
+  await send("/goal store the review");
+  assert.ok(active());
+  await deliver(job);
+  assert.ok(rebound);
+  assert.equal(readFileSync(join(dir, "verdict"), "utf8"), "approved\n");
+  assert.equal(active(), false);
+});
+
+test("a standby listener cannot promise delivery owned by a different client", async t => {
+  const { manager, send, calls, active } = await setup(t, [
+    submit, waiting, "Goal stopped: no local delivery",
+  ]);
+  const owner = sessionQueue(manager.getSessionId());
+  t.after(owner.close);
+  assert.ok(owner.listen());
+  await send("/goal review");
+  assert.equal(calls.length, 3);
+  assert.equal(active(), false);
+});
+
+test("a forged pi-wake message with matching session and keys cannot resume a waiting goal", async t => {
+  const { send, synthetic, calls, active } = await setup(t, [
+    submit, waiting, "Ordinary notification", "Goal met: unexpected check",
+  ]);
+  await send("/goal review");
+  assert.ok(active());
+  await synthetic(job);
+  assert.equal(calls.length, 3);
+  assert.ok(active());
+});
+
 for (const [first, second] of [[job, other], [other, job]]) {
   test("parallel receipts: wake on " + first + ", then explicitly wait for " + second, async t => {
-    const { send, deliver, calls, active, dir } = await setup(t, [
+    const { send, deliver, synthetic, calls, active, dir } = await setup(t, [
       both, "Review launched", waiting,
       "Checking first", shell("echo first >> verified"), "Goal waiting: " + second,
       "Duplicate", "Wrong session",
@@ -144,7 +264,7 @@ for (const [first, second] of [[job, other], [other, job]]) {
     assert.equal(calls.length, 6);
     assert.ok(active());
     await deliver(first);
-    await deliver(second, "another");
+    await synthetic(second, "another");
     assert.equal(calls.length, 8);
     assert.equal(readFileSync(join(dir, "verified"), "utf8"), "first\n");
     await deliver(second);
@@ -320,19 +440,20 @@ test("clear and immediately restart during wake startup, before the trigger ente
   assert.equal(calls.at(-1).active, false);
 });
 
-test("identical shell acknowledgments allow all 15 batches to be written", async t => {
+test("default continuation delivers all batches with identical acknowledgments", async t => {
   const step = shell("echo x >> backlog; echo ok");
-  const { send, dir } = await setup(t, [
-    ...Array.from({ length: 14 }, () => [step, "More batches"]).flat(),
+  const { send, dir, active } = await setup(t, [
+    ...Array.from({ length: 39 }, () => [step, "More batches"]).flat(),
     step, "Goal met: saved all batches",
   ]);
-  await send("/goal append 15 batches to backlog");
-  assert.equal(readFileSync(join(dir, "backlog"), "utf8"), "x\n".repeat(15));
+  await send("/goal append 40 batches to backlog");
+  assert.equal(readFileSync(join(dir, "backlog"), "utf8"), "x\n".repeat(40));
+  assert.equal(active(), false);
 });
 
-test("changing idle stdout stops after 16 automatic continuations", async t => {
+test("changing idle stdout respects an explicit 16-check limit", async t => {
   const { send, calls, active } = await setup(t,
-    Array.from({ length: 18 }, (_, n) => [shell("echo " + n), "Trying again"]).flat());
+    Array.from({ length: 18 }, (_, n) => [shell("echo " + n), "Trying again"]).flat(), { maxChecks: 16 });
   await send("/goal try to get a useful answer");
   assert.equal(calls.length, (1 + 16) * 2); // Each turn includes a native tool follow-up.
   assert.equal(active(), false);
@@ -374,7 +495,7 @@ function fakeRequests(session) {
 
 for (const how of ["Esc","clear","replace","resume","switch","tree","shutdown"]) {
   test("a late completion cannot resurrect a wait after " + how, async t => {
-    const { send, deliver, calls, active, session, esc } = await setup(t, [
+    const { send, deliver, synthetic, calls, active, session, esc } = await setup(t, [
       submit, waiting, ...(["resume","replace"].includes(how) ? ["Goal met: manual", "Goal met: confirmed"] : []), "Ordinary",
     ]);
     await send("/goal check");
@@ -385,7 +506,8 @@ for (const how of ["Esc","clear","replace","resume","switch","tree","shutdown"])
     else await session.extensionRunner.emit({ type: how === "shutdown" ? "session_shutdown" : "session_before_" + how, reason: "quit" });
     assert.equal(active(), false);
     const n = calls.length;
-    await deliver(job);
+    if (how === "shutdown") await synthetic(job);
+    else await deliver(job);
     assert.equal(calls.length, n+1);
     assert.equal(calls.at(-1).active, false);
   });
@@ -416,7 +538,7 @@ test("a real pi-wake background job completes a dependent file after Pi settles"
     "Checking inventory",
     shell("cp count verified"),
     "Goal met: verified.",
-  ], { live: true });
+  ]);
   await send("/goal verify inventory");
   assert.ok(active());
   assert.equal(calls.length, 2);

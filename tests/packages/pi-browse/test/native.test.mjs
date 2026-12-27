@@ -5,6 +5,9 @@ import { appendFileSync, chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, r
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
+import browse from "../../../../packages/pi-browse/src/index.ts";
+import codex from "../../../../packages/pi-codex/src/index.ts";
 import { MissingReply, request } from "../../../../packages/pi-browse/native/client.mjs";
 import { frame, frames, replyLimit, requestLimit } from "../../../../packages/pi-browse/native/frames.mjs";
 import { defaultDir, pipeName, pipePattern } from "../../../../packages/pi-browse/native/paths.mjs";
@@ -46,6 +49,75 @@ function setup(t) {
   }
   const sockets = () => readdirSync(dir).filter(file => file.endsWith(".sock"));
   return { home, dir, manifest, config, opts, start, sockets };
+}
+
+for (const order of [[browse,codex], [codex,browse]]) {
+  test("private Platform read with " + (order[0] === browse ? "Browse" : "Codex") + " loaded first", {timeout:5000}, async t => {
+    const {home,start} = setup(t);
+    const host = await start();
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = home;
+    t.after(() => {
+      if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previous;
+    });
+    writeFileSync(join(home,"auth.json"), JSON.stringify({"openai-codex":{access:"private-token",accountId:"acct"}}));
+    t.mock.method(globalThis,"fetch",async url => {
+      if (url.includes("/benefits/")) return Response.json({benefit:{currency:"USD",expires_at:"2099-01-01"}});
+      if (url.includes("/product-account-links/")) return Response.json({links:[
+        {source_account_id:"acct",destination_type:"api_org",state:"active",destination_account_id:"org-demo"},
+      ]});
+      return Response.json(url.endsWith("/wham/usage") ? {account_id:"acct"} : {credits:[]});
+    });
+    const events = createEventBus();
+    const emitted = t.mock.method(events,"emit");
+    const commands = new Map();
+    const messages = [];
+    const ctx = {mode:"rpc",hasUI:true,ui:{
+      setWidget(){}, select:async () => "Connect Chrome", notify:msg => messages.push(msg),
+    }};
+    const load = extension => {
+      const handlers = {};
+      extension({events, on:(name,fn)=>handlers[name]=fn, registerTool(){},
+        registerCommand:(name,cmd)=>commands.set(name,cmd)});
+      return handlers;
+    };
+    const extensions = order.map(load);
+    for (const ext of extensions) await ext.session_start({},ctx);
+    const shutdown = ext => ext.session_shutdown({reason:"reload"},ctx);
+    t.after(() => shutdown(extensions[order.indexOf(codex)]));
+    const channel = "openai:platform-grants:v1";
+    await commands.get("codex").handler("credits",ctx);
+    const {id,payload} = await host.next();
+    assert.deepEqual(payload,{op:"platformCredits",org:"org-demo"});
+    host.reply({id,value:{org:"org-demo",table:"Received State Balance Expires\nDec 1, 2026 Available $38.40 / $100.00 -"}});
+    await t.waitFor(() => assert.ok(messages.some(msg=>msg.includes("38.40"))));
+    assert.equal(emitted.mock.callCount(),1);
+    const [name,offer] = emitted.mock.calls[0].arguments;
+    assert.equal(name,channel);
+    assert.equal(typeof offer,"function");
+    assert.deepEqual(Object.keys(offer),[]);
+
+    const readers = [];
+    const discover = () => events.emit(channel, read => readers.push(read));
+    discover();
+    assert.equal(readers.length,1);
+    await shutdown(extensions[order.indexOf(browse)]);
+    discover();
+    assert.equal(readers.length,1);
+    const replacement = load(browse);
+    await replacement.session_start({},ctx);
+    discover();
+    assert.equal(readers.length,2);
+    const signal = AbortSignal.timeout(1000);
+    await assert.rejects(readers[0]("org-demo",signal));
+    const pending = readers[1]("org-next",signal);
+    const next = await host.next();
+    assert.deepEqual(next.payload,{op:"platformCredits",org:"org-next"});
+    await assert.rejects(readers[1]("org-demo",signal));
+    await shutdown(replacement);
+    await assert.rejects(pending);
+  });
 }
 
 test("HOME-only installation does not write into an inherited desktop config", t => {

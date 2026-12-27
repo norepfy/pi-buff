@@ -21,6 +21,7 @@ LISTENER = """
         let sent;
         wake({
             registerCommand() {},
+            events: { on() { return () => {}; } },
             on(name, fn) { handlers[name] = fn; },
             sendMessage(message, options) { if (options.triggerTurn) sent = message; },
         });
@@ -123,6 +124,7 @@ class WakeListenerTests(unittest.TestCase):
             };
             wake({
                 registerCommand() {},
+                events: { on() { return () => {}; } },
                 on(name, fn) { handlers[name] = fn; },
                 sendMessage(message, {triggerTurn}) {
                     entries.push({type:"custom_message", timestamp:new Date().toISOString(), ...message});

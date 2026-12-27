@@ -76,8 +76,9 @@ test("goal endings distinguish reports, interruptions and an error followed by r
     rows.push({ id: "step" + rows.length, parentId: rows.at(-1).id, timestamp: rows[0].timestamp, ...entry });
   }
   function start() {
-    append({ type: "custom", customType: "goal", data: secret });
-    append({ type: "custom_message", customType: "goal", details: "start", content: secret });
+    const details = { history: { kind: "objective", id: "g" + rows.length } };
+    append({ type: "custom", customType: "goal", data: details });
+    append({ type: "custom_message", customType: "goal", details, content: secret });
   }
   function answer(stopReason, text = "") {
     append({ type: "message", message: { role: "assistant", model: "offline", provider: "fake",

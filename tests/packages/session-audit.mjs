@@ -285,7 +285,7 @@ async function inspect(entries) {
       for (const call of m.nestedCalls?.calls ?? []) await nested(call, row);
     }
     if (e.type !== "custom_message" || edits.get(e.id) === null) continue;
-    if (e.customType === "goal" && e.details === "start") {
+    if (e.customType === "goal" && e.details?.history?.kind === "objective") {
       add(row, "goals");
       goalSignals(branch, index, edits, row);
       await resume(branch, index, row);

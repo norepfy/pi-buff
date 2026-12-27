@@ -47,7 +47,7 @@ async function fixture(size, sample, order) {
   return trial(order(baseline), undefined, async ({ session, manager, send }) => {
     const user = content => manager.appendMessage({ role: "user", content, timestamp: Date.now() });
     await send("/goal OLD_TASK");
-    const start = manager.getBranch().findLast(e => e.type === "custom_message" && e.details === "start").id;
+    const start = manager.getBranch().findLast(e => e.type === "custom_message" && e.details?.history?.kind === "objective").id;
     const target = user("OLD_ORDER " + data);
     const hidden = user("HIDDEN_NOTE");
     manager.appendMessage(reply("report ".repeat(14000)));

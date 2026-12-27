@@ -451,10 +451,10 @@ else:
         a = Terminal(self, "left")
         self.calls["name"] = dict(op="name", name="小蓝")
         a.submit("provider-call-name", "Publish this peer name?")
-        a.submit("\x1b[B", "tool-finished-2")
+        a.submit("", "tool-finished-2")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [])
         a.submit("provider-call-name", "Publish this peer name?")
-        a.submit("", "tool-finished-4")
+        a.submit("\x1b[B", "tool-finished-4")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("小蓝",)])
 
     def call(self, terminal, key, choice=None, **request):

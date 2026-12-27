@@ -8,16 +8,12 @@ import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall as call } f
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
-import { checkLimit, open } from "../pi-goal/session.mjs";
+import { open } from "../pi-goal/session.mjs";
 
 const tool = (name, args) => () => reply(call(name, args), { stopReason: "toolUse" });
 const request = (name, text) => tool("peer", { op: "ask", name, text });
 const ask = request("reviewer", "Review the patch.");
-const wait = ctx => {
-  const text = ctx.messages.findLast(m => m.role === "toolResult").content[0].text;
-  assert.match(text, /^[0-9a-f]{16} /);
-  return reply("Goal waiting: " + text.split(" ")[0]);
-};
+const submitted = "no further work until the review arrives.";
 const inputs = ctx => ctx.messages.filter(m => m.role === "user" && m.content[0]?.text?.startsWith("[peer]"))
   .flatMap(m => m.content[0].text.split("\n").slice(1).map(line => JSON.parse(line)));
 const incoming = ctx => inputs(ctx).at(-1);
@@ -30,7 +26,6 @@ async function lab(t) {
   const root = mkdtempSync(join(tmpdir(), "goal-peer-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = root;
-  checkLimit(t, 6);
   const sessions = [];
   t.after(async () => {
     for (const s of sessions) {
@@ -46,7 +41,7 @@ async function lab(t) {
     const manager = file ? SessionManager.open(file) : SessionManager.create(dir, dir);
     const fake = createFauxCore({});
     let input, status, poll, notice, alias;
-    const calls = [];
+    const calls = [], warnings = [];
     fake.setResponses(script.map(step => ctx => {
       calls.push({ active: !!status, messages: ctx.messages });
       return typeof step === "function" ? step(ctx) : reply(step);
@@ -58,7 +53,7 @@ async function lab(t) {
     try {
       await session.bindExtensions({ mode: "tui", commandContextActions: { waitForIdle: () => session.waitForIdle() },
         uiContext: {
-          getEditorText: () => "", notify(v) { notice = v; },
+          getEditorText: () => "", notify(v, level) { notice = v; if (level === "warning") warnings.push(v); },
           setStatus(k, v) {
             if (k === "goal") status = v;
             if (k === "pi-peer") alias = v;
@@ -69,55 +64,66 @@ async function lab(t) {
       if (name) await send("/peer name " + name);
     } finally { clock.mock.restore(); }
     assert.ok(poll, "peer listener started");
-    return { session, send, calls, dir, alias: () => alias, notice: () => notice,
+    return { session, send, calls, dir, warnings, alias: () => alias, notice: () => notice,
       active: () => !!status, inspect: async () => { await send("/goal"); return notice; },
       esc: () => input?.("\x1b"), poll, receive: async () => { poll(); await session.waitForIdle(); } };
   };
 }
 
-test("Alice survives live /reload only: a saved session resumes silently with the name free, held or released", async t => {
+test("resume reclaims the last alias or warns once and stays unnamed until a new resume", async t => {
   const client = await lab(t);
   const quit = c => c.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-  const original = await client("Alice", ["saved"]);
+  const original = await client("main", ["saved"]);
   await original.send("persist this session");
+  await original.send("/peer name Alice");
   const file = original.session.sessionManager.getSessionFile();
   await original.session.reload();
   assert.match(original.alias(), /Alice/);
   await quit(original);
 
-  async function resume() {
-    const old = await client(undefined, [], [peer], file);
-    assert.equal(old.alias(), undefined);
-    assert.equal(old.notice(), undefined);
-    return old;
-  }
-  await quit(await resume());
-  const replacement = await client("Alice", []);
-  assert.match(replacement.alias(), /Alice/);
+  const resume = () => client(undefined, [], [peer], file);
+  const free = await resume();
+  assert.match(free.alias(), /Alice/);
+  assert.deepEqual(free.warnings, []);
+  await quit(free);
+
+  const replacement = await client("alice", []);
   const old = await resume();
+  assert.equal(old.alias(), undefined);
+  const conflicts = () => old.warnings.filter(w => w.includes("Alice"));
+  assert.equal(conflicts().length, 1);
+  assert.match(conflicts()[0], /anonymous|unnamed/i);
   await old.send("/peer");
-  assert.match(old.notice(), /Alice/);
-  await quit(old);
+  assert.equal(old.notice(), "alice");
+  await old.session.reload();
+  assert.equal(conflicts().length, 1);
   await replacement.send("/peer leave");
+  await old.session.reload();
+  assert.equal(old.alias(), undefined);
+  await quit(old);
+
   const again = await resume();
-  await again.send("/peer name Alice");
   assert.match(again.alias(), /Alice/);
+  await again.send("/peer leave");
+  await quit(again);
+  assert.equal((await resume()).alias(), undefined);
 });
 
 for (const first of [true, false]) {
-  test("an independent review resumes the goal and saves the verdict, peer first: " + first, async t => {
+  test("an independent review arrives as ordinary input and the agent saves the verdict, peer first: " + first, async t => {
     const client = await lab(t);
     const b = await client("reviewer", ["retain 817ab"]);
-    const a = await client("requester", [ask, wait, "Reading the verdict", save, "Goal met: saved."],
+    const a = await client("requester", [ask, submitted, save, "Saved."],
       first ? [peer, goal] : [goal, peer]);
     await a.send("/goal ask reviewer and save its verdict");
     assert.equal(a.calls.length, 2);
-    assert.ok(a.active());
+    assert.ok(!a.active());
     assert.ok(!existsSync(join(a.dir, "verdict")));
     await b.receive();
     await a.receive();
     assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "retain 817ab");
-    assert.equal(a.calls.length, 5);
+    assert.equal(a.calls.length, 4);
+    assert.ok(a.calls.slice(2).every(call => !call.active && JSON.stringify(call.messages).includes("save its verdict")));
     assert.ok(!a.active());
     await b.receive();
     assert.equal(b.calls.length, 1);
@@ -155,11 +161,11 @@ test("a review queued behind another notification at settlement still completes 
   const client = await lab(t);
   const { extension, queue } = atSettlement();
   const b = await client("reviewer", ["queued verdict"]);
-  const a = await client("requester", [ask, wait, "Unrelated notice", "Reading", save, "Goal met: checked."],
+  const a = await client("requester", [ask, submitted, "Unrelated notice", save, "Saved."],
     [peer, extension, goal]);
   await queue(a, b.receive);
   assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "queued verdict");
-  assert.equal(a.calls.length, 6);
+  assert.equal(a.calls.length, 5);
   assert.ok(!a.active());
 });
 
@@ -169,17 +175,13 @@ for (const order of ["separate", "review first", "question first"]) {
     const { extension, queue } = atSettlement();
     let deliver;
     const provider = pi => {
-      pi.events.on("pi:background-jobs", ({ event, add }) => {
-        if (event.toolName === "write" || event.message?.customType === "review") add("other", "review");
-      });
       deliver = () => pi.sendMessage({ customType: "review", display: false, content: "Private result" },
         { triggerTurn: true, deliverAs: "followUp" });
     };
     const b = await client("visitor", [request("requester", "Public status?"), "Asked", "Noted"]);
-    const late = ctx => tool("peer", { op: "reply", id: incoming(ctx).replyTo, text: "Private checkpoint" })();
-    const answers = order === "separate" ? ["Read review", "Public reply", late] : ["Public + private"];
-    const a = await client("requester", [tool("write", { path: "job", content: "review" }), "Goal waiting: review",
-      "Read notice", ...answers, "Goal met: private verification", "Goal met: verified."], [peer, extension, provider, goal]);
+    const answers = order === "separate" ? ["Read review", "Public reply"] : ["Public + private"];
+    const a = await client("requester", [tool("write", { path: "job", content: "review" }), submitted,
+      "Read notice", ...answers], [peer, extension, provider, goal]);
     if (order !== "separate") a.session.setFollowUpMode("all");
     await queue(a, () => b.send("Ask requester"), () => {
       if (order !== "question first") deliver();
@@ -190,7 +192,6 @@ for (const order of ["separate", "review first", "question first"]) {
     const result = incoming(b.calls.at(-1));
     if (order === "separate") {
       assert.equal(result.text, "Public reply");
-      assert.ok(a.session.messages.find(m => m.role === "toolResult" && m.toolName === "peer").isError);
     } else {
       assert.equal(result.kind, "interrupted");
       assert.ok(!result.text);
@@ -198,14 +199,14 @@ for (const order of ["separate", "review first", "question first"]) {
   });
 }
 
-test("a custom follow-up cannot enable a new ask from an automatic check", async t => {
+test("a custom follow-up cannot enable a new ask while processing a peer reply", async t => {
   const client = await lab(t);
   let notify;
   const ext = pi => { notify = () => pi.sendMessage({ customType: "notice", display: false, content: "Other" },
     { triggerTurn: true, deliverAs: "followUp" }); };
   const b = await client("reviewer", ["done", "second"]);
-  const a = await client("requester", [ask, wait, () => { notify(); return reply("Reading"); },
-    "Read notice", ask, "Goal stopped: no second ask.", ask, "Requested"], [peer, goal, ext]);
+  const a = await client("requester", [ask, submitted, () => { notify(); return reply("Reading"); },
+    ask, "No second ask.", ask, "Requested"], [peer, goal, ext]);
   await a.send("/goal review once");
   await b.receive();
   await a.receive();
@@ -226,7 +227,7 @@ test("rebinding the same live Pi session during delivery preserves the return ro
     } });
   });
   const b = await client("reviewer", ["still valid"]);
-  const a = await client("requester", [ask, wait, "Verifying", save, "Goal met: saved."], [rebind, peer, goal]);
+  const a = await client("requester", [ask, submitted, save, "Saved."], [rebind, peer, goal]);
   await a.send("/goal save the review");
   await b.receive();
   await a.receive();
@@ -239,8 +240,8 @@ for (const reviewFirst of [true, false]) {
     const client = await lab(t);
     const b = await client("reviewer", ["private verdict"]);
     const c = await client("visitor", [request("requester", "What time?"), "Asked", "Noted"]);
-    const review = ["Reading", save, "Goal met: private verification."];
-    const a = await client("requester", [ask, wait, ...(reviewFirst ? [...review, "Noon"] : ["Noon", ...review])], [goal, peer]);
+    const review = [save, "Saved."];
+    const a = await client("requester", [ask, submitted, ...(reviewFirst ? [...review, "Noon"] : ["Noon", ...review])], [goal, peer]);
     await a.send("/goal save the private review");
     if (reviewFirst) await b.receive();
     await c.send("Ask the time");
@@ -251,7 +252,7 @@ for (const reviewFirst of [true, false]) {
     assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "private verdict");
     assert.deepEqual(inputs(c.calls.at(-1)).map(r => r.text), ["Noon"]);
     assert.ok(!a.active());
-    assert.equal(a.calls.length, 6);
+    assert.equal(a.calls.length, 5);
   });
 }
 
@@ -265,12 +266,12 @@ test("progress and a clarification leave the review open until the matching answ
     },
     "Waiting for version", ctx => reply("Approved " + incoming(ctx).text),
   ]);
-  const a = await client("requester", [ask, wait, "Noted", "v3", "Reading", save, "Goal met: saved."], [peer, goal]);
+  const a = await client("requester", [ask, submitted, "Noted", "v3", save, "Saved."], [peer, goal]);
   await a.send("/goal save the review of v3");
   await b.receive();
   await a.receive();
   assert.equal(a.calls.length, 4);
-  assert.ok(a.active());
+  assert.ok(!a.active());
   assert.ok(!existsSync(join(a.dir, "verdict")));
   await b.receive();
   await a.receive();
@@ -284,15 +285,14 @@ for (const merged of [false, true]) {
     const b = await client("reviewer", ["B"]);
     const c = await client("second", ["C"]);
     const saveBoth = ctx => tool("write", { path: "verdict", content: inputs(ctx).map(r => r.text).join() })();
-    const waitFirst = ctx => reply("Goal waiting: " + ctx.messages.find(m => m.role === "toolResult").content[0].text.split(" ")[0]);
-    const a = await client("requester", [ask, request("second", "Second opinion?"), waitFirst,
-      ...merged ? [] : [waitFirst], "Reading", saveBoth, "Goal met: saved."], [goal, peer]);
+    const a = await client("requester", [ask, request("second", "Second opinion?"), submitted,
+      ...merged ? [] : ["One review."], saveBoth, "Saved."], [goal, peer]);
     await a.send("/goal collect both reviews");
     await c.receive();
     if (!merged) {
       await a.receive();
       assert.equal(a.calls.length, 4);
-      assert.ok(a.active());
+      assert.ok(!a.active());
     }
     await b.receive();
     await a.receive();
@@ -304,22 +304,21 @@ for (const merged of [false, true]) {
 test("an unanswered review remains inspectable, not silently retried, when its recipient quits", async t => {
   const client = await lab(t);
   const b = await client("reviewer", []);
-  const a = await client("requester", [ask, wait], [peer, goal]);
+  const a = await client("requester", [ask, submitted], [peer, goal]);
   await a.send("/goal collect review");
   await b.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   await a.receive();
   await a.receive();
-  const id = a.calls[1].messages.find(m => m.role === "toolResult").content[0].text.split(" ")[0];
-  assert.ok((await a.inspect()).includes(id));
+  const info = await a.inspect();
+  assert.ok(info.includes("collect review") && !/[0-9a-f]{16}/.test(info));
   assert.equal(a.calls.length, 2);
-  a.esc();
   assert.ok(!a.active());
 });
 
-test("neither the result nor its automatic checkpoint can start a reply loop", async t => {
+test("a reply cannot start a new ask even on retry", async t => {
   const client = await lab(t);
   const b = await client("reviewer", ["Ship"]);
-  const a = await client("requester", [ask, wait, ask, "Try again", ask, "Goal stopped: no new request."], [peer, goal]);
+  const a = await client("requester", [ask, submitted, ask, ask, "No new request."], [peer, goal]);
   await a.send("/goal get a review and request another");
   await b.receive();
   await a.receive();
@@ -330,32 +329,31 @@ test("neither the result nor its automatic checkpoint can start a reply loop", a
   assert.ok(!a.active());
 });
 
-test("an interrupted review resumes once, not again when a manual answer arrives", async t => {
+test("an interrupted review and a manual answer each deliver one input", async t => {
   const client = await lab(t);
   const b = await client("reviewer", [() => reply("partial", { stopReason: "length" }),
     ctx => tool("peer", { op: "reply", id: incoming(ctx).id, text: "late verdict" })(), "Sent"]);
-  const a = await client("requester", [ask, wait, "No verdict", "Goal stopped: incomplete review.", "Late notice"], [peer, goal]);
+  const a = await client("requester", [ask, submitted, "No verdict", "Late notice"], [peer, goal]);
   await a.send("/goal collect review");
   await b.receive();
   await a.receive();
   assert.equal(incoming(a.calls.at(-1)).kind, "interrupted");
-  assert.equal(a.calls.length, 4);
+  assert.equal(a.calls.length, 3);
   assert.ok(!a.active());
   await b.send("Finish the earlier reply");
   await a.receive();
   assert.equal(incoming(a.calls.at(-1)).text, "late verdict");
-  assert.equal(a.calls.length, 5);
+  assert.equal(a.calls.length, 4);
   assert.equal(a.calls.at(-1).active, false);
 });
 
-for (const how of ["Esc", "clear", "switch"]) {
+for (const how of ["stop", "clear", "switch"]) {
   test("a delayed answer cannot restart the goal after " + how, async t => {
     const client = await lab(t);
     const b = await client("reviewer", ["completed"]);
-    const a = await client("requester", [ask, wait, "Local notice"], [goal, peer]);
+    const a = await client("requester", [ask, submitted, "Local notice"], [goal, peer]);
     await a.send("/goal collect review");
     await b.receive();
-    if (how === "Esc") a.esc();
     if (how === "clear") await a.send("/goal clear");
     if (how === "switch") await a.session.extensionRunner.emit({ type: "session_before_switch", reason: "resume" });
     await a.receive();
@@ -371,23 +369,15 @@ for (const first of [true, false]) {
       const client = await lab(t);
       const { extension, queue } = atSettlement(true);
       const b = await client("reviewer", ["live verdict"]);
-      const askAgain = ctx => {
+      const askAgain = () => {
         if (remove) a.session.clearQueue();
-        return wait(ctx);
+        return reply("Sent for review.");
       };
-      // On manual resume even a stale wait request must not park us again.
-      const a = await client("requester", [ask, wait, askAgain, remove ? wait : "Checking", "Goal met: verified."],
+      const a = await client("requester", [ask, submitted, askAgain, "Read review."],
         first ? [peer, extension, goal] : [goal, peer, extension]);
       await queue(a, b.receive);
       await a.receive();
-      const id = a.calls[1].messages.find(m => m.role === "toolResult").content[0].text.split(" ")[0];
-      if (remove) {
-        assert.equal(a.calls.length, 3);
-        assert.ok(a.notice()?.includes(id) && a.notice().includes("/goal resume"));
-        assert.ok((await a.inspect()).includes(id));
-        await a.send("/goal resume");
-      }
-      assert.equal(a.calls.length, 5);
+      assert.equal(a.calls.length, remove ? 3 : 4);
       assert.ok(!a.active());
       assert.deepEqual(inputs(a.calls.at(-1)).map(m => m.text), remove ? [] : ["live verdict"]);
     });
@@ -401,7 +391,7 @@ for (const how of ["Esc", "dequeue"]) {
     const b = await client("reviewer", ["dropped"]);
     const c = await client("visitor", [request("requester", "Time?"), "Asked", "Noted"]);
     let aborted;
-    const a = await client("requester", [ask, wait, () => {
+    const a = await client("requester", [ask, submitted, () => {
       a.session.clearQueue();
       if (how === "Esc") {
         a.esc();
@@ -411,12 +401,6 @@ for (const how of ["Esc", "dequeue"]) {
     }, "Noon"], [peer, extension, goal]);
     await queue(a, b.receive);
     await aborted;
-    if (how === "dequeue") {
-      const id = a.calls[1].messages.find(m => m.role === "toolResult").content[0].text.split(" ")[0];
-      assert.ok(a.notice()?.includes(id) && a.notice().includes("/goal resume"));
-      assert.ok((await a.inspect()).includes(id));
-      a.esc();
-    }
     assert.ok(!a.active());
     await c.send("Ask the time");
     await a.receive();
@@ -426,24 +410,6 @@ for (const how of ["Esc", "dequeue"]) {
     assert.equal(incoming(c.calls.at(-1)).text, "Noon");
   });
 }
-
-test("a later list reusing a rejected ask's tool call ID cannot register it", async t => {
-  const client = await lab(t);
-  await client("reviewer", []);
-  const reused = args => () => reply(call("peer", args, { id: "reused" }), { stopReason: "toolUse" });
-  const reject = pi => pi.on("tool_result", e => {
-    if (e.toolName === "peer" && e.input.op === "ask") return { isError: true };
-  });
-  const a = await client("requester", [
-    reused({ op: "ask", name: "reviewer", text: "review" }), reused({ op: "list" }),
-    ctx => reply("Goal waiting: " + ctx.messages.find(m => m.role === "toolResult").content[0].text.split(" ")[0]),
-    "Goal stopped: request rejected.",
-  ], [peer, goal, reject]);
-  await a.send("/goal get review");
-  assert.deepEqual(a.session.messages.filter(m => m.role === "toolResult").map(m => m.isError), [true, false]);
-  assert.equal(a.calls.length, 4);
-  assert.ok(!a.active());
-});
 
 for (const mode of ["all", "one-at-a-time"]) {
   test("startup context stays with its own request, not the queued follow-up: " + mode, async t => {

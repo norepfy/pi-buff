@@ -21,10 +21,11 @@ function jsonl(rows: object[]) {
 test('wake helper enforces session match and writes metadata-only pi-wake inbox events', t => {
   const dir = mkdtempSync(join(tmpdir(), 'hd-wake-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const envBase = { XDG_CACHE_HOME: dir };
+  const envBase = { XDG_CACHE_HOME: join(dir, 'project'), PI_WAKE_ROOT: join(dir, 'pi-wake') };
 
   assert.equal(wakeEnabled({ ...envBase }), false);
   assert.equal(wakeEnabled({ ...envBase, PI_SESSION_ID: 'sess-1' }), false);
+  assert.equal(wakeEnabled({ PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-1' }), false);
   assert.equal(wakeEnabled({ ...envBase, PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-2' }), false);
   assert.equal(wakeEnabled({ ...envBase, PI_SESSION_ID: 'bad/id', PI_WAKE_ACTIVE_SESSION: 'bad/id' }), false);
   assert.equal(wakeSession({ ...envBase, PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-1' }), 'sess-1');
@@ -49,7 +50,7 @@ test('wake helper enforces session match and writes metadata-only pi-wake inbox 
 test('withdrawal is session scoped and collection racing publication cannot recreate a wake', t => {
   const dir = mkdtempSync(join(tmpdir(), 'hd-wake-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const env = { XDG_CACHE_HOME: dir, PI_SESSION_ID: 'parent', PI_WAKE_ACTIVE_SESSION: 'parent' };
+  const env = { PI_WAKE_ROOT: join(dir, 'pi-wake'), XDG_CACHE_HOME: join(dir, 'project'), PI_SESSION_ID: 'parent', PI_WAKE_ACTIVE_SESSION: 'parent' };
   const inbox = join(dir, 'pi-wake', 'inbox', 'parent');
   const receipt = 'native.claude.' + '0'.repeat(32);
   const publish = (read: () => { delivered?: boolean } | undefined) =>
@@ -395,7 +396,7 @@ if (cmd === 'pane current') {
     HERDR_PANE_ID: 'w1:p1',
     HERDR_TAB_ID: 'w1:t1',
     HERDR_WORKSPACE_ID: 'w1',
-    ...(options.keepWake ? { PI_SESSION_ID: 'pi-sess-1', PI_WAKE_ACTIVE_SESSION: 'pi-sess-1' } : {}),
+    ...(options.keepWake ? { PI_SESSION_ID: 'pi-sess-1', PI_WAKE_ACTIVE_SESSION: 'pi-sess-1', PI_WAKE_ROOT: join(cache, 'pi-wake') } : {}),
   };
   return { dir, cwd, cache, closedLog, statePath, env, parentSession, visit: () => visit() };
 }
@@ -419,6 +420,7 @@ test('async run reports wake status, prints receipt on stderr, and delivers wake
   }
   assert.equal(found, true, 'expected pi-wake inbox event');
   const [eventFile] = readdirSync(inbox);
+  assert.equal(submitted.wakeId + '.json', eventFile);
   const event = JSON.parse(readFileSync(join(inbox, eventFile), 'utf8'));
   assert.equal(event.source, 'agent-delegation');
   assert.equal(event.kind, 'result');
@@ -564,6 +566,7 @@ test('background wait outlives the foreground budget; snapshots do not lose a re
   const offline = JSON.parse((await cli('collect', '--async', receipt)).stdout);
   assert.equal(offline.status, 'submitted');
   assert.equal(offline.wake, false);
+  assert.equal(offline.wakeId, undefined);
   assert.equal(JSON.parse((await cli('collect', receipt)).stdout).status, 'submitted');
   assert.deepEqual(JSON.parse((await waiting).stdout), { status: 'ready', receipt });
   assert.equal(JSON.parse((await cli('pending')).stdout)[0].receipt, receipt);

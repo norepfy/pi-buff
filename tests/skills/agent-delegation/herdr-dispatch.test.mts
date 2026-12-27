@@ -20,7 +20,7 @@ case "$1 $2" in
       focused=false
       if [ -f visited ]; then focused=true; fi
       live=''
-      if [ -f running ]; then live=',"agent":"claude"'; fi
+      if [ -f running ]; then live=',"agent":"'"$(cat kind)"'"'; fi
       result='{"pane":{"tab_id":"tab","workspace_id":"w","terminal_id":"term","cwd":"'"$PWD"'","focused":'"$focused$live"'}}'
     else
       result=$(cat parent)
@@ -30,9 +30,10 @@ case "$1 $2" in
     result='{"tab":{"tab_id":"tab","workspace_id":"w","pane_count":1,"focused":false},
              "root_pane":{"pane_id":"child","terminal_id":"term","tab_id":"tab","workspace_id":"w","focused":false,"cwd":"'"$PWD"'"}}' ;;
   "pane process-info")
-    pid=1; if [ -f running ]; then pid=$(cat running); fi
+    pid=1; kind=sh
+    if [ -f running ]; then pid=$(cat running); kind=$(cat kind); fi
     result='{"process_info":{"shell_pid":1,"foreground_process_group_id":'"$pid"',
-      "foreground_processes":[{"name":"claude"},{"name":"agy"}]}}' ;;
+      "foreground_processes":[{"name":"'"$kind"'"}]}}' ;;
   "pane report-metadata")
     if [ -f next ]; then mv next turn.jsonl; fi
     exit 0 ;;
@@ -265,13 +266,18 @@ if (args[0] === 'usage') {
 const id = '${session}', path = '${logDir}/transcript_full.jsonl';
 const log = args[args.indexOf('--log-file')+1];
 fs.writeFileSync('running', String(process.pid));
+fs.writeFileSync('kind', 'agy');
 fs.writeFileSync('agent', JSON.stringify({agent:{agent:'agy',pane_id:'child',cwd:process.cwd(),agent_status:'idle',
   agent_session:{kind:'id',agent:'agy',source:'herdr:antigravity_cli',value:id}}}));
 const resumed = args.includes('--conversation');
+const model = args[0] === '--model' ? args[1] : 'claude-sonnet-5-5-low';
+const index = resumed ? fs.readFileSync(path,'utf8').trim().split('\\n').length + 1 : 1;
 const row = step => fs.appendFileSync(path, JSON.stringify({...step,status:'DONE'})+'\\n');
-row({type:'USER_INPUT',source:'USER_EXPLICIT',step_index:resumed?3:1,content:'<USER_REQUEST>\\n'+args.at(-1)+'\\n</USER_REQUEST>'});
-if (!resumed) {
-  row({type:'PLANNER_RESPONSE',source:'MODEL',step_index:2,model:args[1],content:'ready'});
+row({type:'USER_INPUT',source:'USER_EXPLICIT',step_index:index,content:'<USER_REQUEST>\\n'+args.at(-1)+'\\n</USER_REQUEST>'});
+const remaining = JSON.parse(fs.readFileSync('usage','utf8')).command.data.groups[0].buckets[0].remaining_fraction;
+if (resumed && (remaining > 0 || args.at(-1)==='focused')) fs.writeFileSync('visited','');
+if (!resumed || remaining > 0) {
+  row({type:'PLANNER_RESPONSE',source:'MODEL',step_index:index+1,model,content:resumed?'updated':'ready'});
 } else {
   const now = new Date(), pad = n => String(n).padStart(2,'0');
   const stamp = pad(now.getMonth()+1)+pad(now.getDate())+' '+now.toTimeString().slice(0,8);
@@ -295,36 +301,80 @@ if (!resumed) {
   const second = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'second', '--model', model));
   assert.equal(second.cleanup, 'closed');
   usage(0);
-  const ask = () => call(1, 'ask', second.receipt, '--task', 'followup');
-  assert.equal(JSON.parse(await ask()).phase, 'preflight');
+  const ask = (code: number) => call(code, 'ask', second.receipt, '--task', 'followup');
+  assert.equal(JSON.parse(await ask(1)).phase, 'preflight');
   assert.equal(tabs(), 2);
+  usage(0.5); // top-up before reset: the same receipt can still submit exactly once
+  const next = JSON.parse(await ask(0));
+  assert.equal(next.result, 'updated');
+  assert.equal(next.session, second.session);
+  assert.equal(next.cleanup, 'closed'); // browsing a successful turn is not takeover
+  rmSync(join(cwd, 'visited'));
   usage(0, new Date(0).toISOString());
-  const runtime = JSON.parse(await ask());
+  const late = () => call(1, 'ask', next.receipt, '--task', 'late');
+  const runtime = JSON.parse(await late());
   assert.equal(runtime.phase, 'turn');
   assert.equal(runtime.reason, 'quota_exhausted');
   assert.equal(runtime.cleanup, 'closed');
   assert.ok(Date.parse(runtime.resetAt) > Date.now());
-  assert.equal(tabs(), 3);
+  assert.equal(runtime.result, undefined);
+  assert.equal(JSON.parse(await late()).reason, 'receipt_unavailable');
+  assert.equal(tabs(), 4);
   assert.doesNotMatch(JSON.stringify(runtime), /Sensitive/);
   const evidence = JSON.parse(readFileSync(join(cwd, 'evidence'), 'utf8'));
   assert.equal(evidence.mode, 0o600);
   assert.throws(() => readFileSync(evidence.log), { code: 'ENOENT' });
+
+  // An unknown default isn't a Gemini selection, even if it coerces to that string.
+  rmSync(join(logDir, 'transcript_full.jsonl'));
+  usage(0);
+  writeFileSync(join(root, 'settings.json'), JSON.stringify({ model: [model] }));
+  const other = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'default'));
+  assert.equal(other.result, 'ready');
+  // A focused pane snapshot can arrive ahead of the focus event.
+  const before = readFileSync(join(cwd, 'calls'), 'utf8');
+  const focused = JSON.parse(await call(1, 'ask', other.receipt, '--task', 'focused'));
+  assert.equal(focused.reason, 'quota_exhausted');
+  assert.equal(focused.cleanup, 'kept');
+  assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8').slice(before.length), /pane close/);
 });
 
 test('Codex breaker needs current ChatGPT ordinary denial, matching pool and no credits; timeout fails open', async t => {
-  const { home, cwd, run } = await fixture(t);
+  const { home, cwd, call, run } = await fixture(t);
   writeFileSync(join(home, 'codex'), `#!/usr/bin/env node
 const fs = require('fs');
-if (process.argv[2] !== 'app-server') process.exit(1);
 const mode = fs.readFileSync('mode','utf8');
+if (process.argv[2] !== 'app-server') {
+  const id = '12345678-1234-4234-8234-123456789012', cwd = process.cwd();
+  const path = cwd+'/rollout-test-'+id+'.jsonl';
+  fs.writeFileSync('running',String(process.pid));
+  fs.writeFileSync('kind','codex');
+  fs.writeFileSync('agent',JSON.stringify({agent:{agent:'codex',pane_id:'child',cwd,
+    agent_status:mode==='denied'?'blocked':'idle',agent_session:{kind:'path',agent:'codex',source:'herdr:codex',value:path}}}));
+  if (mode==='denied') process.exit(0); // quota dialog, no terminal error or answer
+  const event = payload => ({type:'event_msg',payload});
+  const item = item => event({type:'item_completed',thread_id:id,turn_id:'t',item});
+  const rows = [{type:'session_meta',payload:{id,cwd}},event({type:'task_started',turn_id:'t'}),
+    {type:'turn_context',payload:{turn_id:'t',cwd,model:mode==='model'?'other':'gpt'}},
+    item({type:'UserMessage',content:[{type:'Text',text:process.argv.at(-1)}]})];
+  if (mode==='late') {
+    rows.push(event({type:'task_complete',turn_id:'t',last_agent_message:null,error:{codex_error_info:'usage_limit_exceeded'}}));
+  } else {
+    rows.push(item({type:'AgentMessage',phase:'final_answer',content:[{type:'Text',text:'ok'}]}),
+      event({type:'task_complete',turn_id:'t',last_agent_message:'ok'}));
+  }
+  fs.writeFileSync(path,rows.map(x=>JSON.stringify(x)+'\\n').join(''));
+  process.exit(0);
+}
 const limit = {limitId:'codex', primary:{ usedPercent:100,resetsAt:Math.ceil(Date.now()/1000)+300 },
   credits:{hasCredits:mode==='credits', unlimited:false}};
+const pool = mode==='conflict'?{...limit,credits:{hasCredits:true,unlimited:false}}:limit;
 const replies = {
   initialize:{codexHome:process.env.HOME+'/.codex'},
   'config/read':{config:{model:'gpt',model_provider:mode==='custom'?'local':'openai'}},
   'account/read':{account:{type:mode==='api'?'apiKey':'chatgpt'}},
-  'account/rateLimits/read':{ordinaryUsageAllowed:mode==='allowed',accountId:'private-account',
-    rateLimits:limit, rateLimitsByLimitId:mode==='pools'?{codex:limit,other:{}}:{codex:limit}}
+  'account/rateLimits/read':{ordinaryUsageAllowed:mode==='allowed'||mode==='late',accountId:'private-account',
+    rateLimits:limit, rateLimitsByLimitId:mode==='pools'?{codex:limit,other:{}}:{codex:pool}}
 };
 require('readline').createInterface({input:process.stdin}).on('line',line=>{
   const {id,method}=JSON.parse(line);
@@ -337,16 +387,28 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   if (id) console.log(JSON.stringify({id,result:replies[method]}));
 });
 `, { mode: 0o700 });
-  for (const mode of ['denied', 'credits', 'allowed', 'api', 'custom', 'pools', 'timeout']) {
+  writeFileSync(join(cwd, 'mode'), 'denied');
+  const denied = await run('codex', '--user-requested');
+  assert.equal(denied.reason, 'quota_exhausted');
+  assert.equal(denied.phase, 'preflight');
+  assert.ok(Date.parse(denied.resetAt) > Date.now());
+  assert.doesNotMatch(JSON.stringify(denied), /private-account/);
+  assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8'), /tab create/);
+
+  writeFileSync(join(cwd, 'mode'), 'late');
+  const late = await run('codex', '--user-requested');
+  assert.equal(late.reason, 'quota_exhausted');
+  assert.equal(late.phase, 'turn');
+  assert.equal(late.cleanup, 'closed');
+  assert.match(readFileSync(join(cwd, 'calls'), 'utf8'), /pane close/);
+
+  for (const mode of ['credits', 'allowed', 'api', 'custom', 'pools', 'model', 'conflict', 'timeout']) {
     writeFileSync(join(cwd, 'mode'), mode);
-    const result = await run('codex', '--user-requested');
+    const model = mode === 'model' ? ['--model', 'other'] : [];
+    const result = JSON.parse(await call(0, 'run', '--kind', 'codex', '--task', mode, ...model));
+    assert.equal(result.result, 'ok', mode);
+    assert.equal(result.cleanup, 'closed', mode);
     assert.doesNotMatch(JSON.stringify(result), /private-account/);
-    if (mode === 'denied') {
-      assert.equal(result.reason, 'quota_exhausted');
-      assert.equal(result.phase, 'preflight');
-      assert.ok(Date.parse(result.resetAt) > Date.now());
-      assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8'), /tab create/);
-    } else assert.equal(result.reason, 'submission_unconfirmed', mode);
   }
   const pid = Number(readFileSync(join(cwd, 'descendant'), 'utf8'));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });

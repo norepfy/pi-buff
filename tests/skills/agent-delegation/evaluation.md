@@ -109,3 +109,23 @@ Repeat with `node --test tests/skills/agent-delegation/*.test.mts` for the
 account, model, timeout, receipt, takeover and wake controls. Open question:
 without a bound executor error (e.g. dialog only), preserve the live client.
 Do not infer a turn failure from a separate balance snapshot or screen text.
+
+### Offline preflight comparison
+
+In disposable copies of the dispatch fixture, bypass the probe, or reduce the
+Codex decision to `ordinaryUsageAllowed === false`. Count actual fake Herdr
+create/close calls and try the original agy receipt again after a top-up.
+These are simulated client behaviors, not measurements of a live provider.
+
+| Case | Without the safeguard | With the safeguard |
+| --- | --- | --- |
+| agy exhausted before `ask` | 1 create, 1 close; executor refused; old receipt unavailable | 0 creates; same receipt returned a new answer after top-up |
+| Codex exhausted, dialog only | 1 create, 0 closes; unconfirmed, kept | 0 creates |
+| Codex with a terminal quota error | 1 create, 1 close | Same if the denial arrives after launch |
+| Codex ordinary usage denied, but credits, API account, custom provider, multiple pools or another selected model | Ordinary-only check blocked all five | All five returned a verified answer and closed |
+
+The original checks also blocked a usable agy default when a non-string
+setting coerced to a Gemini ID, and a usable Codex turn when only the keyed
+pool reported credits. Both now deliver. A focused snapshot without a focus
+event used to close a failed agy tab; now it stays open. A verified successful
+agy turn still closes after browsing. See `herdr-dispatch.test.mts`.

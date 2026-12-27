@@ -12,11 +12,17 @@
 
 ## 快速开始
 
-前置条件：Python 3 和 `cloudflared`。在终端同一作用域下安装 `agent-link` 和 `pi-wake`，再在 Pi 中运行 `/reload`：
+需要 Python 3，创建公网链接还需要 `cloudflared`。在终端运行：
 
 ```sh
-npx pibuff --skill agent-link --package pi-wake
+npx pibuff --skill agent-link
 ```
+
+在 Pi 中运行 `/reload`。没有 `pi-wake` 也能创建链接、收发消息和文件。想查收时说「看看有没有新消息或文件」即可（`recv`）。
+
+想自动收到提醒时，在终端运行 `npx pibuff --package pi-wake`，再回原会话运行 `/reload`。**之前发给朋友的链接继续用，不必重开或重发。** 停用提醒后，仍可手动查收。
+
+`status`、`status TOKEN` 和 `status NAME` 都会显示当前会话是否在监听（`active` 或 `unconfirmed`）。`queued` 是待送达的提醒数，不是未读消息数。开启提醒或恢复 Pi 后，手动查过的内容也可能收到补提醒。提醒不含正文、文件名或完整令牌。
 
 ## 单向（Bob 无需安装）
 
@@ -42,5 +48,6 @@ Alice 单独发送 `link start`，再私下转发**完整邀请**。Bob 的 AI �
 
 ## 注意事项
 
+- 在 Pi 内请使用原会话的 Bash 工具。会话 ID 缺失或冲突时，不能创建、恢复或默认选取收件箱。项目改写 `XDG_CACHE_HOME` 不会改变提醒去向。如需自定义目录，请在启动 Pi 和收件箱前设置 [`PI_WAKE_ROOT`](https://github.com/norepfy/pi-wake/blob/main/README.zh.md)。
 - 备注名仅本地有效（不代表身份，不写入 `pi-peer`）。
 - 旧版双向收件箱已不支持：升级前先用旧版本停止，再重新创建。

@@ -30,7 +30,7 @@ Install the workflow bundle above (Pi 1.10+, Chrome 120+, Python 3.8+):
 npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-compact pi-browse
 ```
 
-Pick a scope, confirm, run `/reload` (or restart Pi), then run `/setup-browse`. *(Add `--prompt audit-agent-context reduce-architecture-entropy` for reusable review gates in `GOAL.md`.)*
+Pick a scope, confirm, run `/reload` (or restart Pi), then run `/setup-browse`. *(Add `--prompt audit-agent-context reduce-architecture-entropy` for optional context and architecture reviews.)*
 
 <details>
 <summary>CLI examples, paths, and update caveats</summary>
@@ -76,11 +76,24 @@ Single skill: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skil
 
 ## Works well together
 
-`/goal` can wait for a local review via `pi-peer` or a background job via `pi-wake`. In `Waiting`, Pi skips model calls to check progress and resumes when the requested result arrives.
+`pi-peer` brings review replies to the session. `pi-wake` notifies it when background work finishes. The agent can act on these inputs without restarting a stopped `/goal`.
 
 <p align="center">
-  <a href="assets/integrations.svg"><img src="assets/integrations.svg" alt="How pi-buff connects: optional workflow bitter-lesson to GOAL.md to pi-goal; direct pairings pi-lark with pi-peer (admin DM and final reply), pi-peer with pi-goal (local review), agent-delegation to pi-wake (async wake for main Pi), pi-wake to pi-goal (background jobs and delegations resume /goal), agent-link to pi-wake (cross-device inbox notice, not for /goal), and pi-codex with pi-browse (opt-in read-only API balance in Chrome); pi-compact recognizes history from pi-goal, pi-peer, pi-wake, and pi-lark during context compaction." width="100%"></a>
+  <a href="assets/integrations.svg"><img src="assets/integrations.svg" alt="Optional goal workflow: bitter-lesson, GOAL.md and pi-goal. pi-lark and pi-peer support admin DMs. Peer replies and pi-wake events reach the Pi session without restarting a goal. agent-delegation and agent-link can notify via pi-wake. pi-codex can read balances via pi-browse, and pi-compact retains extension history." width="100%"></a>
 </p>
+
+<a name="session-entry"></a>
+<details>
+<summary>Managed sessions: <code>pi:session-entry</code></summary>
+
+`pi-lark` offers this event for admin DMs. `pi-peer` can use any trusted provider that follows the same contract. Local peer messaging and ordinary bot replies work independently.
+
+- **Bind.** The host sets `PI_SESSION_ENTRY=managed` before launching Pi. On each `session_start`, the provider calls `pi.events.emit("pi:session-entry", { ctx, current })`. Match by `ctx.sessionManager` in either load order. In managed mode, no matching event means no access, not local privileges.
+- **Identify.** Call `current()` before any asynchronous work. It throws outside a live request. The returned object binds `input` (the sender’s own plain text, or an empty string), `signal` (an `AbortSignal` for cancellation) and optional opaque string IDs `turn` and `previous`. Only supply `previous` for adjacent plain inputs from the same sender and chat. Never infer it from history.
+- **Authorize.** On that object, `await authorize(preview?, signal?)` rechecks access. A preview string requires explicit approval for just that action. On rejection, cancellation or a changed request, do not act.
+- **Reply.** Optional `receipt(text)` reports progress in the live turn. Call `const reply = defer()` while it is live, then `await reply(text, signal)` once for the matching final result. The provider checks access again and sends only to the original chat. This grants no tool permissions.
+
+</details>
 
 ## Prompts
 

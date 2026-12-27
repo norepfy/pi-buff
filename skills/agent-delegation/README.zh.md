@@ -50,8 +50,8 @@ DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # 或 "$HOME/.agents
 
 **Herdr 原生委派失败。** 确认拒绝时返回 `status: "failed"`（退出码 1）、`kind`、`reason`、`phase`、`cleanup`，能确定时附带额度池 `quota` 和 ISO 重置时间 `resetAt`。原因包括额度用尽 `quota_exhausted`、限流 `rate_limited`、余额不足 `insufficient_balance`、认证失败 `auth_failed`、服务不可用 `service_unavailable`。单独的 429 不代表额度用尽。结果无法核实时仍为 `unconfirmed`，不要重发。
 
-- `preflight`：本机默认配置下，agy 查询对应模型池，Codex 查询 ChatGPT 套餐和可用点数。确认拒绝时不开 Tab，不消耗原 `ask` 回执。每次实时查询，不跨任务缓存；账号、额度池不明或查询超时则照常派发。
-- `turn`：agy 核对当轮输入与独立进程日志；Codex、Claude、OpenCode 读取原生终态错误。技能不重试、不换模型。失败时若用户访问过、指定保留、仍在工作或无法安全关闭，则保留 Tab。唤醒只含元数据，详情通过回执查收。
+- `preflight`：本机默认配置下，agy 查询对应模型池，Codex 查询 ChatGPT 套餐和可用点数。确认拒绝时不开 Tab，不消耗原 `ask` 回执。每次实时查询，不跨任务缓存；账号或额度池不明、点数信息冲突或查询超时则照常派发。
+- `turn`：agy 核对当轮输入与独立进程日志；Codex、Claude、OpenCode 读取原生终态错误。`ask` 已提交时，即使本轮失败，原回执也已消耗。技能不重试、不换模型。失败时若用户访问过、指定保留、仍在工作或无法安全关闭，则保留 Tab。唤醒只含元数据，详情通过回执查收。
 
 <details>
 <summary>工作流程</summary>

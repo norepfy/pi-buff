@@ -899,7 +899,7 @@ test("a whole-group grant is confined to that group, requires a mention and conf
   const member = "ou_member000";
   try {
     await bot.start();
-    await bot.receive({ ...management("grant", "授权本群使用你"), ...room }); await bot.drain();
+    await bot.receive({ ...management("grant", "允许本群使用你"), ...room }); await bot.drain();
     assert.deepEqual((await readConfigSnapshot(dir))?.config.groups, ["oc_room"]);
     await bot.receive({ ...msg("shared", member), ...room });
     await bot.receive({ ...msg("unmentioned", member), ...room, mentionedBot: false });

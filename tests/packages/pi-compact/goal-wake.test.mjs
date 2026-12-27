@@ -22,7 +22,6 @@ test("a goal is historical, complete or a gap, independent of progress depth and
   const id = start(sm, objective);
   const control = { history: { kind: "control" } };
   sm.appendCustomMessageEntry("planner", "Resume the goal.", true, control);
-  sm.appendCustomMessageEntry("tick", "Goal checkpoint", false, control);
   for (let i = 0; i < 80; i++) {
     sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "reading " + i }], stopReason: "toolUse" });
   }
@@ -30,7 +29,7 @@ test("a goal is historical, complete or a gap, independent of progress depth and
   const summary = render(sm);
   assert.ok(summary.includes("[" + id + " historical_goal_no_grant] " + objective));
   assert.ok(summary.indexOf(limit) < summary.indexOf("local checks only"));
-  assert.doesNotMatch(summary, /Resume the goal|Goal checkpoint/);
+  assert.doesNotMatch(summary, /Resume the goal/);
   for (const cap of [500, 1100, 1800]) {
     const small = render(sm, cap, "Inspect");
     assert.ok(small.length <= cap);
@@ -57,20 +56,43 @@ test("a recorded goal must match its own marker, never borrow authority or displ
   assert.ok([...history(branch)].some(e => e.id === old && e.text === "obsolete objective"));
 });
 
-test("a goal cannot be isolated from a later missing correction", () => {
-  for (const role of ["user", "lark"]) {
-    for (const content of ["z".repeat(18000), [{ type: "image", mimeType: "image/png", data: "AA==" }]]) {
-      const sm = SessionManager.inMemory();
-      start(sm, "earlier grant");
-      if (role === "user") user(sm, content);
-      else sm.appendCustomMessageEntry("lark", content, true, { history: { kind: "request" } });
-      user(sm, "review first");
-      const summary = render(sm, 11000, "grant");
-      assert.doesNotMatch(summary, /earlier grant/);
-      assert.match(summary, /review first/);
-    }
-  }
-});
+for (const role of ["user", "chat"]) {
+  const input = (sm, content) => role === "user" ? user(sm, content)
+    : sm.appendCustomMessageEntry("chat", content, true, { history: { kind: "request" } });
+
+  test(role + ": an omitted correction must not leave an earlier grant in isolation", () => {
+    const sm = SessionManager.inMemory();
+    start(sm, "earlier grant");
+    input(sm, "z".repeat(18000));
+    user(sm, "review first");
+    const summary = render(sm, 11000, "grant");
+    assert.doesNotMatch(summary, /earlier grant/);
+    assert.match(summary, /review first/);
+  });
+
+  test(role + ": a referenced image preserves both the historical task and its correction", () => {
+    const sm = SessionManager.inMemory();
+    const task = start(sm, "Compute the sum of the approved amounts");
+    const change = input(sm, [{ type: "text", text: "Use pending instead. No writes." },
+      { type: "image", mimeType: "image/png", data: "PRIVATE_BYTES" }]);
+    const summary = render(sm);
+    assert.ok(summary.includes("[" + task + " historical_goal_no_grant] Compute the sum"));
+    assert.ok(summary.indexOf(change) > summary.indexOf(task));
+    assert.match(summary, /\[images: 1\]\nUse pending instead\. No writes\./);
+    assert.doesNotMatch(summary, /PRIVATE_BYTES/);
+    if (role === "chat") assert.match(summary, /external_request_no_grant/);
+    const small = render(sm, 235);
+    assert.ok(small.includes(change) || !small.includes("Compute the sum"));
+
+    // The correction can also be entirely in the attachment.
+    const image = { type: "image", mimeType: "image/png", data: "UPDATED_BYTES" };
+    sm.appendContextEdit(change, { content: [image] });
+    const edited = render(sm);
+    assert.ok(edited.includes(change) && edited.includes("[images: 1]"));
+    assert.doesNotMatch(edited, /Use pending|UPDATED_BYTES|PRIVATE_BYTES/);
+    assert.deepEqual([...history(sm.getBranch())].find(e => e.id === change).images, [image]);
+  });
+}
 
 test("clear, replacement and edits refresh the correct archived goal on each branch", () => {
   const sm = SessionManager.inMemory();

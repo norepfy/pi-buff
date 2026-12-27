@@ -172,19 +172,23 @@ test("recovery requires consecutive slices on the same handle and rejects late r
   record.check("7");
 });
 
-test("lost automatic readback preserves the acknowledged click and still prevents replay",async()=>{
+for (const batch of [false,true]) test("lost automatic readback preserves the " +
+    (batch ? "batch" : "single") + " click and prevents replay",async()=>{
   const {journal}=await import("../../../../packages/pi-browse/src/index.ts");
   const {MissingReply}=await import("../../../../packages/pi-browse/native/client.mjs");
   const record=journal();
   const calls=[];
-  const result=await record.single("7",{op:"click",session:"s",tab:"7-aa",ref:"r2"},async cmd=>{
+  const click={op:"click",session:"s",tab:"7-aa",ref:"r2"};
+  const send=async cmd=>{
     calls.push(cmd.op);
     if(cmd.op==="near")throw new MissingReply(Error("lost"));
     return "Sent";
-  });
-  assert.deepEqual(calls,["click","near"]);
+  };
+  const result=batch ? await record.run(click.tab,[click],send,"7") : await record.single("7",click,send);
   assert.match(result,/Sent.*do not repeat/s);
-  assert.throws(()=>record.check("7"),/uncertain/);
+  if(batch) assert.match(record.get(click.tab), /click dispatched/);
+  await assert.rejects(record.single("7",{...click,tab:"7-bb"},send),/uncertain/);
+  assert.deepEqual(calls,["click","near"]);
 });
 
 test("progress retains only outcomes across interruption and stops on restriction", async () => {
@@ -310,7 +314,10 @@ test("preview follows only acknowledged clicks or same-origin opens; read failur
   await run(click,"Route changed. Verify with see tab=34-bb","bad",["click"]);
   const {journal}=await import("../../../../packages/pi-browse/src/index.ts");
   const record=journal();
-  const report=await record.run("s",[click],cmd=>run(cmd,"Sent",Error("stale"),["click","near"]));
+  const report=await record.run("s",[click],async cmd=>{
+    if(cmd.op==="near") throw Error("stale");
+    return "Sent";
+  });
   assert.match(report,/Sent.*do not repeat/s);
   assert.equal(record.get("s"),"1: click dispatched; business result unknown");
   assert.match(await run(click,"Sent","STOP: human",["click","near"]),/STOP:/);

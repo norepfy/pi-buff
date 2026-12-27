@@ -373,7 +373,7 @@ def exercise(root, url):
                 assert [e["modelId"] for e in events if e["type"] == "model_change"] == ["alternate"]
                 assert [e["thinkingLevel"] for e in events if e["type"] == "thinking_level_change"] == ["high"]
             # Simulate a busy parent: a wake is queued but not yet sent by pi-wake.
-            caller.update(PI_WAKE_ACTIVE_SESSION=sid, XDG_CACHE_HOME=str(root / "cache"))
+            caller.update(PI_WAKE_ACTIVE_SESSION=sid, PI_WAKE_ROOT=str(root / "cache/pi-wake"))
             submitted = call("run", "--async", "--keep", "--model", "local-test/probe", "--thinking", "off",
                              "--label", "Review", "--task", "one")
             inbox = root / "cache/pi-wake/inbox" / sid
@@ -382,7 +382,7 @@ def exercise(root, url):
             assert call("wait", submitted["receipt"])["status"] == "ready"
             kept = call("collect", "--async", submitted["receipt"], "--keep")
             assert not list(inbox.glob("*.json"))
-            del caller["PI_WAKE_ACTIVE_SESSION"], caller["XDG_CACHE_HOME"]
+            del caller["PI_WAKE_ACTIVE_SESSION"], caller["PI_WAKE_ROOT"]
             pane = kept["pane"]
             process = json.loads(tern("process", pane, "--json"))["foreground"]
             assert process["name"] == "pi" and process["pid"] > 0

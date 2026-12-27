@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Type } from "typebox";
 import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,42 +7,31 @@ import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall as call } f
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
 import wake from "../../../packages/pi-wake/extensions/index.ts";
-import { sessionQueue } from "../../../packages/pi-wake/extensions/queue.ts";
-import { checkLimit, open } from "./session.mjs";
+import { open } from "./session.mjs";
 
 const job = "11223344556677889900aabbccddeeff";
 const receipt = JSON.stringify({ status: "submitted", wake: true, wakeId: job });
-const waiting = "Review running.\n\nGoal waiting: " + job;
 const shell = command => () => reply(call("bash", { command }), { stopReason: "toolUse" });
-const other = "00112233445566778899aabbccddeeff";
-const both = shell("echo '[" + receipt + "," + receipt.replace(job, other) + "]'");
 const submit = shell("printf '%s\\n' 'receipt=example' '" + receipt + "'");
 
-async function setup(t, script, { maxChecks, beforeWake, before = [], after = [], extensions = [goal, wake] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "pi-goal-await-"));
+async function setup(t, script, { before = [], extensions = [goal, wake] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "pi-goal-events-"));
   const manager = SessionManager.inMemory(dir);
-  const env = { XDG_CACHE_HOME: dir, PI_SESSION_ID: manager.getSessionId() };
-  checkLimit(t, maxChecks);
+  const env = { PI_WAKE_ROOT: join(dir, "pi-wake"), PI_SESSION_ID: manager.getSessionId() };
   for (const [name, value] of Object.entries(env)) {
     const old = process.env[name];
     process.env[name] = value;
     t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
   }
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  let emit, poll, input, status;
+  let poll, status;
   const fake = createFauxCore({});
   const calls = [];
   fake.setResponses(script.map(step => context => {
     calls.push({ active: !!status, messages: context.messages });
     return typeof step === "function" ? step(context) : reply(step);
   }));
-  const host = pi => {
-    emit = pi.sendMessage;
-    if (beforeWake) pi.on("before_agent_start", event => {
-      if (event.messageType === "custom" && event.message.customType === "pi-wake") return beforeWake();
-    });
-  };
-  const session = await open(dir, [], [...before, ...extensions, host, ...after], { manager, fake, tools: ["bash", "write", "goal_*"] });
+  const session = await open(dir, [], [...before, ...extensions], { manager, fake, tools: ["bash", "write", "goal_*"] });
   t.after(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     session.dispose();
@@ -52,17 +40,11 @@ async function setup(t, script, { maxChecks, beforeWake, before = [], after = []
   await session.bindExtensions({ mode: "tui", commandContextActions: { waitForIdle: () => session.waitForIdle() },
     uiContext: {
       getEditorText: () => "", notify() {}, setStatus(k, value) { if (k === "goal") status = value; },
-      select: async (_title, options) => options[1],
-      onTerminalInput(fn) { input = fn; return () => { input = undefined; }; },
+      onTerminalInput() { return () => {}; },
     },
   });
   clock.mock.restore();
   const send = async text => { await session.prompt(text); await session.waitForIdle(); };
-  const synthetic = async (key, owner = manager.getSessionId()) => {
-    emit({ customType: "pi-wake", details: { id: "notice", session: owner, keys: [key].flat().map(id => "event:" + id + ".json") },
-      display: false, content: "Background event: " + key }, { triggerTurn: true, deliverAs: "followUp" });
-    await session.waitForIdle();
-  };
   const inbox = join(dir, "pi-wake", "inbox", manager.getSessionId());
   let now = Date.now();
   const deliver = async key => {
@@ -78,204 +60,11 @@ async function setup(t, script, { maxChecks, beforeWake, before = [], after = []
     try { await poll(); } finally { tick.mock.restore(); }
     await session.waitForIdle();
   };
-  return { dir, send, session, manager, calls, deliver, synthetic, poll, esc: () => input?.("\x1b"), active: () => !!status };
-}
-
-test("a delayed launch receipt from another goal cannot park its successor", { timeout: 5000 }, async t => {
-  const started = Promise.withResolvers(), release = Promise.withResolvers();
-  let late;
-  const queue = pi => {
-    pi.on("tool_result", async event => {
-      if (event.toolName !== "bash") return;
-      started.resolve();
-      await release.promise;
-    });
-    pi.registerTool({
-      name: "goal_queue", label: "Queue", description: "Start job.",
-      parameters: Type.Object({}),
-      async execute(id, args, signal, emit, ctx) {
-        late = ctx.executeTool("bash", { command: "echo '" + receipt + "'" });
-        await started.promise;
-        return { content: [{ type: "text", text: "Queued" }], details: {} };
-      },
-    });
-  };
-  const { send, active, calls } = await setup(t, [
-    () => reply(call("goal_queue", {}), { stopReason: "toolUse" }),
-    "Queued", "Goal met: first submitted",
-    async () => { release.resolve(); await late; return reply(waiting); },
-    "Goal stopped: no job for this task",
-  ], { before: [queue] });
-  try {
-    await send("/goal start first job");
-    await send("/goal check the second job");
-  } finally { release.resolve(); }
-  assert.equal((await late).isError, false);
-  assert.equal(active(), false);
-  assert.equal(calls.length, 5);
-});
-
-test("a receipt rejected by a later tool hook cannot enable waiting", async t => {
-  const veto = pi => pi.on("tool_result", () => ({ isError: true }));
-  const { send, calls, active } = await setup(t, [submit, waiting, "Goal stopped: no valid job"], { after: [veto] });
-  await send("/goal review");
-  assert.equal(active(), false);
-  assert.equal(calls.length, 3);
-});
-
-test("only a matching delivery continues a pending goal; no polling or unrelated extra requests", async t => {
-  const { calls, manager, send, deliver, synthetic, session, active } = await setup(t, [
-    submit, waiting, "Other task", "Other session", "Checking the result", "Goal met: verified", "Duplicate",
-  ]);
-  await send("/goal review then verify");
-  assert.equal(calls.length, 2);
-  assert.ok(active());
-  await deliver(job.slice(0, 16));
-  await synthetic(job, "another");
-  assert.equal(calls.length, 4);
-  assert.equal(manager.getBranch().filter(e => e.customType === "goal.checkpoint").length, 0);
-  manager.appendCompaction("brief", null, 20000);
-  session.refreshContext();
-  await deliver(job);
-  assert.equal(calls.length, 6);
-  assert.ok(JSON.stringify(calls[4].messages).includes("review then verify"));
-  assert.equal(active(), false);
-  await deliver(job);
-  assert.equal(calls.length, 7);
-  assert.equal(fakeRequests(session), 7);
-});
-
-function notice(pi) {
-  pi.registerCommand("notice", { handler() {
-    pi.sendMessage({ customType: "notice", display: false, content: "Unrelated" }, { triggerTurn: true });
-  } });
-}
-
-for (const wakeFirst of [false, true]) {
-  test("a wake queued behind a notice still delivers the verdict, wake first: " + wakeFirst, { timeout: 5000 }, async t => {
-    const entered = Promise.withResolvers(), release = Promise.withResolvers();
-    const starts = [];
-    const pause = pi => {
-      pi.on("agent_settled", () => { entered.resolve(); return release.promise; });
-      pi.on("before_agent_start", event => {
-        if (event.messageType === "custom") starts.push(event.message.customType);
-      });
-    };
-    const { session, send, deliver, dir, active } = await setup(t, [
-      submit, waiting, "Unrelated notice", "Checking review", shell("echo approved >> verdict"), "Goal met: saved.",
-    ], { extensions: wakeFirst ? [wake, goal] : [goal, wake], after: [notice, pause] });
-    const launch = send("/goal store the review");
-    await entered.promise;
-    try {
-      await session.prompt("/notice");
-      await deliver(job);
-    } finally {
-      release.resolve();
-      await launch;
-      await session.waitForIdle();
-    }
-    assert.ok(starts.includes("notice") && !starts.includes("pi-wake"));
-    assert.equal(session.messages.filter(m => m.customType === "pi-wake").length, 1);
-    assert.equal(readFileSync(join(dir, "verdict"), "utf8"), "approved\n");
-    assert.equal(active(), false);
-  });
-}
-
-test("clear during unrelated notice startup does not swallow the next goal", { timeout: 5000 }, async t => {
-  const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const pause = pi => pi.on("before_agent_start", event => {
-    if (event.messageType !== "custom" || event.message.customType !== "notice") return;
-    entered.resolve();
-    return release.promise;
-  });
-  const objective = "save fresh to replacement";
-  const { session, send, dir, calls, active } = await setup(t, [
-    submit, waiting, "Unrelated notice", shell("echo fresh >> replacement"), "Goal met: saved.", "Goal met: checked.",
-  ], { after: [notice, pause] });
-  await send("/goal original");
-  assert.ok(active());
-  await session.prompt("/notice");
-  await entered.promise;
-  let replacement;
-  try {
-    await session.prompt("/goal clear");
-    replacement = send("/goal " + objective);
-  } finally {
-    release.resolve();
-    await replacement;
-  }
-  assert.ok(calls.some(c => c.active && JSON.stringify(c.messages).includes(objective)));
-  assert.equal(readFileSync(join(dir, "replacement"), "utf8"), "fresh\n");
-  assert.equal(active(), false);
-});
-
-test("rebinding the same SDK session during delivery cannot lose the result", async t => {
-  let rebound = false;
-  const rebind = pi => pi.on("before_agent_start", async event => {
-    if (event.messageType !== "custom" || event.message.customType !== "pi-wake") return;
-    await session.bindExtensions({});
-    rebound = true;
-  });
-  const { session, send, deliver, dir, active } = await setup(t, [
-    submit, waiting, "Checking verdict", shell("echo approved > verdict"), "Goal met: saved.",
-  ], { before: [rebind] });
-  await send("/goal store the review");
-  assert.ok(active());
-  await deliver(job);
-  assert.ok(rebound);
-  assert.equal(readFileSync(join(dir, "verdict"), "utf8"), "approved\n");
-  assert.equal(active(), false);
-});
-
-test("a standby listener cannot promise delivery owned by a different client", async t => {
-  const { manager, send, calls, active } = await setup(t, [
-    submit, waiting, "Goal stopped: no local delivery",
-  ]);
-  const owner = sessionQueue(manager.getSessionId());
-  t.after(owner.close);
-  assert.ok(owner.listen());
-  await send("/goal review");
-  assert.equal(calls.length, 3);
-  assert.equal(active(), false);
-});
-
-test("a forged pi-wake message with matching session and keys cannot resume a waiting goal", async t => {
-  const { send, synthetic, calls, active } = await setup(t, [
-    submit, waiting, "Ordinary notification", "Goal met: unexpected check",
-  ]);
-  await send("/goal review");
-  assert.ok(active());
-  await synthetic(job);
-  assert.equal(calls.length, 3);
-  assert.ok(active());
-});
-
-for (const [first, second] of [[job, other], [other, job]]) {
-  test("parallel receipts: wake on " + first + ", then explicitly wait for " + second, async t => {
-    const { send, deliver, synthetic, calls, active, dir } = await setup(t, [
-      both, "Review launched", waiting,
-      "Checking first", shell("echo first >> verified"), "Goal waiting: " + second,
-      "Duplicate", "Wrong session",
-      "Checking second", shell("echo second >> verified"), "Goal met: verified both",
-    ]);
-    await send("/goal verify both");
-    assert.equal(calls.length, 3);
-    await deliver(first);
-    assert.equal(calls.length, 6);
-    assert.ok(active());
-    await deliver(first);
-    await synthetic(second, "another");
-    assert.equal(calls.length, 8);
-    assert.equal(readFileSync(join(dir, "verified"), "utf8"), "first\n");
-    await deliver(second);
-    assert.equal(calls.length, 11);
-    assert.equal(readFileSync(join(dir, "verified"), "utf8"), "first\nsecond\n");
-    assert.equal(active(), false);
-  });
+  return { dir, send, session, manager, calls, deliver, poll, active: () => !!status };
 }
 
 for (const queue of ["steer", "followUp"]) {
-  test(queue + " queued before settlement must reach the model before an automatic check", async t => {
+  test(queue + " queued before settlement reaches the model without a spurious turn", async t => {
     let sent = false;
     const enqueue = pi => pi.on("agent_before_settle", async () => {
       if (sent) return;
@@ -283,7 +72,7 @@ for (const queue of ["steer", "followUp"]) {
       await session[queue]("stop now");
     });
     const { send, calls, session, active } = await setup(t, [
-      "Still working", "Goal stopped: request withdrawn.", "Extra work",
+      "Still working", "request withdrawn.", "Extra work",
     ], { before: [enqueue] });
     await send("/goal verify inventory");
     assert.ok(calls[1].messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("stop now")));
@@ -292,34 +81,15 @@ for (const queue of ["steer", "followUp"]) {
   });
 }
 
-test("a delivered result survives two mistaken blockers without another launch", async t => {
-  const { send, deliver, calls, dir, active } = await setup(t, [
-    submit, waiting, shell("printf 'retain 521da57'"),
-    "Goal stopped: no data arrived.", "Goal stopped: the verdict is missing.",
-    ctx => {
-      const value = ctx.messages.findLast(m => m.role === "toolResult").content[0].text.trim();
-      assert.equal(value, "retain 521da57");
-      return reply(call("write", { path: "verdict", content: value }), { stopReason: "toolUse" });
-    },
-    "Goal met: stored the decision.",
-  ]);
-  await send("/goal save the review verdict verbatim");
-  await deliver(job);
-  assert.equal(readFileSync(join(dir, "verdict"), "utf8"), "retain 521da57");
-  assert.equal(active(), false);
-  assert.ok(calls.every(c => c.active));
-  assert.equal(calls.length, 7);
-});
-
 for (const channel of ["steer", "followUp"]) {
   test(channel + " after a launch receipt prevents a stale write", { timeout: 5000 }, async t => {
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
     const { send, session, dir, active } = await setup(t, [
-      "Ready to start", submit,
+      submit,
       async () => { entered.resolve(); await release.promise; return reply(
         call("write", { path: "release", content: "stale" }), { stopReason: "toolUse" });
       },
-      "Goal stopped: user withdrew permission.", "Goal stopped: user withdrew permission.",
+      "user withdrew permission.",
     ]);
     const work = send("/goal launch a review and prepare the release");
     await Promise.race([entered.promise, work]);
@@ -331,223 +101,83 @@ for (const channel of ["steer", "followUp"]) {
   });
 }
 
-test("a dependency discovered after a checkpoint gets its own wait decision", async t => {
-  const { send, deliver, calls, dir, active } = await setup(t, [
-    "Local work ready", submit, "Goal met: sent for review.", waiting,
-    shell("printf checked > result"), "Goal met: checked", "Goal met: confirmed",
+test("the requested file, not an outstanding receipt, decides when to finish", async t => {
+  const { send, active, dir, calls, deliver } = await setup(t, [
+    submit, shell("echo delivered > result"), "saved", "Noted",
   ]);
-  await send("/goal verify the review result");
-  assert.ok(active());
+  await send("/goal start the optional review and save the file; no need to wait for the review");
+  assert.equal(readFileSync(join(dir, "result"), "utf8"), "delivered\n");
+  assert.equal(active(), false);
+  await deliver(job);
   assert.equal(calls.length, 4);
-  await deliver(job);
-  assert.equal(readFileSync(join(dir, "result"), "utf8"), "checked");
-  assert.equal(active(), false);
-});
-
-test("a merged delivery consumes both jobs and leaves unrelated keys visible", async t => {
-  const unrelated = "abcdef0123456789";
-  const { send, deliver, calls, active } = await setup(t, [
-    both, waiting, "Goal waiting: " + other, "Goal met: both received", "Duplicate",
-  ]);
-  await send("/goal verify both");
-  await deliver([unrelated, other, job, job]);
-  assert.equal(calls.length, 4);
-  assert.ok(JSON.stringify(calls[2].messages).includes(unrelated));
-  assert.equal(active(), false);
-  await deliver(other);
-  assert.equal(calls.length, 5);
-});
-
-for (const input of ["How's it going?", "/goal resume"]) {
-  test("the same pending job can still finish after " + input, async t => {
-    const { send, deliver, calls, active, dir } = await setup(t, [
-      submit, waiting, "No result yet. Goal waiting: " + job,
-      shell("printf reviewed > final"), "Goal met: saved", "Goal met: checked",
-    ]);
-    await send("/goal review and save");
-    await send(input);
-    assert.equal(calls.length, 3);
-    assert.ok(active());
-    await deliver(job);
-    assert.equal(readFileSync(join(dir, "final"), "utf8"), "reviewed");
-    assert.equal(calls.length, 6);
-    assert.equal(active(), false);
-  });
-}
-
-test("new user input can end a wait without a confirmation request or later revival", async t => {
-  const { send, deliver, calls, active } = await setup(t, [
-    both, waiting, "Goal stopped: user cancelled.", "First notice", "Second notice",
-  ]);
-  await send("/goal verify both");
-  await send("Leave the files as they are instead");
-  assert.equal(active(), false);
-  assert.equal(calls.length, 3);
-  await deliver(job);
-  await deliver(other);
-  assert.deepEqual(calls.slice(3).map(c => c.active), [false, false]);
-});
-
-test("a correction queued during an unrelated notification also withdraws the wait", async t => {
-  const entered = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const { session, send, deliver, calls, active } = await setup(t, [
-    both, waiting, async () => {
-      entered.resolve();
-      await release.promise;
-      return reply("Other event");
-    }, "Goal stopped: user cancelled.", "Late notice",
-  ]);
-  await send("/goal original");
-  const unrelated = deliver("abcdef0123456789");
-  await entered.promise;
-  try {
-    await session.steer("Leave the files untouched");
-  } finally {
-    release.resolve();
-    await unrelated;
-  }
-  assert.equal(active(), false);
-  await deliver(job);
   assert.equal(calls.at(-1).active, false);
 });
 
-test("clear and immediately restart during wake startup, before the trigger enters history", async t => {
-  const entered = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const { session, send, deliver, calls, active } = await setup(t, [
-    both, waiting, "Goal met: old", "Goal met: finished", "Goal met: checked", "Late notice",
-  ], { beforeWake() {
-    entered.resolve();
-    return release.promise;
-  } });
-  await send("/goal original");
-  const waking = deliver(job);
-  await entered.promise;
-  let replacement;
-  try {
-    await session.prompt("/goal clear");
-    replacement = session.prompt("/goal replacement");
-  } finally {
-    release.resolve();
-    await Promise.all([waking, replacement]);
-  }
-  assert.ok(JSON.stringify(calls.at(-1).messages).includes("replacement"));
-  assert.equal(active(), false);
-  const n = calls.length;
-  await deliver(other);
-  assert.equal(calls.length, n + 1);
-  assert.equal(calls.at(-1).active, false);
-});
-
-test("default continuation delivers all batches with identical acknowledgments", async t => {
+test("Pi keeps all 40 native tool steps even with identical acknowledgments", async t => {
   const step = shell("echo x >> backlog; echo ok");
-  const { send, dir, active } = await setup(t, [
-    ...Array.from({ length: 39 }, () => [step, "More batches"]).flat(),
-    step, "Goal met: saved all batches",
-  ]);
+  const { send, dir, active } = await setup(t, [...Array(40).fill(step), "Saved all batches."]);
   await send("/goal append 40 batches to backlog");
   assert.equal(readFileSync(join(dir, "backlog"), "utf8"), "x\n".repeat(40));
   assert.equal(active(), false);
 });
 
-test("changing idle stdout respects an explicit 16-check limit", async t => {
-  const { send, calls, active } = await setup(t,
-    Array.from({ length: 18 }, (_, n) => [shell("echo " + n), "Trying again"]).flat(), { maxChecks: 16 });
-  await send("/goal try to get a useful answer");
-  assert.equal(calls.length, (1 + 16) * 2); // Each turn includes a native tool follow-up.
-  assert.equal(active(), false);
+test("a recurring diagnostic failure must not stop batches that are still delivering", async t => {
+  const sample = shell("exit 2"), save = shell("echo x >> backlog");
+  const { send, dir } = await setup(t, [
+    ...Array.from({ length: 5 }, () => [sample, save]).flat(), "Five results verified.",
+  ]);
+  await send("/goal record five negative-test batches");
+  assert.equal(readFileSync(join(dir, "backlog"), "utf8"), "x\n".repeat(5));
 });
 
-test("an invalid budget cannot replace or discard a parked goal", async t => {
-  const { send, deliver, active, calls } = await setup(t, [
-    submit, waiting, "Verdict received.", "Goal met: reviewed.",
-  ], { maxChecks: 1 });
-  await send("/goal review");
-  process.env.PI_GOAL_MAX_CHECKS = "0";
-  await send("/goal resume");
-  await send("/goal replacement");
-  assert.equal(calls.length, 2);
-  assert.ok(active());
-  await deliver(job);
-  assert.equal(calls.length, 4);
-  assert.ok(calls.every(c => c.active));
-  assert.equal(active(), false);
-});
-
-test("a matched wake runs the job handler without replenishing a spent check", async t => {
-  const { send, deliver, calls, active, dir } = await setup(t, [
-    "Preparing review", submit, waiting,
-    shell("echo reviewed > result"), "Checking verdict", "Extra check",
-  ], { maxChecks: 1 });
-  await send("/goal review and save the verdict");
-  assert.equal(calls.length, 3);
-  assert.ok(active());
-  await deliver(job);
-  assert.equal(readFileSync(join(dir, "result"), "utf8"), "reviewed\n");
-  assert.equal(calls.length, 5);
-  assert.equal(active(), false);
-});
-
-function fakeRequests(session) {
-  return session.sessionManager.getBranch().filter(e => e.message?.role === "assistant").length;
-}
-
-for (const how of ["Esc","clear","replace","resume","switch","tree","shutdown"]) {
-  test("a late completion cannot resurrect a wait after " + how, async t => {
-    const { send, deliver, synthetic, calls, active, session, esc } = await setup(t, [
-      submit, waiting, ...(["resume","replace"].includes(how) ? ["Goal met: manual", "Goal met: confirmed"] : []), "Ordinary",
-    ]);
-    await send("/goal check");
-    assert.ok(active());
-    if (how === "Esc") esc();
-    else if (how === "clear" || how === "resume") await send("/goal " + how);
-    else if (how === "replace") await send("/goal replacement");
-    else await session.extensionRunner.emit({ type: how === "shutdown" ? "session_shutdown" : "session_before_" + how, reason: "quit" });
-    assert.equal(active(), false);
-    const n = calls.length;
-    if (how === "shutdown") await synthetic(job);
-    else await deliver(job);
-    assert.equal(calls.length, n+1);
-    assert.equal(calls.at(-1).active, false);
+for (const [first, second] of [[goal, wake], [wake, goal]]) {
+  test("only the provider triggers a new turn; late results do not reopen old work: " +
+    (first === goal ? "goal first" : "wake first"), async t => {
+    const { send, session, active, calls, deliver, dir } = await setup(t, [
+      submit, "external dependency.",
+      "Progress", "Noted", "saved.", "Late notice",
+    ], { extensions: [first, second] });
+    await send("/goal ask for review");
+    assert.ok(!active());
+    assert.equal(calls.length, 2);
+    await deliver("unrelated");
+    await send("/goal clear");
+    await deliver(job);
+    await send("/goal make a new plan");
+    await deliver(["other", "one-more"]);
+    assert.deepEqual(calls.map(c => c.active), [true, true, false, false, true, false]);
+    assert.equal(session.messages.filter(m => m.customType === "pi-wake").length, 3);
+    assert.ok(!active());
   });
 }
 
-for (const [name, step, report] of [
-  ["unknown ticket", submit, waiting.replace(job, "0".repeat(32))],
-  ["failed launch", shell("echo '" + receipt + "'; exit 1"), waiting],
-  ["example", submit, "Example:\n\n```\n" + waiting + "\n```"],
-  ["quoted inline wait", submit, "Example: `Goal waiting: " + job + "`"],
-  ["no listener promised", shell("echo '" + receipt.replace("true","false") + "'"), waiting],
-]) test(name + " cannot park a goal", async t => {
-  const { send, calls, active } = await setup(t, [step, report, "Goal stopped: check the job manually"]);
-  await send("/goal verify");
-  assert.equal(calls.length, 3);
-  assert.equal(active(), false);
-});
-
-test("a real pi-wake background job completes a dependent file after Pi settles", async t => {
+test("a real background job survives a project cache override and completes a dependent file", async t => {
   const wakeCLI = resolve(import.meta.dirname, "../../../packages/pi-wake/skills/pi-wake/scripts/pi-wake");
   const { dir, send, calls, active, manager, poll, session } = await setup(t, [
-    shell(`"${wakeCLI}" watch --background --label inventory -- sh -c 'printf 72 > count'`),
+    shell(`XDG_CACHE_HOME="$PWD/project-cache" "${wakeCLI}" watch --background --label inventory -- sh -c 'printf 72 > count'`),
     ctx => {
       const result = JSON.parse(ctx.messages.findLast(m => m.role === "toolResult").content[0].text);
       assert.equal(result.status, "started");
-      return reply("Goal waiting: " + result.id);
+      return reply("the count is not available yet.");
     },
-    "Checking inventory",
-    shell("cp count verified"),
-    "Goal met: verified.",
+    ctx => {
+      const history = JSON.stringify(ctx.messages);
+      assert.ok(history.includes("verify inventory") && history.includes("inventory:"));
+      return shell("cp count verified")();
+    },
+    "verified.",
   ]);
   await send("/goal verify inventory");
-  assert.ok(active());
+  assert.ok(!active());
   assert.equal(calls.length, 2);
   assert.equal(existsSync(join(dir, "verified")), false);
   const inbox = join(dir, "pi-wake", "inbox", manager.getSessionId());
   for (let i = 0; i < 100 && !existsSync(inbox); i++) await new Promise(r => setTimeout(r, 20));
+  assert.ok(existsSync(inbox), "the event reached the listener's queue");
+  assert.ok(!existsSync(join(dir, "project-cache", "pi-wake")));
   await poll();
   await session.waitForIdle();
   assert.equal(readFileSync(join(dir, "verified"), "utf8"), "72");
-  assert.equal(calls.length, 5);
+  assert.deepEqual(calls.map(c => c.active), [true, true, false, false]);
   assert.equal(active(), false);
 });

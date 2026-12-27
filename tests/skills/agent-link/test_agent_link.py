@@ -177,7 +177,7 @@ class UploadFailureTests(unittest.TestCase):
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.dict(os.environ, AGENT_LINK_SESSION_ID="", AGENT_LINK_NOTIFY="0"))
+        self.enterContext(mock.patch.dict(os.environ, clear=True, HOME=str(root), AGENT_LINK_NOTIFY="0"))
         self.state = module.Session("test", root / "out", root / "parts", None, 1, 0)
         handler = module.make_handler(self.state)
         self.h = handler.__new__(handler)
@@ -439,9 +439,8 @@ class SessionStateTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.token = module.make_token()
         self.path = root / f"{self.token}.json"
-        self.enterContext(mock.patch.dict(os.environ, AGENT_LINK_STATE_DIR=str(root)))
+        self.enterContext(mock.patch.dict(os.environ, clear=True, HOME=str(root), AGENT_LINK_STATE_DIR=str(root)))
         self.enterContext(mock.patch("sys.stdout", new=io.StringIO()))
-        self.enterContext(mock.patch.object(module, "pi_host_ready", return_value=True))
         self.start = self.enterContext(mock.patch.object(module, "start_detached", return_value=0))
         self.kill = self.enterContext(mock.patch.object(os, "kill"))
         self.state = module.Session(self.token, root / "out", root / "parts", None, 1, 0, self.path)
@@ -582,6 +581,7 @@ class LinkFixture(unittest.TestCase):
         self.env.pop("PI_SESSION_ID", None)
         self.env.pop("PI_CODING_AGENT", None)
         self.env.pop("PI_WAKE_ACTIVE_SESSION", None)
+        self.env["PI_WAKE_ROOT"] = str(self.root / "cache/pi-wake")
         self.env["AGENT_LINK_OUT"] = str(self.root / "out")
         self.env["AGENT_LINK_STATE_DIR"] = str(self.root / "state")
         # Direct module calls keep their private upload seed here too.
@@ -1342,6 +1342,25 @@ class ChannelTests(LinkFixture):
         self.assertNotIn("private", calls)
         self.assertNotIn(token, calls)
 
+    def test_invalid_durations_are_usage_errors(self):
+        token = self.start_channel()["token"]
+        for command, options in (
+            (["receive", "--local"], ("--expire", "--idle", "--max-gb")),
+            (["wait", token], ("--timeout", "--interval")),
+            (["recv", token], ("--wait", "--interval")),
+        ):
+            for option in options:
+                for value in ("NaN", "Infinity", "-1"):
+                    with self.subTest(command=command[0], option=option, value=value):
+                        result = self.cli(*command, option, value, timeout=2)
+                        self.assertEqual(result.returncode, 2)
+
+    def test_wait_timeout_shorter_than_poll_interval(self):
+        token = self.start_channel()["token"]
+        result = self.cli_json("wait", token, "--timeout", "0.05", "--interval", "5",
+                               expect=124, timeout=2)
+        self.assertTrue(result["timeout"])
+
     def test_limits_message_validation_and_wait_timeout(self):
         data = self.start_channel(extra=("--max-gb", "0.000001"))
         link, token = data["link"], data["token"]
@@ -1456,9 +1475,7 @@ class ChannelTests(LinkFixture):
 
     def test_receipt_session_fallback_order_and_explicit_empty(self):
         cache = self.root / "cache"
-        base_env = {k: v for k, v in os.environ.items()
-                    if k not in ("AGENT_LINK_SESSION_ID", "PI_WAKE_SESSION_ID", "PI_SESSION_ID")}
-        base_env["XDG_CACHE_HOME"] = str(cache)
+        base_env = {"HOME": str(self.root), "PI_WAKE_ROOT": str(cache / "pi-wake")}
         cases = [
             ({"PI_SESSION_ID": "pi-session"}, "pi-session", "only-pi1"),
             ({"PI_WAKE_SESSION_ID": "wake-session", "PI_SESSION_ID": "pi-session"},
@@ -1490,8 +1507,18 @@ class ChannelTests(LinkFixture):
         self.assertEqual(set((cache / "pi-wake" / "inbox").rglob("*.json")), before)
         self.assertFalse((cache / "agent-link").exists())
 
+    def test_detached_pi_receipts_follow_listener_not_project_cache(self):
+        root = self.root / "listener"
+        self.env.update(PI_CODING_AGENT="true", PI_SESSION_ID="test-session",
+                        PI_WAKE_ACTIVE_SESSION="test-session", PI_WAKE_ROOT=str(root))
+        channel = self.start_channel()
+        self.cli_json("send", channel["link"], "hello")
+        self.assertEqual(len(list((root / "inbox/test-session").glob("*.json"))), 1)
+        self.assertFalse((self.root / "cache/pi-wake").exists())
+
     def test_pi_host_rejects_disabled_or_misdirected_receipts(self):
-        self.env.update(PI_CODING_AGENT="true", PI_SESSION_ID="current", PI_WAKE_ACTIVE_SESSION="current")
+        self.env.update(PI_CODING_AGENT="true", PI_SESSION_ID="current",
+                        PI_WAKE_ACTIVE_SESSION="current", PI_WAKE_ROOT=str(self.root))
         for override in ("", "other", None):
             if override is None:
                 self.env.pop("AGENT_LINK_SESSION_ID")
@@ -1502,16 +1529,30 @@ class ChannelTests(LinkFixture):
             self.assertIn("SESSION_ID", result["error"])
             self.assertNotIn("link", result)
 
-    def test_pi_cannot_resume_with_another_sessions_listener(self):
-        data = self.start_channel()
-        token = data["token"]
+    def test_nested_pi_cannot_select_parent_inbox_by_default(self):
+        channel = self.start_channel()
+        with mock.patch.dict(self.env, PI_CODING_AGENT="true", PI_SESSION_ID="child"):
+            for command in ("status", "stop"):
+                self.cli_json(command, expect=1)
+        self.assertTrue(self.cli_json("status", channel["token"])["active"])
+
+    def test_resume_ignores_another_sessions_listener_and_keeps_the_receipts(self):
+        token = self.start_channel()["token"]
         self.cli_json("stop", token)
-        self.env.update(PI_CODING_AGENT="true", PI_SESSION_ID="test-session", PI_WAKE_ACTIVE_SESSION="other")
-        denied = self.cli_json("resume", token, expect=1)
-        self.assertTrue(denied["needs_pi_wake"])
-        self.assertEqual(self.cli_json("status", token)["status"], "stopped")
-        self.env["PI_WAKE_ACTIVE_SESSION"] = "test-session"
-        self.assertTrue(self.cli_json("resume", token)["active"])
+        root = self.root / "listener"
+        self.env.update(PI_CODING_AGENT="true", PI_SESSION_ID="test-session",
+                        PI_WAKE_ACTIVE_SESSION="other", PI_WAKE_ROOT=str(root))
+        manual = self.cli_json("resume", token)
+        self.assertEqual(manual["notifications"]["listener"], "unconfirmed")
+        source = self.root / "sample.txt"
+        source.write_text("delivered")
+        self.cli_json("upload", manual["link"], source)
+        item, = self.cli_json("recv", token)["files"]
+        self.assertEqual(Path(item["path"]).read_text(), "delivered")
+        self.assertFalse((root / "inbox/other").exists())
+        receipt, = (root / "inbox/test-session").glob("*.json")
+        self.assertEqual(json.loads(receipt.read_text())["kind"], "file")
+        self.assertEqual(self.cli_json("status", token)["notifications"]["queued"], 1)
 
     def test_empty_session_id_disables_receipts(self):
         self.env["AGENT_LINK_SESSION_ID"] = ""

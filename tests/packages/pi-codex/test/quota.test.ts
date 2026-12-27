@@ -63,6 +63,17 @@ test("week pace marker follows continuous elapsed time and stays aligned on narr
 	assert.match(tiny, /Week 4d21h ━━━━━ 9%/);
 });
 
+test("an eight-cell bar hides the pace marker at either end without losing a cell", () => {
+	const week = (hoursLeft: number, width: number) => {
+		const primary_window = { used_percent: 45, limit_window_seconds: 604_800, reset_at: NOW / 1000 + hoursLeft * 3600 };
+		return renderQuota({ usage: { rate_limit: { primary_window } } }, width, plain, NOW)[0];
+	};
+	assert.equal(week(161, 31), "Codex │ Week 6d17h ━━━━━━━━ 45%");
+	assert.equal(week(42, 31), "Codex │ Week 1d18h ━━━━━━┃━ 45%");
+	assert.equal(week(21, 29), "Codex │ Week 21h ━━━━━━━━ 45%");
+	assert.equal(week(0, 28), "Codex │ Week 0m ━━━━━━━━ 45%");
+});
+
 test("a 10-cell week bar shows one cell before the pace marker after 12 hours", () => {
 	const usage = { rate_limit: {
 		primary_window: { used_percent: 67, limit_window_seconds: 604_800, reset_at: NOW / 1000 + 156 * 3600 },

@@ -226,6 +226,7 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
         current.cwd !== process.cwd() || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
     // Before dispatch a visit may leave shell input. Once Claude or agy owns
     // the pane, its transcript distinguishes a submitted prompt from browsing.
+    if (current.focused) focus.visit(pane); // Snapshot can precede the focus event.
     if (!pid || mode === 'cancel') {
       focus.check(pane);
       if (current.focused !== false) throw Error('user_active');

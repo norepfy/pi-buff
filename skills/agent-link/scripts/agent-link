@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -164,23 +165,35 @@ class UploadError(RuntimeError):
 
 
 def receipt_session() -> str:
-    for name in ("AGENT_LINK_SESSION_ID", "PI_WAKE_SESSION_ID", "PI_SESSION_ID"):
-        if name in os.environ:
-            return os.environ[name]
-    return ""
+    names = ("AGENT_LINK_SESSION_ID", "PI_WAKE_SESSION_ID", "PI_SESSION_ID")
+    session = next((os.environ[name] for name in names if name in os.environ), "")
+    if os.environ.get("PI_CODING_AGENT") == "true" and (not session or session != os.environ.get("PI_SESSION_ID")):
+        raise ValueError("Use the current Pi session's Bash tool. Check PI_SESSION_ID, AGENT_LINK_SESSION_ID "
+                         "and PI_WAKE_SESSION_ID.")
+    return session
 
 
-def receipt_inbox(session: str) -> Path:
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return cache / "pi-wake" / "inbox" / session
+def receipt_inbox(session: str) -> Path | None:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
+        return None
+    root = Path.home() / (os.environ.get("PI_WAKE_ROOT") or ".cache/pi-wake")
+    return root / "inbox" / session
+
+
+def notifications(box: dict) -> dict:
+    # A detached inbox can outlive the listener. Check the calling Pi session, not the server.
+    session, channel = box["receipt_session"], box["token"][:8]
+    inbox = receipt_inbox(session)
+    active = inbox and session == os.environ.get("PI_SESSION_ID") == os.environ.get("PI_WAKE_ACTIVE_SESSION")
+    queued = sum(1 for _ in inbox.glob(f"{channel}-*.json")) if inbox else 0
+    return {"channel": channel, "queued": queued, "listener": "active" if active else "unconfirmed"}
 
 
 def queue_receipt(token: str, kind: str, count: int, seq: int) -> None:
     """Session-local wake-up signal. Never put peer data or the link credential here."""
-    session = receipt_session()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
+    inbox = receipt_inbox(receipt_session())
+    if inbox is None:
         return
-    inbox = receipt_inbox(session)
     receipt = {"source": "agent-link", "channel": token[:8], "kind": kind,
                "count": count, "next": seq, "time": int(time.time())}
     try:
@@ -1301,6 +1314,7 @@ def make_token() -> str:
 def session_payload(snapshot: dict, token: str) -> dict:
     script = shlex.quote(str(Path(__file__).resolve()))
     payload = dict(snapshot)
+    payload["notifications"] = notifications(snapshot)
     payload["ok"] = True
     payload["status_cmd"] = f"{script} status {token}"
     payload["wait_cmd"] = f"{script} wait {token}"
@@ -1362,21 +1376,6 @@ def print_start_error(log_file: Path, error: str) -> None:
     )
 
 
-def pi_host_ready() -> bool:
-    """Check the live host session, not whether a skill directory happens to exist."""
-    session = os.environ.get("PI_SESSION_ID")
-    if not session or os.environ.get("PI_CODING_AGENT") != "true":
-        return True
-    if os.environ.get("PI_WAKE_ACTIVE_SESSION") != session:
-        error = "Pi hosting requires pi-wake. Install the pi-wake package if needed, then run /reload in Pi."
-    elif receipt_session() != session:
-        error = "Receipt destination differs from this Pi session. Check AGENT_LINK_SESSION_ID and PI_WAKE_SESSION_ID."
-    else:
-        return True
-    print(json.dumps({"ok": False, "needs_pi_wake": True, "error": error}))
-    return False
-
-
 def start_detached(state_file: Path, options: list[str], previous: dict | None = None) -> int:
     token = state_file.stem
     log_file = state_file.with_suffix(".log")
@@ -1413,8 +1412,7 @@ def start_detached(state_file: Path, options: list[str], previous: dict | None =
 
 
 def cmd_receive(args) -> int:
-    if not pi_host_ready():
-        return 1
+    receipt_session()  # Validate ownership before starting the server.
     if args.serve_child is not None:
         return cmd_serve(args, args.serve_child)
     token = make_token()
@@ -1559,7 +1557,7 @@ def cmd_wait(args) -> int:
     if not path:
         print(json.dumps({"ok": False, "error": "session not found"}, ensure_ascii=False))
         return 1
-    deadline = time.time() + args.timeout
+    deadline = time.monotonic() + args.timeout
     while True:
         try:
             data = read_state(path)
@@ -1586,10 +1584,11 @@ def cmd_wait(args) -> int:
                 continue
             print(json.dumps({**data, "ok": False, "error": "session process is not running"}, ensure_ascii=False))
             return 1
-        if time.time() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             print(json.dumps({**data, "timeout": True}, ensure_ascii=False))
             return 124
-        time.sleep(args.interval)
+        time.sleep(min(max(0.05, args.interval), remaining))
 
 
 def stop_owner(path: Path, data: dict) -> dict:
@@ -1631,8 +1630,6 @@ def resume_inbox(path: Path) -> int:
         return 1
     if data.get("process_alive"):
         print(json.dumps({"ok": False, "error": "session is already running", "token": token}, ensure_ascii=False))
-        return 1
-    if not pi_host_ready():
         return 1
     if data["receipt_session"] != receipt_session():
         raise ValueError("resume in the original session")
@@ -1877,8 +1874,7 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", *, reserve
 
 def pair_path(name: str) -> Path:
     session = receipt_session()
-    if (not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session)
-            or (os.environ.get("PI_CODING_AGENT") == "true" and os.environ.get("PI_SESSION_ID") != session)):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
         raise ValueError("use the original session or set a stable AGENT_LINK_SESSION_ID outside Pi")
     if not re.fullmatch(r"[^\W\d_][\w-]{0,31}", name) or TOKEN_RE.fullmatch(name):
         raise ValueError("expected a temporary name, not a token or URL")
@@ -1933,10 +1929,10 @@ def cmd_pair(args) -> dict:
 
 
 def cmd_status(args) -> dict:
-    if args.session is None:
-        return read_state(local_path(None))
-    if path := resolve_state_path(args.session):
-        return read_state(path)
+    path = local_path(None) if args.session is None else resolve_state_path(args.session)
+    if path:
+        inbox = read_state(path)
+        return {**inbox, "notifications": notifications(inbox)}
     pair = load_pair(pair_path(args.session))
     inbox = read_state(local_path(pair["token"]))
     try:
@@ -1944,14 +1940,11 @@ def cmd_status(args) -> dict:
         reachable = True
     except ValueError:
         reachable = False
-    listener = os.environ.get("PI_WAKE_ACTIVE_SESSION") == receipt_session()
-    channel = pair["token"][:8]
-    queued = sum(1 for _ in receipt_inbox(receipt_session()).glob(f"{channel}-*.json"))
     return {
         "ok": True, "name": args.session,
         "incoming": {k: inbox.get(k) for k in ("status", "active", "last_activity_at", "incoming_seq", "expires_at")},
         "outgoing": {"reachable": reachable, "last": pair["last"], "remaining": pair["remaining"]},
-        "notifications": {"channel": channel, "queued": queued, "listener": "active" if listener else "unconfirmed"},
+        "notifications": notifications(inbox),
     }
 
 
@@ -2001,15 +1994,22 @@ def cmd_outbound(args) -> dict:
         return {**result, "remaining": pair["remaining"]}
 
 
+def nonnegative(value: str) -> float:
+    amount = float(value)
+    if not math.isfinite(amount) or amount < 0:
+        raise argparse.ArgumentTypeError("expected a finite, non-negative number")
+    return amount
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Deposit-only HTTP inboxes (messages + files).")
     sub = parser.add_subparsers(dest="command", required=True, metavar="CMD")
 
     receive = sub.add_parser("receive", help="open an inbox")
     receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token prefix>)")
-    receive.add_argument("-e", "--expire", type=float, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
-    receive.add_argument("-i", "--idle", type=float, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
-    receive.add_argument("-m", "--max-gb", type=float, default=0,
+    receive.add_argument("-e", "--expire", type=nonnegative, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
+    receive.add_argument("-i", "--idle", type=nonnegative, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
+    receive.add_argument("-m", "--max-gb", type=nonnegative, default=0,
                          help=f"total upload quota in GiB (default: 0 = unlimited; {MAX_FILE_GIB} GiB per file)")
     receive.add_argument("-j", "--parallel", type=int, default=4, help="parallel chunk uploads for the client (default: 4)")
     receive.add_argument("-p", "--port", type=int, default=0, help="local port (default: random)")
@@ -2033,8 +2033,8 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("session", nargs="?", help="local token (default: latest inbox)")
     wait.add_argument("--incoming", action="store_true", help="return on peer messages or completed files, even after close")
     wait.add_argument("--after", type=int, default=0, help="last incoming event cursor")
-    wait.add_argument("--timeout", type=float, default=300, help="seconds to wait (default: 300)")
-    wait.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
+    wait.add_argument("--timeout", type=nonnegative, default=300, help="seconds to wait (default: 300)")
+    wait.add_argument("--interval", type=nonnegative, default=1.0, help="poll interval in seconds")
 
     pair = sub.add_parser("pair", help="link local inbox to peer URL")
     pair.add_argument("name")
@@ -2059,8 +2059,8 @@ def build_parser() -> argparse.ArgumentParser:
     recv.add_argument("target", help="temporary name or local inbox token")
     recv.add_argument("--after", type=int, default=0, help="last message cursor (next)")
     recv.add_argument("--after-files", type=int, default=0, help="last file cursor (next_files)")
-    recv.add_argument("--wait", type=float, default=0, help="poll up to SECONDS for new messages or files")
-    recv.add_argument("--interval", type=float, default=0.25)
+    recv.add_argument("--wait", type=nonnegative, default=0, help="poll up to SECONDS for new messages or files")
+    recv.add_argument("--interval", type=nonnegative, default=0.25)
 
     close = sub.add_parser("close", help="permanently close local inbox")
     close.add_argument("session", help="local inbox token")

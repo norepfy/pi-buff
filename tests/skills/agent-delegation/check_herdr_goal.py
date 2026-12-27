@@ -203,7 +203,7 @@ if __name__ == "__main__":
         require(len(sys.argv) == 1, "usage: python3 tests/skills/agent-delegation/check_herdr_goal.py")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("HERDR_", "CLAUDE_", "ANTHROPIC_"))
-               and k not in ("PI_SESSION_ID", "PI_WAKE_ACTIVE_SESSION", "XDG_CACHE_HOME")}
+               and k not in ("PI_SESSION_ID", "PI_WAKE_ACTIVE_SESSION", "PI_WAKE_ROOT", "XDG_CACHE_HOME")}
 
         def offline():
             subprocess.run(["node", "--test", *sorted(HERE.glob("herdr-*.test.mts"))], check=True)

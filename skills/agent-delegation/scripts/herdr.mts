@@ -85,13 +85,14 @@ export async function watchFocus() {
   socket.setTimeout(5000, () => socket.destroy());
   const lines = createInterface({ input: socket });
   const visited = new Set<string>();
+  function visit(pane: string) { visited.add(pane); }
   let ready = false;
   lines.on('error', () => socket.destroy());
   lines.on('line', line => {
     try {
       const { result, event, data } = JSON.parse(line);
       if (result?.type === 'subscription_started') ready = true;
-      else if (event === 'pane_focused' && data?.pane_id) visited.add(data.pane_id);
+      else if (event === 'pane_focused' && data?.pane_id) visit(data.pane_id);
       else socket.destroy();
     } catch { socket.destroy(); }
   });
@@ -107,6 +108,7 @@ export async function watchFocus() {
     throw Error('focus_unavailable');
   }
   return {
+    visit,
     check(pane: string) {
       check(!socket.destroyed && !socket.readableEnded, 'focus_unavailable');
       check(!visited.has(pane), 'user_active');

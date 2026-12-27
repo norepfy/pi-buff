@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="480" viewBox="0 0 1040 480" role="img" aria-labelledby="title desc" xml:lang="en">
   <title id="title">pi-buff integrations</title>
-  <desc id="desc">How pi-buff connects: optional workflow bitter-lesson to GOAL.md to pi-goal; direct pairings pi-lark with pi-peer (admin DM and final reply), pi-peer with pi-goal (local review), agent-delegation to pi-wake (async wake for main Pi), pi-wake to pi-goal (background jobs and delegations resume /goal), agent-link to pi-wake (cross-device inbox notice, not for /goal), and pi-codex with pi-browse (opt-in read-only API balance in Chrome); pi-compact recognizes history from pi-goal, pi-peer, pi-wake, and pi-lark during context compaction.</desc>
+  <desc id="desc">Optional goal workflow: bitter-lesson, GOAL.md and pi-goal. pi-lark and pi-peer support admin DMs. Peer replies and pi-wake events reach the Pi session without restarting a goal. agent-delegation and agent-link can notify via pi-wake. pi-codex can read balances via pi-browse, and pi-compact retains extension history.</desc>
   <defs>
     <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="10" cy="10" r="1.2" fill="#d8dcf2"/>
@@ -74,7 +74,7 @@
     <rect width="166" height="134" rx="12" stroke="#181431" stroke-width="2.5" fill="none"/>
   </g>
     <image class="pixel" id="icon-pi-goal" x="633" y="92" width="48" height="48" href="data:image/png;base64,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"/>
-    <text class="title" x="657" y="164" text-anchor="middle">Goal tracking</text>
+    <text class="title" x="657" y="164" text-anchor="middle">Current Pi session</text>
     <text class="mono" x="657" y="185" text-anchor="middle">pi-goal</text>
   </g>
   <path class="route" d="M205 136H293" stroke="#181431" marker-start="url(#ink)" marker-end="url(#ink)"/>
@@ -84,7 +84,7 @@
   <text class="label" x="522" y="123" text-anchor="middle">Request review</text>
   <text class="sub" x="522" y="158" text-anchor="middle">Review reply</text>
 
-  <!-- Resume a waiting goal on a task result, not an inbox notice -->
+  <!-- Delivery goes to the session, not to a goal -->
   <g id="agent-delegation">
     <g transform="translate(28 272)">
     <rect x="4" y="4" width="166" height="134" rx="12" fill="#181431"/>
@@ -126,7 +126,7 @@
   <text class="sub" x="522" y="362" text-anchor="middle">Notify only</text>
   <path class="route" d="M384 265V252Q384 239 397 239H644Q657 239 657 226V214" stroke="#e04f6d" marker-end="url(#pink)"/>
   <rect x="428" y="227" width="184" height="24" rx="12" fill="#fff0f3" stroke="#e04f6d" stroke-width="1.8"/>
-  <text class="loop-label" x="520" y="243" text-anchor="middle">Resume /goal on result</text>
+  <text class="loop-label" x="520" y="243" text-anchor="middle">Notify Pi on result</text>
 
   <!-- Independent read-only lookup -->
   <path d="M793 68V406" stroke="#c0c6e2" stroke-width="1.5" stroke-dasharray="4 6"/>

@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sessionCache } from "../../../../packages/pi-search/src/cache.mjs";
-import { pageCache, readPage } from "../../../../packages/pi-search/src/page.mjs";
 import { request, search, searchCache } from "../../../../packages/pi-search/src/search.mjs";
 
 const url = "https://example.org/docs";
@@ -83,6 +82,7 @@ test("429 skips only the limited source until Retry-After, respecting current sc
 });
 
 test("concurrent anchors share the HTTP response, never the selection", async () => {
+  const { pageCache, readPage } = await import("../../../../packages/pi-search/src/page.mjs");
   let calls = 0;
   const cache = pageCache(async () => {
     calls++;
@@ -96,6 +96,25 @@ test("concurrent anchors share the HTTP response, never the selection", async ()
   assert.doesNotMatch(a, /Second/);
   assert.match(b, /Second/);
   assert.doesNotMatch(b, /First/);
+});
+
+test("an immediate retry after the last cancellation gets a fresh search result", async () => {
+  const ctx = { queries: searchCache() };
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const ask = (signal, run) => search({ query: "release" }, config, ctx, signal, run);
+  const first = ask(controller.signal, () => {
+    started.resolve();
+    return late.promise;
+  });
+  await started.promise;
+  controller.abort();
+  const retry = ask(null, async () => rows);
+  late.resolve([{ url: "https://example.org/obsolete" }]);
+
+  await assert.rejects(first, { name: "AbortError" });
+  assert.ok((await retry).includes(url));
 });
 
 test("one waiter can cancel; the last stops the fetch and a late response cannot overwrite a retry", async () => {

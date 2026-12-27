@@ -1,40 +1,28 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
-import { checkLimit, jobProvider, open } from "./session.mjs";
+import { open } from "./session.mjs";
 
 const objective = "audit the green build";
-const job = "review-42";
-const checked = ["Goal met: done.", "Goal met: verified."];
+const review = () => reply(fauxToolCall("read", { path: "build.txt" }), { stopReason: "toolUse" });
+const steps = [review, "Reviewed both items."];
 
-async function busy(t, { prior, queue, interleave } = {}) {
-  checkLimit(t);
+async function busy(t, { prior, queue, interleave, choose, next = steps } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "goal-queued-"));
+  writeFileSync(join(cwd, "build.txt"), "Both builds passed.");
   const manager = SessionManager.inMemory(cwd);
   let emit, input, notification, choices = 0;
-  const provider = pi => {
-    emit = pi.sendMessage;
-    jobProvider(pi, manager);
-    pi.registerTool({
-      name: "goal_job", label: "Job", description: "Submit review.", parameters: Type.Object({}),
-      async execute() {
-        return { content: [{ type: "text", text: "Submitted" }], details: { status: "submitted", id: job } };
-      },
-    });
-  };
+  const provider = pi => { emit = pi.sendMessage; };
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const fake = createFauxCore({});
   const calls = [];
-  const previous = prior === "waiting" ? [
-    () => reply(fauxToolCall("goal_job", {}), { stopReason: "toolUse" }), "Goal waiting: " + job,
-  ] : prior ? checked : [];
+  const previous = prior ? ["done."] : [];
   fake.setResponses([
     ...previous,
     async options => {
@@ -44,7 +32,7 @@ async function busy(t, { prior, queue, interleave } = {}) {
     },
     ...(queue ? ["Correction received"] : []),
     ...(interleave ? [interleave] : []),
-    ...checked, "Unrelated reply", ...checked,
+    ...next, ...(prior === "notice" ? ["Unrelated reply"] : steps),
   ].map(step => (context, options) => {
     calls.push(JSON.stringify(context.messages));
     return typeof step === "function" ? step(options) : reply(step);
@@ -62,9 +50,9 @@ async function busy(t, { prior, queue, interleave } = {}) {
   await session.bindExtensions({
     mode: "tui", commandContextActions: { waitForIdle: () => session.waitForIdle() },
     uiContext: {
-      notify(text) { notification = text; }, setStatus() {}, getEditorText: () => "",
+      notify(text) { notification = text; }, setStatus() {}, getEditorText: () => "", setEditorText() {},
       onTerminalInput(fn) { input = fn; return () => { input = undefined; }; },
-      async select(_, options) { return options[choices++]; },
+      async select(_, options) { return options[choose ? await choose() : choices++]; },
     },
   });
   async function inspect() {
@@ -76,22 +64,19 @@ async function busy(t, { prior, queue, interleave } = {}) {
     await session.prompt("/goal review documentation");
     await session.waitForIdle();
     assert.equal(calls.length, previous.length);
-    if (prior === "waiting") assert.ok((await inspect()).includes(job));
     calls.length = 0;
   }
   const deliver = customType => emit({
-    customType, display: false, content: customType, details: { id: job, sessionId: manager.getSessionId() },
+    customType, display: false, content: customType,
   }, { triggerTurn: true, deliverAs: "followUp" });
-  // Plain user input after a wait is a goal correction. An independent
-  // custom notice occupies Pi without resuming the waiting goal.
-  work = prior === "waiting" ? deliver("other") : session.prompt("What time is it?");
+  work = prior === "notice" ? deliver("other") : session.prompt("What time is it?");
   const signal = await entered.promise;
   if (queue) await session.prompt("Use UTC instead", { streamingBehavior: queue });
 
   async function submit(action = objective) {
     request = session.prompt("/goal " + action);
     await tick();
-    assert.equal(choices, prior === "waiting" ? 2 : 0);
+    assert.equal(choices, 0);
     assert.equal(calls.length, 1);
     assert.equal(signal.aborted, false, "must not abort the unrelated turn");
   }
@@ -108,14 +93,13 @@ async function busy(t, { prior, queue, interleave } = {}) {
 }
 
 for (const options of [{}, { prior: "saved" }, { queue: "followUp" }, { queue: "steer" }]) {
-  test("busy prompt finishes before one goal and verification: " + (options.prior ?? options.queue ?? "ordinary"), async t => {
+  test("busy prompt finishes before one multi-step goal: " + (options.prior ?? options.queue ?? "ordinary"), async t => {
     const { session, calls, submit, finish } = await busy(t, options);
     await submit();
     await finish();
     const ordinary = options.queue ? [false, false] : [false];
     assert.deepEqual(calls.map(c => c.includes(objective)), [...ordinary, true, true]);
-    const verification = calls.at(-1);
-    assert.ok(verification.lastIndexOf(checked[0]) > verification.indexOf(objective));
+    assert.ok(calls.at(-1).lastIndexOf("Both builds passed.") > calls.at(-1).indexOf(objective));
     assert.equal(session.messages.filter(m => m.customType === "goal" && m.content === objective).length, 1);
     if (options.queue) {
       for (const call of calls.slice(1)) assert.equal(call.match(/Use UTC instead/g)?.length, 1);
@@ -124,40 +108,47 @@ for (const options of [{}, { prior: "saved" }, { queue: "followUp" }, { queue: "
   });
 }
 
-for (const when of ["waiting", "running"]) {
-  test("a correction consumed in the queue survives a lossy cut while " + when, async t => {
-    const { session, calls, submit, finish } = await busy(t, { queue: "followUp" });
-    await submit();
-    let cut = false;
-    session.subscribe(event => {
-      if (!cut && event.type === "message_end" && event.message.role === "assistant" &&
-          calls.length === (when === "waiting" ? 2 : 3)) {
-        cut = true;
-        session.sessionManager.appendCompaction("brief", null, 5000);
-      }
+test("a queued resume shows its objective and doesn't duplicate later input", async t => {
+  const { calls, submit, finish, inspect } = await busy(t, { prior: "saved", queue: "followUp" });
+  await submit("resume");
+  assert.match(await inspect(), /review documentation/);
+  await finish();
+  const request = calls.at(-1);
+  assert.match(request, /review documentation.*Use UTC instead/);
+  assert.equal(request.split("Use UTC instead").length, 2);
+});
+
+for (const replace of [false, true]) {
+  test("ordinary work ends while deciding whether to replace a queued goal: " + replace, async t => {
+    const offered = Promise.withResolvers(), decide = Promise.withResolvers();
+    const { session, calls, submit, inspect, finish } = await busy(t, {
+      choose() { offered.resolve(); return decide.promise; },
     });
-    await finish();
-    assert.ok(cut && calls.at(-1).includes(objective) && calls.at(-1).includes("Use UTC instead"));
+    await submit();
+    const change = session.prompt("/goal publish the report");
+    await offered.promise;
+    const done = finish();
+    try {
+      await session.waitForIdle();
+      await tick();
+      await tick();
+      assert.equal(calls.length, 1, "do not start either goal during confirmation");
+      assert.ok((await inspect()).includes(objective));
+    } finally {
+      decide.resolve(Number(replace));
+      await Promise.all([change, done]);
+    }
+    const selected = replace ? "publish the report" : objective;
+    const starts = session.messages.filter(m => m.customType === "goal").map(m => m.content);
+    assert.deepEqual(starts, [selected]);
+    assert.equal(calls.length, 3);
+    assert.ok((await inspect()).includes(selected));
+    await session.prompt("/goal clear");
+    assert.ok(!(await inspect()).includes(selected));
+    await session.prompt("/goal resume");
+    assert.equal(calls.length, 3);
   });
 }
-
-test("a correction during queued resume still constrains the next objective after compaction", async t => {
-  const { session, calls, submit, finish } = await busy(t, { prior: "saved", queue: "followUp" });
-  await submit("resume");
-  await finish();
-  const from = calls.length;
-  let cut = false;
-  session.subscribe(event => {
-    if (!cut && event.type === "message_end" && event.message.role === "assistant") {
-      session.sessionManager.appendCompaction("brief", null, 5000);
-      cut = true;
-    }
-  });
-  await session.prompt("/goal another task");
-  await session.waitForIdle();
-  assert.ok(cut && calls.length >= from + 2);
-  assert.ok(calls.slice(from).every(context => context.includes("Use UTC instead")));
-});
 
 test("another turn winning the same idle boundary delays a queued goal, not its delivery", async t => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
@@ -182,7 +173,7 @@ test("another turn winning the same idle boundary delays a queued goal, not its 
 });
 
 test("aborting ordinary work also cancels the queued start without terminal input", async t => {
-  const { session, calls, submit, finish } = await busy(t);
+  const { session, calls, submit, finish } = await busy(t, { next: ["Ordinary reply"] });
   await submit();
   await finish(true);
   await session.prompt("Next question");
@@ -192,7 +183,7 @@ test("aborting ordinary work also cancels the queued start without terminal inpu
 
 for (const cancel of ["clear", "Esc", "switch"]) {
   test(cancel + " cancels only the queued goal and leaves later prompts alone", async t => {
-    const { session, calls, submit, finish, inspect, esc } = await busy(t);
+    const { session, calls, submit, finish, inspect, esc } = await busy(t, { next: ["Ordinary reply"] });
     await submit();
     assert.ok((await inspect()).includes(objective), "queued objective visible in /goal");
     if (cancel === "clear") await session.prompt("/goal clear");
@@ -205,11 +196,8 @@ for (const cancel of ["clear", "Esc", "switch"]) {
   });
 }
 
-test("replacing a waiting goal needs consent and does not interrupt an unrelated notice", async t => {
-  const { session, calls, submit, finish, inspect, deliver, choices } = await busy(t, { prior: "waiting" });
-  await session.prompt("/goal declined task");
-  assert.equal(choices(), 1);
-  assert.ok((await inspect()).includes(job));
+test("ordinary notification does not require replacing a settled goal", async t => {
+  const { session, calls, submit, finish, inspect, deliver } = await busy(t, { prior: "notice" });
   await submit();
   assert.ok((await inspect()).includes(objective));
   await finish();

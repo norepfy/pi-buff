@@ -49,7 +49,7 @@ LISTENER = """
                 await handlers.agent_settled({ aborted: false }, ctx);
             }
         }
-        console.log(JSON.stringify({ turns, active: process.env.PI_WAKE_ACTIVE_SESSION }));
+        console.log(JSON.stringify({ turns, active: process.env.PI_WAKE_ACTIVE_SESSION, root: process.env.PI_WAKE_ROOT }));
     }
 """
 
@@ -57,7 +57,7 @@ LISTENER = """
 class WakeListenerTests(unittest.TestCase):
     def setUp(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.env = dict(PATH=os.environ["PATH"], HOME=str(home), XDG_CACHE_HOME=str(home / "cache"))
+        self.env = dict(PATH=os.environ["PATH"], HOME=str(home), PI_WAKE_ROOT=str(home / "cache/pi-wake"))
         self.event = home / "cache/pi-wake/inbox/shared/channel-1.json"
         self.event.parent.mkdir(parents=True)
         self.event.write_text(json.dumps(dict(source="agent-link", kind="message", count=1, time=1)))
@@ -77,6 +77,7 @@ class WakeListenerTests(unittest.TestCase):
     def result(self, proc):
         result = json.loads(proc.stdout.readline())
         self.assertEqual(result.get("active"), "shared")
+        self.assertEqual(result.get("root"), self.env["PI_WAKE_ROOT"])
         return result["turns"]
 
     def test_cancel_during_ack_lookup_does_not_admit_a_tick(self):
@@ -85,7 +86,7 @@ class WakeListenerTests(unittest.TestCase):
             import { syncBuiltinESMExports } from "node:module";
             import assert from "node:assert/strict";
             import { sessionQueue } from "./extensions/queue.ts";
-            const dir = process.env.XDG_CACHE_HOME + "/pi-wake/jobs/shared";
+            const dir = process.env.PI_WAKE_ROOT + "/jobs/shared";
             const id = "1234567890abcdef", path = dir + "/" + id + ".json";
             await fs.mkdir(dir, {recursive:true});
             await fs.writeFile(path, JSON.stringify({id, label:"repeat", interval:1000, due:1}));
@@ -110,7 +111,7 @@ class WakeListenerTests(unittest.TestCase):
             import assert from "node:assert/strict";
             import wake from "./extensions/index.ts";
 
-            const inbox = process.env.XDG_CACHE_HOME + "/pi-wake/inbox/session";
+            const inbox = process.env.PI_WAKE_ROOT + "/inbox/session";
             mkdirSync(inbox, {recursive:true});
             const emit = name => writeFileSync(inbox + "/" + name + ".json",
                 JSON.stringify({source:name, kind:"exit_0", time:1, count:1}));
@@ -162,7 +163,7 @@ class WakeListenerTests(unittest.TestCase):
             assert.equal(turns.length, 1);
 
             // An ordinary interrupted turn has no pi-wake input of its own.
-            const jobs = process.env.XDG_CACHE_HOME + "/pi-wake/jobs/session";
+            const jobs = process.env.PI_WAKE_ROOT + "/jobs/session";
             mkdirSync(jobs, {recursive:true});
             function timer(n, label, offset, interval = 0) {
                 const id = String(n).padStart(16, "0");
@@ -239,3 +240,5 @@ class WakeListenerTests(unittest.TestCase):
         self.send(proc, "settle")
         self.assertEqual(self.result(proc), [1])
         self.assertFalse(self.event.exists())
+        self.send(proc, "stop 1")
+        self.assertEqual(json.loads(proc.stdout.readline()), {"turns": [], "root": self.env["PI_WAKE_ROOT"]})

@@ -41,7 +41,7 @@ async function probe<T>(name: string, args: string[],
 
 async function agy(model?: string): Promise<Failure | undefined> {
   if (!model) model = JSON.parse(readFileSync(join(homedir(), '.gemini/antigravity-cli/settings.json'), 'utf8')).model;
-  if (!model) return;
+  if (typeof model !== 'string') return;
   const pool = /^(gemini[ -]|orchestrator \()/i.test(model) ? 'gemini'
     : /^(claude[ -]|gpt[ -])/i.test(model) ? '3p' : undefined;
   if (!pool) return;
@@ -91,12 +91,12 @@ async function codex(model?: string): Promise<Failure | undefined> {
     if (!config || config.profile || (config.model_provider ?? 'openai') !== 'openai' ||
         (model && model !== config.model)) return;
     if ((await request(3, 'account/read')).account?.type !== 'chatgpt') return;
-    const data = await request(4, 'account/rateLimits/read');
-    const limit = data.rateLimits;
-    // 100% can be rounded or covered by credits. Never infer denial from it.
-    if (!data.accountId || data.ordinaryUsageAllowed !== false || limit?.limitId !== 'codex' ||
-        Object.keys(data.rateLimitsByLimitId ?? {}).join() !== 'codex' ||
-        limit.credits?.hasCredits !== false || limit.credits.unlimited !== false) return;
+    const { accountId, ordinaryUsageAllowed, rateLimits: limit, rateLimitsByLimitId: pools } =
+      await request(4, 'account/rateLimits/read');
+    // 100% can be rounded. Both views of the sole pool must rule out credits.
+    if (!accountId || ordinaryUsageAllowed !== false || Object.keys(pools ?? {}).length !== 1 ||
+        [limit, pools.codex].some(p => p?.limitId !== 'codex' ||
+          p.credits?.hasCredits !== false || p.credits.unlimited !== false)) return;
     const reason = limit.rateLimitReachedType?.endsWith('_credits_depleted') ? 'insufficient_balance' : 'quota_exhausted';
     const resets = [limit.primary, limit.secondary].filter(w => w?.usedPercent >= 100).map(w => w.resetsAt * 1000);
     return { reason, quota: 'codex', resetAt: future(Math.max(...resets)) };

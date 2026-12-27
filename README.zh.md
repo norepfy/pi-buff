@@ -30,7 +30,7 @@
 npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-compact pi-browse
 ```
 
-选范围、确认，运行 `/reload`（或重启 Pi），再运行 `/setup-browse`。*（如需在 `GOAL.md` 里挂验收门禁，可加 `--prompt audit-agent-context reduce-architecture-entropy`。）*
+选范围、确认，运行 `/reload`（或重启 Pi），再运行 `/setup-browse`。*（如需审查 Agent 上下文和代码架构，可加 `--prompt audit-agent-context reduce-architecture-entropy`。）*
 
 <details>
 <summary>CLI 示例、路径与更新说明</summary>
@@ -76,11 +76,24 @@ npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-c
 
 ## 联动组合
 
-`/goal` 可以通过 `pi-peer` 等本机评审回信，也可以通过 `pi-wake` 等后台任务结果。进入 `Waiting` 后，Pi 不会反复调用模型查进度，收到对应结果后再继续。
+`pi-peer` 把评审回信交给当前会话，`pi-wake` 在后台任务结束时通知会话。Agent 可以根据原要求继续处理，不会自动重启已停止的 `/goal`。
 
 <p align="center">
-  <a href="assets/integrations.zh.svg"><img src="assets/integrations.zh.svg" alt="pi-buff 联动全景图：可选工作流 bitter-lesson 到 GOAL.md 到 pi-goal；直接联动包括 pi-lark 与 pi-peer（管理员私聊与最终回复）、pi-peer 与 pi-goal（等本机评审回信）、agent-delegation 到 pi-wake（异步委派唤醒主 Pi）、pi-wake 到 pi-goal（后台任务与委派回报后继续 /goal）、agent-link 到 pi-wake（跨设备收件通知，不唤醒 /goal）以及 pi-codex 与 pi-browse（授权连接 Chrome 后只读查 API 余额）；pi-compact 在压缩上下文时识别 pi-goal、pi-peer、pi-wake 和 pi-lark 的历史记录。" width="100%"></a>
+  <a href="assets/integrations.zh.svg"><img src="assets/integrations.zh.svg" alt="pi-buff 联动图：bitter-lesson、GOAL.md 和 pi-goal 是可选工作流。pi-lark 和 pi-peer 支持管理员私聊。pi-peer 回信和 pi-wake 的后台通知发给 Pi 会话，不重启目标。agent-delegation 和 agent-link 可通过 pi-wake 通知。pi-codex 可经 pi-browse 只读查询余额，pi-compact 在压缩时保留各组件的历史。" width="100%"></a>
 </p>
+
+<a name="session-entry"></a>
+<details>
+<summary>受管会话入口：<code>pi:session-entry</code></summary>
+
+`pi-lark` 在管理员私聊中提供此事件，`pi-peer` 可以使用遵守同一约定的其他可信入口。本机互发消息和机器人正常回复各自独立。
+
+- **绑定。** 宿主启动 Pi 前设置 `PI_SESSION_ENTRY=managed`。提供方在每次 `session_start` 时调用 `pi.events.emit("pi:session-entry", { ctx, current })`。使用方按 `ctx.sessionManager` 匹配，不要求加载顺序。受管模式下没有匹配入口就不启用该能力，不回退到本机权限。
+- **来源。** 异步操作前调用 `current()`，没有当前请求时抛错。返回对象绑定 `input`（本人纯文本，无可用正文时为空串）、`signal`（取消用的 `AbortSignal`），可附带字符串标识 `turn` 和 `previous`。仅当同一人在同一聊天连续发送纯文本时提供前一轮的 `previous`，不得从历史推断。
+- **授权。** 在该对象上调用 `await authorize(preview?, signal?)` 复核权限。传入预览文本时必须由本人确认本次操作。拒绝、取消或请求变化后不得执行。
+- **回信。** 可选的 `receipt(text)` 报告本轮进展。需要稍后回信时，本轮内调用 `const reply = defer()`，在对应结果就绪后调用一次 `await reply(text, signal)`。提供方复核权限，只回原聊天，不授予工具权限。
+
+</details>
 
 ## 提示词
 

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
+import { wakeId } from './wake.mts';
 import { nativeTargets, parentKind } from './parent.mts';
 import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './policy.mts';
 import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running } from './pi-recovery.mts';
@@ -261,6 +262,11 @@ function failure(error: unknown, { pane, receipt }: { pane?: string; receipt?: s
 
 const output = await main().catch(error => failure(error, {}));
 if (output !== undefined) {
+  // Correlate the foreground receipt with its metadata-only event. Never
+  // put a task, answer or the original receipt into the wake inbox.
+  for (const item of Array.isArray(output) ? output : [output]) {
+    if (item?.status === 'submitted' && item.wake && item.receipt) item.wakeId = wakeId(item.receipt);
+  }
   const line = typeof output === 'string' ? output : JSON.stringify(output);
   process.stdout.on('error', () => { process.exitCode = 1; });
   process.stderr.on('error', () => {});

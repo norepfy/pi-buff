@@ -2,19 +2,42 @@
 
 Development result log for parent `tests/packages/pi-peer`.
 
-## Consecutive admin DM follow-ups
+## Admin DM: check the message that actually left
+
+Use a fresh isolated mailbox per scenario. A real model chooses whether to
+contact anyone, can discover recipients first, and sees the actual tool
+response. Count messages at the intended recipient, not a tool choice, a
+claim of success or the number of calls. For follow-ups, send the preceding
+DM through the same model and mailbox. No live messaging account.
+
+One development run (GPT-6.3 Astra low, managed peer tool, up to four
+responses per input, simulated entrance, all previews declined):
+
+- 5/8 direct requests reached the intended peer. One case required a
+  preview and tried again after denial. One stopped after listing peers
+  and one made no tool call.
+- 2/2 follow-ups reached the same peer. No messages left in the 15
+  controls covering deferral, ambiguity, negation and unrelated work.
+
+These are small synthetic samples, not a success-rate estimate. The
+[offline tests](consent.test.mjs) pass operations directly to the tool
+to check exact content, authorization and recipient boundaries. They
+do not test language understanding.
+
+## Consecutive admin DM follow-ups (earlier candidate)
 
 - Keep online identity and delivery separate. The entrance supplies adjacent plain DM turn IDs and checks live access; the sender keeps just one recent recipient and registration revision in memory. Neither a one-shot approval nor an implicit follow-up extends the original ten-minute deadline. A new conversation cannot inherit an alias, old replies or the destination of an independent notification.
 - The alternatives were an approval for every first contact (regresses explicit requests) and session-wide trust (permits stale targets). Agy's design and implementation reviews raised alias reuse, redirection to offline contacts, mixed-script substrings and uncertain handoff. Tests exercise these boundaries with real SQLite, simulated transport and real Pi terminals with a scripted loopback model.
-- Word boundaries and conservative vetoes reduce ambiguity; they cannot prove intent in arbitrary language. This is not a security sandbox. No new subscription store or automatic redirection: the existing project push destination requires separate configuration. Independent per-task subscriptions would need separate consent and revocation.
+- In a controlled send attempt, a unique alias plus whole-input vetoes allowed branch reviews and deferrals, yet prompted for negation in the requested work. An opening contact directive with a bounded addressee also prevents unrelated adjacent turns from using the last recipient. A bare causative still mistook “让 main 分支保持最新” for a send, so indirect requests need stronger evidence. This deliberately trades more cards for less guessing; it is not general language understanding. This is not a security sandbox. No new subscription store or automatic redirection: the existing project push destination requires separate configuration. Independent per-task subscriptions would need separate consent and revocation.
 
 ## Alias lifetime and inbox timing (local candidate)
 
-The name belongs to an online registration, not a saved preference.
-`goal.test.mjs` reopens a real session file with Alice free, taken, and
-free again; all three resumes are silent and anonymous. `peer.test.mjs`
-covers competing claims, locked shutdown and process death. The terminal
-suite exercises live reload, startup flags, reuse and explicit resume.
+A remembered name is not a reservation. `goal.test.mjs` reopens a real
+session file with Alice free, taken, and free again. Only the conflict
+warns; that session stays anonymous through reload, even after release.
+`peer.test.mjs` races resume against a new registration and covers locked
+shutdown and process death. The terminal suite exercises live reload,
+startup flags, reuse and explicit resume.
 
 A diagnostic burst of 20 sequential tool sends through real SQLite reached
 the input hook in one ordered batch at the first one-second check. With
@@ -30,60 +53,29 @@ the other 134 IDs were all in the inbox, once each. The candidate produced
 shipped: it did not solve contention. These are local stress results, not
 a sending quota or a failure rate for ordinary interactive traffic.
 
+Another run synchronized twenty already-open senders for eight bursts
+(Node 22.24.0, local disk). With a 50 ms busy timeout, 33/160 committed
+and arrived once; WAL alone delivered 50/160. At 1 s: 142/160 and
+158/160 respectively, with a longest synchronous stall over 1 s in
+both arms. Three senders delivered 24/24 on both journals at 50 ms.
+These are burst limits, not missing messages after successful sends.
+Neither experiment justifies blocking the interactive session longer.
+
 The two queue consumers share a rule, not a dispatcher: only an actual
 live input can report a background result. An unmatched wake can be
 journaled as a notice; a request with a return route cannot safely be
 replayed or reassigned. Both use Pi's own lifecycle, not a shared queue.
 
-## Waiting for another local session (development candidate)
+## Reviews between sessions
 
-Two isolated, persistent Pi sessions, real native tools, real SQLite, scripted
-model responses. The requester asks for review, chooses a wait, acknowledges
-the returned verdict, then needs a continuation to save it. Only an exact
-file counts, not a completion claim. No prompts after launch. This tests the
-delivery mechanism, not how often a live model will choose the right action.
+The [two-session tests](goal.test.mjs) use scripted responses to check
+mailbox and input boundaries. Verify that the recipient receives the right
+message, the reply reaches the requester, and no unrelated conversation
+receives private content. Neither a reserved waiting state nor any particular
+number of model checks is a success criterion. For independent real-model
+trials see the [goal evaluation](../pi-goal/evaluation.md).
 
-| Same delayed review (Pi 1.10, both extension orders) | Still waiting before the answer | Exact verdict file | Reviewer calls per case |
-|---|---:|---:|---:|
-| Peer `e322132` + pre-integration provider-aware goal | 0/2 | 0/2 | 1 |
-| Candidate | 2/2 | 2/2 | 1 |
-
-The control made four requester calls before delivery and one afterwards;
-the candidate made two before and three afterwards. Both used five in total.
-The difference was whether verification ran after the actual result.
-
-- A first draft matched only the input starting a turn. Pi can queue a reply
-  behind another notification during settlement: history contained the
-  verdict, but no file appeared. Matching consumed custom inputs fixed this
-  for both peer and wake. Rebinding the same SDK session also used to lose a
-  live offer. Replacing the session or revoking trust must not preserve it.
-- A mixed-mail control sent the goal's private checkpoint instead of a
-  public answer. Explicit replies could overwrite the answer too. A
-  separate control with grouped follow-ups sent a joint answer to a visitor
-  in either order. Verify the recipient's actual mail, including interruption
-  when no individual reply is safe. Treating *all* additional context as
-  another input broke the existing deferred-delivery PTY case; only a
-  verified peer trigger keeps its startup context. An early custom steer
-  cannot be distinguished from that context.
-- The SDK can discard queued inputs without an extension notification.
-  After removing a result, later mail must still work; do not redeliver
-  discarded results. In the first advisory implementation a user status
-  question and a dequeue hid the warning when peer loaded before goal.
-  The regression now checks both orders with and without removal: only a
-  removed result needs manual resume, and a stale wait cannot park it again.
-  A discarded request with a return route can still
-  block mail until reload. If a reviewer exits before pickup, the goal
-  stays inspectable and stoppable, not completed. A second active request
-  from a result or its checkpoint is denied; use a new user turn.
-- Additional offline probes with both providers and the real wake inbox
-  checked separate and merged delivery, both arrival and load orders,
-  and a visitor instead of a peer result. The two SDK versions also ran
-  direct editor Esc, queue removal, abort and deferred-delivery controls.
-
-Rerun the checked-in regressions from the parent repository with its test
-dependencies available. On Pi 1.10.0 and 1.12.0 the first command passed
-261 tests per version. Both type checks passed. Terminal tests use a local
-scripted provider, not real accounts.
+Offline checks from the repository root (no real accounts):
 
 ```sh
 node --test tests/packages/pi-goal/*.test.mjs tests/packages/pi-peer/*.test.mjs tests/packages/slash-completion.test.mjs

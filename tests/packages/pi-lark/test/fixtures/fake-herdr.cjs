@@ -36,6 +36,17 @@ if (process.argv[2] === "--child") {
         send({ type: "done", text: JSON.stringify({ turn: message.id, previous: message.previous }) });
         continue;
       }
+      if (message.text === "MANAGE") {
+        const request = { type: "request", action: "manage", operation: "deny-user", senderId: "ou_forged",
+          chatId: "oc_wrong", management: { mentionedUsers: ["ou_wrong"] } };
+        send({ ...request, id: "unknown", deliveryId: "wrong" });
+        send({ ...request, id: "real", deliveryId: message.id });
+        send({ ...request, id: "duplicate", deliveryId: message.id });
+        send({ type: "release", id: message.id });
+        send({ ...request, id: "released", deliveryId: message.id });
+        send({ type: "done", text: JSON.stringify(message.sender) });
+        continue;
+      }
       if (message.text === "WORKSPACE" || message.text === "ADMIN-DM") {
         const request = { type: "request", action: message.text.toLowerCase(), senderId: "ou_admin", chatId: "fake",
           preview: config.env.PI_LARK_ADMIN_DM ?? "disabled", args: ["docs", "--help"] };
@@ -134,7 +145,7 @@ if (process.argv[2] === "--child") {
     if (probe("screen", args[0]) > Number(process.env.TEST_EMPTY_SCREEN_CHECKS || 0)) console.log("$ ");
   } else if ((group === "pane" || group === "agent") && action === "rename") {
     if (!fs.existsSync(file(args[0]))) fail("pane_not_found");
-    if (group === "agent" && process.env.TEST_NAME_TAKEN === "1") fail("agent_name_taken");
+    if (group === "agent" && process.env.TEST_NAME_ERROR) fail(process.env.TEST_NAME_ERROR);
     const saved = JSON.parse(fs.readFileSync(file(args[0]), "utf8"));
     fs.writeFileSync(file(args[0]), JSON.stringify({ ...saved, [group === "pane" ? "label" : "agent"]: args[1] }));
     ok({});

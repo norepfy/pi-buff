@@ -1,29 +1,5 @@
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 
-// A native tool and custom delivery, independent of the shell and any listener package.
-export function jobProvider(pi, manager) {
-  pi.events.on("pi:background-jobs", ({ sessionId, event, add }) => {
-    if (sessionId !== manager.getSessionId()) return;
-    if (event.type === "tool_execution_end" && event.toolName === "goal_job" && !event.isError) {
-      const job = event.result.details;
-      if (job.status === "submitted") add("test", job.id);
-    } else if (event.type === "message_start" && event.message.customType === "job-finished") {
-      const job = event.message.details;
-      if (job?.sessionId === sessionId) add("test", job.id);
-    }
-  });
-}
-
-export function checkLimit(t, limit) {
-  const previous = process.env.PI_GOAL_MAX_CHECKS;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PI_GOAL_MAX_CHECKS;
-    else process.env.PI_GOAL_MAX_CHECKS = previous;
-  });
-  if (limit === undefined) delete process.env.PI_GOAL_MAX_CHECKS;
-  else process.env.PI_GOAL_MAX_CHECKS = String(limit);
-}
-
 export async function open(cwd, paths, factories = [], { manager = SessionManager.inMemory(cwd), fake, tools = ["read", "write", "edit", "goal_*"] } = {}) {
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
   const resourceLoader = new DefaultResourceLoader({

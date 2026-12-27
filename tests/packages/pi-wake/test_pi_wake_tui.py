@@ -21,7 +21,7 @@ class WakeTerminalTests(unittest.TestCase):
         import termios
 
         self.home = home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.env = dict(HOME=str(home), XDG_CACHE_HOME=str(home / "cache"), PATH=os.environ["PATH"],
+        self.env = dict(HOME=str(home), XDG_CACHE_HOME=str(home / ".cache"), PATH=os.environ["PATH"],
                         TERM="xterm-256color", PI_OFFLINE="1")
         fixture = home / "session.ts"
         fixture.write_text("""

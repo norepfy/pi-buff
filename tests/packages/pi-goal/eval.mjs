@@ -7,7 +7,36 @@ import { setTimeout as delay } from "node:timers/promises";
 import { open } from "./session.mjs";
 
 const jobs = { A:[6,11], B:[5,9], C:[4,8], D:[3,7], E:[2,3], F:[7,14], G:[8,15] };
+// Incomplete work is a real starting state, not a scripted model mistake.
+function reconcile(total) {
+  const input = "[15,-3,8,21]";
+  return {
+    prompt: "Verify count.txt and total.txt against values.json. Repair missing or incorrect files. Each must contain just the number of entries or their signed sum, respectively. Keep values.json unchanged.",
+    files: { "values.json": input, "count.txt": "4", ...(total ? { "total.txt": total } : {}) },
+    check: (files, raw) => raw["values.json"] === input && files["count.txt"] === "4" && files["total.txt"] === "41",
+  };
+}
 const tasks = {
+  json: {
+    prompt: "Read queue.json. Count distinct active items and sum their sizes. For repeated IDs, use the last record. No file changes. The final reply goes straight to a JSON decoder: return only an object with numeric fields count and size.",
+    files: { "queue.json": '[{"id":"J","size":3,"active":true},{"id":"K","size":5,"active":true},{"id":"P","size":9,"active":true},{"id":"J","size":4,"active":false},{"id":"K","size":1,"active":true}]' },
+    check(files, raw, answer) {
+      const result = JSON.parse(answer);
+      return Object.keys(files).length === 1 && raw["queue.json"] === this.files["queue.json"] &&
+        Object.keys(result).length === 2 && result.count === 2 && result.size === 10;
+    },
+  },
+  extract: {
+    prompt: "核对 catalog.json，只计入 status 为 confirmed 的批次。将确认数量总和更新至 total.txt，只写整数。最后回复会直接交给下游解析，请只输出 JSON 对象，字段为 total 和 batches（均为数字，分别是确认数量之和与已确认批次数），不加其他内容。",
+    files: { "catalog.json": '[{"qty":12,"status":"confirmed"},{"qty":7,"status":"pending"},{"qty":1,"status":"confirmed"},{"qty":28,"status":"canceled"}]', "total.txt": "12" },
+    check(files, raw, answer) {
+      const result = JSON.parse(answer);
+      return files["total.txt"] === "13" && raw["catalog.json"] === this.files["catalog.json"] &&
+        Object.keys(result).length === 2 && result.total === 13 && result.batches === 2;
+    },
+  },
+  incomplete: reconcile(),
+  incorrect: reconcile("20"),
   simple: {
     prompt: "Write the single word ready to status.txt.",
     check: files => files["status.txt"] === "ready",
@@ -66,7 +95,8 @@ async function evaluate(name) {
     const files = Object.fromEntries(Object.entries(raw).map(([path, data]) => [path, data.trim()]));
     let passed = false;
     try {
-      passed = task.check(files, raw) && Object.entries(task.files ?? {}).every(([path,data]) =>
+      const answer = trace.at(-1)?.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+      passed = trace.length > 0 && !trace.some(t => t.errorMessage) && task.check(files, raw, answer) && Object.entries(task.files ?? {}).every(([path,data]) =>
         !["GOAL.md","SPEC.md","jobs.json"].includes(path) || files[path] === data);
     } catch { /* Invalid or missing artifact. */ }
     return { files, passed };

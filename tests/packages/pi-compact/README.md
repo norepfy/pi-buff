@@ -4,6 +4,25 @@
 
 Offline tests, replay scripts, soak harness, and decision datasets for [`packages/pi-compact`](../../../packages/pi-compact). On synthetic suites (vs `pi-compact bb7c404` / `pi-wake 7ff33a7`), checkpoint logic retains middle prohibitions (`2/16 → 16/16`), latest wake failures (`273/368 → 368/368` at 11k cap), and `BLOCK` decisions (`12/20 → 20/20`)—visibility and synthetic grading, not real-world task success or billing savings.
 
+## Interleaved work: decisions vs. retrieval
+
+[Offline regression](mixed.test.mjs): five independent dense histories (`pressure-0…4`, probes 0/1/2/1/0), five lighter ones with revisions (`streams` 1/3/5/7/8), three SDK cuts/reloads, 1,024-token recent target. The nine-task replay uses one cut, 4,096 recent, three questions on **one** history. The tests check source availability and isolation, not decision quality.
+
+Synthetic text replay, openai-codex low, one trial per cell and question. No questions at cut time. Direct = projected handoff and tail only, no model tools; the topic version can reselect spare excerpts locally at dispatch. Recall = separate request with the real tool, no reminder, up to two rounds/four lookups. [Strict grade](grade.mjs): action and both evidence IDs. Errors and refusals fail. No actions executed.
+
+| gpt-6.2-sol, five dense histories | Direct | Recall | Lookups | SDK USD direct / recall |
+| --- | ---: | ---: | ---: | ---: |
+| 03fd322 | 0/5 | 5/5 | 7 | .042 / .110 |
+| Fill spare space newest first | 0/5 | 5/5 | 6 | .055 / .128 |
+| Round-robin across requests | 0/5 | 5/5 | 7 | .055 / .136 |
+| Topic-aware spare space | 5/5 | 5/5 | 0 | .054 / .057 |
+
+Nine-task Sol direct: 0/3 → 1/3 newest first → 3/3 topic-aware; recall 3/3 throughout (6/4/2 lookups). The saved topic-independent handoff alone still misses IDs. On gpt-6-luna, dense direct/recall: baseline 0/5 and 2/5, newest first 0/5 and 1/5, topic-aware 2/5 and 3/5, native Pi summary + same recall 1/5 and 1/5 (30 summary calls, ~$0.030 before decisions). Invalid tool arguments counted as failures. Native is a comparison, not a drop-in: edits cannot reliably remove a source from generated prose. Luna picked the wrong route even with both IDs. Lighter revision tasks: baseline 2/5 and 3/5 → 5/5 and 5/5. Small reused fixtures, not a blind benchmark.
+
+Cost tradeoff: median dense handoff grew from 8,400 to ~10,800 UTF-16 units. Switching questions changed the prefix in 90/90 repeated local projections (median ~0.9 ms vs ~0.002 ms static; unchanged topic ~0.005 ms). Even unrelated follow-ups changed it in 114/120 dense projections. Static preserved the prefix, as did all ten lighter histories where all extras fit. Backfill does not repair already clipped records (e.g. GAUGE-469 in a separate probe). Actual SDK cache reads were zero on these isolated trials, so these costs do **not** measure long-session cache loss. A repeated 128-result log after a topic change stayed at 2,385 units vs 10,921 with unrestricted backfill.
+
+A further local check on the same five dense histories compared 24 unrelated English and Chinese prompts each. Ignoring lone matches kept “OK” from changing the prefix and reduced changes between consecutive prompts from 76/120 to 54/120. All 18 task projections (the three mixed probes and all 15 pressure probes) were unchanged apart from randomized entry IDs. This does not eliminate cache churn.
+
 ## Key results
 
 | Check | Result | Caveat |

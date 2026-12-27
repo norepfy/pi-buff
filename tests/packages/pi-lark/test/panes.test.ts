@@ -44,6 +44,26 @@ async function fixture(settings: Record<string, string> = {}) {
   return { root, options, cleanup };
 }
 
+test("one proposal per live delivery; IPC cannot substitute an admin, chat or mentioned person", { timeout: 6000 }, async () => {
+  const f = await fixture(), seen: unknown[] = [];
+  const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request) => {
+    seen.push({ key, ...request }); return { ok: true, text: "ok" };
+  } });
+  try {
+    const key = "group:oc_room", worker = await workers.open(key);
+    const sender = { userId: "ou_admin", chatId: "oc_room", chatType: "group" as const };
+    const management = { ...sender, id: "om_1", text: "MANAGE", managementText: "移除 @user", mentionedUsers: ["ou_real"] };
+    for (const source of [undefined, management]) {
+      let done!: (value: string) => void;
+      const result = new Promise<string>(resolve => { done = resolve; });
+      await worker.run("MANAGE", e => { if (e.type === "done") done(e.text); }, undefined, { ...sender, management: source });
+      assert.deepEqual(JSON.parse(await result), sender);
+    }
+    assert.deepEqual(seen, [{ key, action: "manage", operation: "deny-user", senderId: sender.userId,
+      chatId: sender.chatId, management }]);
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
 test("workspace IPC binds a group sender to a live controller delivery, not worker claims", { timeout: 6000 }, async () => {
   const f = await fixture();
   const seen: string[] = [];
@@ -367,8 +387,22 @@ test("closing finds a moved worker pane through its agent name", { timeout: 1000
   } finally { await workers.close(); await f.cleanup(); }
 });
 
+test("a closed worker cannot retry naming a reused pane", async () => {
+  const f = await fixture({ TEST_NAME_ERROR: "agent_not_found" });
+  const workers = new HerdrWorkers(f.options);
+  try {
+    await workers.open("ou_a");
+    const pane = join(f.root, `pane-${workers.list()[0]!.paneId!.split(":p")[1]}.json`);
+    await workers.close();
+    delete process.env.TEST_NAME_ERROR;
+    await writeFile(pane, JSON.stringify({ agent: "replacement" }));
+    await new Promise(done => setTimeout(done, 1500)); // allow a pending rename retry
+    assert.equal(JSON.parse(await readFile(pane, "utf8")).agent, "replacement");
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
 test("a worker that could not take its name is closed by its own pane id, never by name", { timeout: 10000 }, async () => {
-  const f = await fixture({ TEST_NAME_TAKEN: "1" }); const workers = new HerdrWorkers(f.options);
+  const f = await fixture({ TEST_NAME_ERROR: "agent_name_taken" }); const workers = new HerdrWorkers(f.options);
   try {
     await workers.open("ou_a");
     const { paneId } = workers.list()[0]!;

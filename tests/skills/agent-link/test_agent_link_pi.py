@@ -42,6 +42,7 @@ class Model(BaseHTTPRequestHandler):
         elif self.server.open_command and len(self.server.prompts) == 2:
             # Pi appends an exit-code note when the host reports a missing prerequisite.
             result, _ = json.JSONDecoder().raw_decode(body["messages"][-1]["content"])
+            self.server.opened = result
             response["content"] = result.get("message") or result["error"]
         for delta, reason in [(response, None), ({}, finish)]:
             chunk = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "test",
@@ -65,7 +66,7 @@ class PiTests(unittest.TestCase):
         self.other.mkdir()
         self.agent = home / ".pi/agent"
         self.agent.mkdir(parents=True)
-        self.env = dict(HOME=str(home), PATH=os.environ["PATH"], XDG_CACHE_HOME=str(home / "cache"),
+        self.env = dict(HOME=str(home), PATH=os.environ["PATH"], XDG_CACHE_HOME=str(home / ".cache"),
                         PI_OFFLINE="1", AGENT_LINK_NOTIFY="0", AGENT_LINK_OUT=str(home / "out"),
                         AGENT_LINK_STATE_DIR=str(home / "state"), AGENT_LINK_CLOUDFLARED=str(home / "disabled"))
 
@@ -134,6 +135,8 @@ class PiTests(unittest.TestCase):
         send, until = self.rpc(directory)
         send("get_commands")
         commands = until("response")["data"]["commands"]
+        wake = [c["sourceInfo"]["scope"] for c in commands if c["name"] == "wake"]
+        self.assertEqual(wake, [scope] if scope else [])
         skills = [c["sourceInfo"] for c in commands if c["name"] == "skill:pi-wake"]
         self.assertEqual([(s["scope"], s["origin"]) for s in skills], [(scope, "package")] if scope else [])
 
@@ -290,18 +293,87 @@ class PiTests(unittest.TestCase):
         time.sleep(2.2)
         self.assertEqual(len(self.model.prompts), 4)
 
-    def test_pi_host_requires_active_wake_before_starting(self):
+    def test_pi_without_wake_can_open_and_collect(self):
         self.install_skill()
         self.start_model()
-        self.model.open_command = shlex.join([str(SCRIPT), "receive", "--detach"])
+        self.model.open_command = shlex.join([str(SCRIPT), "receive", "--local", "--detach"])
         send, until = self.rpc(self.project, "--model", "mock/test", "--tools", "read,bash")
+        send("get_state")
+        self.env["PI_SESSION_ID"] = until("response")["data"]["sessionId"]
         send("prompt", message="link start")
-        reply = until("agent_end")["messages"][-1]["content"][0]["text"]
-        self.assertIn("pi-wake", reply)
-        self.assertIn("/reload", reply)
-        self.assertIn("needs_pi_wake", self.model.prompts[1])
-        self.assertFalse(Path(self.env["AGENT_LINK_STATE_DIR"]).exists())
+        until("agent_settled")
+        state = self.cli("status")
+        self.addCleanup(self.cli, "close", state["token"])
+        self.assertEqual(self.model.opened["notifications"]["listener"], "unconfirmed")
+        self.cli("send", state["link"], "manual delivery")
+        self.assertEqual(self.cli("recv", state["token"])["messages"][0]["text"], "manual delivery")
+        self.assertEqual(self.cli("status")["notifications"]["queued"], 1)
         self.assertFalse((self.project / ".pi/settings.json").exists())
+
+    def test_same_link_across_wake_install_and_removal(self):
+        self.install_skill()
+        self.start_model()
+        self.model.open_command = 'XDG_CACHE_HOME="$PWD/project-cache" ' + shlex.join(
+            [str(SCRIPT), "receive", "--local", "--detach"])
+        send, until = self.rpc(self.project, "--model", "mock/test", persistent=True)
+        send("get_state")
+        original = until("response")["data"]
+        send("prompt", message="Open a local inbox")
+        until("agent_settled")
+        box = self.model.opened
+        self.addCleanup(self.cli, "close", box["token"])
+        other = self.cli("receive", "--local", "--detach")
+        self.addCleanup(self.cli, "close", other["token"])
+        self.env["PI_SESSION_ID"] = original["sessionId"]
+        self.cli("pair", "Bob", box["token"], other["link"])
+        self.env.pop("PI_SESSION_ID")
+
+        def switch(command):
+            nonlocal send, until
+            self.stop_rpc()
+            self.package(command, "--local")
+            send, until = self.rpc(self.project, "--model", "mock/test", "--session",
+                                   original["sessionFile"], persistent=True)
+            send("get_state")
+            self.assertEqual(until("response")["data"]["sessionId"], original["sessionId"])
+
+        def check(listener, queued):
+            # RPC shell needs the ID explicitly. Only the extension supplies listener state.
+            for args in [[], [box["token"]], ["Bob"]]:
+                send("bash", command=shlex.join(["env", "PI_SESSION_ID=" + original["sessionId"],
+                                                str(SCRIPT), "status", *args]))
+                report = json.loads(until("response")["data"]["output"])
+                self.assertEqual(report["notifications"]["listener"], listener)
+                self.assertEqual(report["notifications"]["queued"], queued)
+                if not args:
+                    self.assertEqual(report["link"], box["link"])
+                    self.assertEqual(report["pid"], box["pid"])
+
+        check("unconfirmed", 0)
+        switch("install")
+        check("active", 0)
+        self.cli("send", box["link"], "first")
+        until("agent_settled", 15)
+        self.assertIn("agent-link:", self.model.prompts[-1])
+        check("active", 0)
+        switch("remove")
+        self.cli("send", box["link"], "second")
+        check("unconfirmed", 1)
+        self.assertEqual([m["text"] for m in self.cli("recv", box["token"])["messages"]], ["first", "second"])
+        switch("install")
+        until("agent_settled", 15)
+        check("active", 0)
+        self.assertEqual(sum("agent-link:" in p for p in self.model.prompts), 2)
+        self.assertFalse((self.project / "project-cache/pi-wake").exists())
+
+    def test_direct_rpc_shell_without_session_cannot_open_an_unroutable_inbox(self):
+        send, until = self.wake_session()
+        send("bash", command="unset PI_SESSION_ID; " + shlex.join([str(SCRIPT), "receive", "--local", "--detach"]))
+        result = json.loads(until("response")["data"]["output"])
+        if "token" in result:
+            self.addCleanup(self.cli, "close", result["token"])
+        self.assertFalse(result["ok"])
+        self.assertFalse(Path(self.env["AGENT_LINK_STATE_DIR"]).exists())
 
     def test_standalone_cli_without_wake_still_transfers(self):
         self.install_skill()
@@ -320,15 +392,23 @@ class PiTests(unittest.TestCase):
         self.package("install", "--local")
         self.start_model()
         send, until = self.rpc(self.project, "--model", "mock/test", persistent=True)
-        send("prompt", message="Start a saved session.")
-        until("agent_settled")
         send("get_state")
         first = until("response")["data"]
+        self.env["PI_SESSION_ID"] = first["sessionId"]
+        # Both producers must inherit the actual Pi tool environment, not a test-supplied address.
+        watch = shlex.join([str(WAKE_SKILL / "scripts/pi-wake"), "watch", "--background",
+                            "--label", "build", "--", "sh", "-c", "exit 9"])
+        receive = shlex.join([str(SCRIPT), "receive", "--local", "--detach"])
+        self.model.open_command = (f'cd "$HOME/other" && XDG_CACHE_HOME="$PWD/watch-cache" {watch} > /dev/null'
+                                   f' && XDG_CACHE_HOME="$PWD/link-cache" {receive}')
+        send("prompt", message="Start the background job and local inbox.")
+        until("agent_settled")
+        alice = self.cli("status")
+        self.addCleanup(self.cli, "close", alice["token"])
+        until("agent_settled")
+        self.assertIn("exit_9", self.model.prompts[-1])
         self.stop_rpc()
 
-        self.env["PI_SESSION_ID"] = first["sessionId"]
-        alice = self.cli("receive", "--local", "--detach")
-        self.addCleanup(self.cli, "close", alice["token"])
         self.env["PI_SESSION_ID"] = "other-session"
         bob = self.cli("receive", "--local", "--detach")
         self.addCleanup(self.cli, "close", bob["token"])
@@ -342,14 +422,18 @@ class PiTests(unittest.TestCase):
         other("get_state")
         self.assertNotEqual(first["sessionId"], response("response")["data"]["sessionId"])
         time.sleep(1.4)
-        self.assertEqual(len(self.model.prompts), 1)
+        self.assertEqual(len(self.model.prompts), 3)
         self.stop_rpc()
         send, until = self.rpc(self.project, "--model", "mock/test", "--session", first["sessionFile"],
                                persistent=True)
         until("agent_settled", 15)
         send("get_state")
         self.assertEqual(first["sessionId"], until("response")["data"]["sessionId"])
-        self.assertEqual(len(self.model.prompts), 2)
+        self.assertEqual(len(self.model.prompts), 4)
+        send("get_messages")
+        wakes = [m["details"] for m in until("response")["data"]["messages"] if m.get("customType") == "pi-wake"]
+        self.assertEqual([w["session"] for w in wakes], [first["sessionId"]] * 2)
+        self.assertEqual([len(w["keys"]) for w in wakes], [1, 1])
         self.assertIn("agent-link:", self.model.prompts[-1])
         self.assertNotIn("private offline message", self.model.prompts[-1])
         self.assertFalse(list(pending.glob("*.json")))
@@ -410,7 +494,8 @@ class PiTests(unittest.TestCase):
         self.install_skill()
         self.package("install", "--local")
         self.start_model()
-        self.model.open_command = shlex.join([str(SCRIPT), "receive", "--detach"] + ([] if live else ["--local"]))
+        self.model.open_command = 'XDG_CACHE_HOME="$PWD/cache" ' + shlex.join(
+            [str(SCRIPT), "receive", "--detach"] + ([] if live else ["--local"]))
         send, until = self.rpc(self.project, "--model", "mock/test", "--tools", "read,bash")
         try:
             send("get_commands")
@@ -425,6 +510,7 @@ class PiTests(unittest.TestCase):
             self.assertIn("link start", self.model.prompts[0])
             state = self.cli("status")
             self.assertTrue(state["active"])
+            self.assertEqual(self.model.opened["notifications"]["listener"], "active")
             self.assertEqual(result["messages"][-1]["content"][0]["text"], state["message"])
             # No further user prompt. A guest uploads only a file, via HTTP.
             req = module.client_request(state["link"] + "/file?name=private.png", method="PUT", data=b"sample")

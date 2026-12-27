@@ -298,6 +298,51 @@ test("unbound v2 config does not start a listener; commands redact secrets and e
   } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("revoking access while a configured command runs withholds its result", { timeout: 5000 }, async () => {
+  const { root, project, stateDir, log } = await projectWith(makeConfig());
+  const gate = join(root, "release");
+  const config = makeConfig({ commands: { wait: { argv: commandArgv(log, "wait-file", gate) } } });
+  await writePrivateJson(join(stateDir, "config.json"), config);
+  const transport = new FakeTransport();
+  const bot = new BotController({ config, stateDir, transport, workers: new FakeWorkers(), projectDir: project });
+  try {
+    await bot.start();
+    await bot.receive(msg("alice", "/wait"));
+    const deadline = Date.now() + 3000;
+    while (!(await invocations(log)).length && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.equal((await invocations(log)).length, 1);
+    await writePrivateJson(join(stateDir, "config.json"), { ...config, allowlist: [] });
+    await writeFile(gate, "");
+    await bot.drain();
+    assert.deepEqual(transport.sends, []);
+  } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("revoking a group between command result cards blocks the remaining output", async () => {
+  const { root, project, stateDir, log } = await projectWith(makeConfig());
+  const config = makeConfig({ groups: ["oc_room"], allowlist: [],
+    commands: { report: { argv: commandArgv(log, "large", "30000") } } });
+  await writePrivateJson(join(stateDir, "config.json"), config);
+  const transport = new FakeTransport();
+  const send = transport.send.bind(transport);
+  transport.send = async (...args) => {
+    const id = await send(...args);
+    await writePrivateJson(join(stateDir, "config.json"), { ...config, groups: [] });
+    return id;
+  };
+  const bot = new BotController({ config, stateDir, transport, workers: new FakeWorkers(), projectDir: project });
+  try {
+    await bot.start();
+    await bot.receive(msg("report", "/report", { chatType: "group", chatId: "oc_room", mentionedBot: true }));
+    await bot.drain();
+    assert.equal(transport.sends.length, 1);
+    const [first] = transport.sends;
+    assert.equal(first!.replyTo, "report");
+    assert.match(first!.text, /^x+$/);
+    assert(first!.text.length < 30000);
+  } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("/stop cancels only the configured command running in its own chat", { timeout: 5000 }, async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig());
   const gate = join(root, "release");

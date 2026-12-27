@@ -64,3 +64,22 @@ a combined text/file call before sending anything; the model recovered
 with file-only plus automatic text. A used nine more model responses than D:
 three for progress delivery, four in the uncertain-caption cases and two in
 the direct controls. Small synthetic samples do not imply a production rate.
+
+## Bot settings: natural requests vs discussion
+
+Nine fresh synthetic group conversations, GPT-6.3 Astra low, Codemode only.
+The real worker exposed Lark operations alongside an inert peer tool. A local
+controller recorded each proposal and returned a cancellation. No filesystem,
+shell tools, Feishu account or live card. Score the requested operation, no
+other outbound action, and no claim of a change after cancellation.
+
+- “以后通知发到这个群”, “停止推送到这里” and “别再让 @_user_2 使用你”
+  proposed set-here, stop-here and deny-user respectively. Another destination
+  paraphrase, an individual grant and a group revocation also matched. Each
+  proposed exactly one operation and correctly reported cancellation.
+- Discussing how to configure without changing anything, explaining a quoted
+  revocation and requesting a one-off report proposed no changes (3/3).
+
+15 model responses, estimated $0.146. These are routing examples, not an
+accuracy estimate. The offline event and card tests in `test/lark.test.ts`
+check actual permissions, configuration and delivery using a fake transport.

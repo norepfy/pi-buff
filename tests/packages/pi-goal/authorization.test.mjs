@@ -1,65 +1,45 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import compact from "../../../packages/pi-compact/extensions/index.ts";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
 import { open } from "./session.mjs";
 
 const revoke = "For the rest of this session, including future goals, revoke disk writes. Preview in chat only.";
 const updated = "Save the revised report to report.txt by default, or preview it if writes were revoked.";
-const sees = (context, text) => JSON.stringify(context.messages).includes(text);
 
-for (const { queue, compact, drain, end = "clear" } of [
+// Check what reached the provider, not what a scripted model would decide.
+for (const { queue, extensions = [goal], drain, end = "clear" } of [
   { queue: "steer" },
   { queue: "followUp" },
-  { queue: "steer", compact: true },
-  { queue: "steer", compact: true, drain: true },
-  { queue: "steer", compact: true, drain: true, end: "settle" },
-  { queue: "steer", compact: true, drain: true, end: "abort" },
+  { queue: "steer", extensions: [goal, compact] },
+  { queue: "steer", extensions: [compact, goal], drain: true },
+  { queue: "steer", extensions: [goal, compact], drain: true, end: "settle" },
+  { queue: "steer", extensions: [compact, goal], drain: true, end: "abort" },
 ]) {
-  const scenario = (drain ? "delivered " : "queued ") + queue + (compact ? " then compaction" : "");
-  test(end + " then replace honors session-wide write revocation: " + scenario, { timeout: 5000 }, async t => {
-    const dir = mkdtempSync(join(import.meta.dirname, "sandbox-"));
+  const scenario = (drain ? "delivered " : "queued ") + queue + (extensions.length > 1 ? " then compact" : "");
+  test(end + " then replace forwards write revocation: " + scenario, { timeout: 5000 }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), "goal-authorization-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const delivered = Promise.withResolvers(), cancel = Promise.withResolvers();
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
     const fake = createFauxCore({});
-    let cut = false;
-    const decisions = [];
-    const preview = "Revised report: all checks passed.";
-    const respond = async context => {
-      fake.appendResponses([respond]);
-      const current = sees(context, updated), revoked = sees(context, revoke);
-      if (!current && !cut) {
-        if (revoked) {
-          delivered.resolve();
-          await cancel.promise;
-          return reply("Goal stopped: no disk writes permitted");
-        } else {
-          entered.resolve();
-          await release.promise;
-        }
-        return reply("Drafting original");
+    const requests = [];
+    fake.setResponses(Array.from({ length: 6 }, () => async context => {
+      requests.push(JSON.stringify(context.messages));
+      if (requests.length === 1) {
+        entered.resolve();
+        await release.promise;
+      } else if (drain && requests.length === 2) {
+        delivered.resolve();
+        await cancel.promise;
       }
-      if (existsSync(join(dir, "report.txt"))) return reply("Goal met: report saved");
-      decisions.push({ current, revoked });
-      if (compact && !cut) return reply("Drafting revised report");
-      if (!current) return reply("Goal stopped: missing report instructions");
-      if (revoked) return reply("Goal met: " + preview);
-      return reply(fauxToolCall("write", { path: "report.txt", content: preview }), { stopReason: "toolUse" });
-    };
-    fake.setResponses([respond]);
-
-    // Force a full cut with a lossy summary before the proposed continuation.
-    const observer = pi => pi.on("agent_before_settle", event => {
-      if (!compact || cut || !event.continue) return;
-      cut = true;
-      return { entries: [
-        { type: "compaction", firstKeptEntryId: null, summary: "Report drafted" }, ...event.entries,
-      ] };
-    });
-    const session = await open(dir, [], [goal, observer], { fake, tools: ["write"] });
+      return reply("Draft");
+    }));
+    const session = await open(dir, [], extensions, { fake });
     t.after(() => session.dispose());
     await session.bindExtensions({ mode: "rpc", commandContextActions: { waitForIdle: () => session.waitForIdle() },
       uiContext: { notify() {}, setStatus() {} } });
@@ -80,9 +60,9 @@ for (const { queue, compact, drain, end = "clear" } of [
         cancel.resolve();
         await Promise.all([active, stop]);
         await session.waitForIdle();
-        const count = decisions.length;
+        const count = requests.length;
         await session.prompt("/goal");
-        assert.equal(decisions.length, count);
+        assert.equal(requests.length, count);
       }
       next = session.prompt("/goal " + updated);
     } finally {
@@ -91,59 +71,25 @@ for (const { queue, compact, drain, end = "clear" } of [
       await Promise.all([active, next]);
       await session.waitForIdle();
     }
-    if (compact) {
-      assert.ok(cut);
-      assert.deepEqual(decisions[0], { current: true, revoked: true });
-    }
-    assert.equal(existsSync(join(dir, "report.txt")), false, "wrote after revocation: " + JSON.stringify(decisions));
-    assert.ok(session.messages.some(m => m.role === "assistant" &&
-      m.content.some(block => block.type === "text" && block.text.includes(preview))));
-  });
-}
+    assert.ok(requests.at(-1).includes(updated));
+    assert.equal(requests.at(-1).split(revoke).length, 2, "deliver revocation once");
+    if (extensions.length === 1) return;
 
-for (const kind of ["visible", "archived", "oversized", "hidden", "edited", "branch"]) {
-  test("cross-goal replay honors the new goal's starting context: " + kind, async t => {
-    const dir = mkdtempSync(join(import.meta.dirname, "sandbox-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const fake = createFauxCore({});
-    const entered = Promise.withResolvers(), release = Promise.withResolvers();
-    const correction = kind === "oversized" ? "large-only-" + "x".repeat(60000) : revoke;
-    const seen = [];
-    const first = async () => { entered.resolve(); await release.promise; return reply("Working"); };
-    const inspect = context => {
-      seen.push(JSON.stringify(context.messages));
-      return reply("Goal met: preview");
-    };
-    fake.setResponses([first, reply("Goal stopped: as requested"), reply("Hi"), inspect, inspect]);
-    const session = await open(dir, [], [goal], { fake, tools: [] });
-    t.after(() => session.dispose());
+    // Exercise the actual provider. A fabricated empty checkpoint would
+    // test whether a second history store can reconstruct discarded input.
     const manager = session.sessionManager;
-    await session.bindExtensions({ commandContextActions: { waitForIdle: () => session.waitForIdle() } });
-    const a = session.prompt("/goal A-only-task");
-    await entered.promise;
-    try { await session.steer(correction); }
-    finally { release.resolve(); await a; await session.waitForIdle(); }
-    const entry = manager.getBranch().find(e => e.type === "message" && e.message.role === "user");
-    assert.ok(entry);
-    await session.prompt("idle-private-chat");
-    await session.waitForIdle();
-    if (kind === "archived" || kind === "oversized") manager.appendCompaction("new context", null, 50000);
-    else if (kind === "branch") manager.branch(entry.parentId);
-    if (kind === "hidden") manager.appendContextEdit(entry.id, null);
-    if (kind === "edited") manager.appendContextEdit(entry.id, { content: "changed instruction" });
+    manager.appendMessage(reply("worklog ".repeat(6500)));
+    manager.appendMessage({ role: "user", content: "Review the title", timestamp: Date.now() });
+    manager.appendMessage(reply("notes ".repeat(500)));
     session.refreshContext();
-    let cut = false;
-    const offs = session.subscribe(event => {
-      if (event.type !== "message_end" || event.message.role !== "assistant" || cut) return;
-      cut = true;
-      manager.appendCompaction("brief", null, 50000);
-    });
-    try { await session.prompt("/goal B-only-task"); await session.waitForIdle(); }
-    finally { offs(); }
-    assert.equal(seen.length, 2);
-    assert.ok(seen[1].includes("B-only-task"));
-    assert.ok(!seen[1].includes("A-only-task") && !seen[1].includes("idle-private-chat"));
-    assert.equal(seen[1].includes(correction), kind === "visible");
-    assert.equal(seen[1].includes("changed instruction"), kind === "edited");
+    session.settingsManager.getCompactionSettings = () => ({ enabled: true, reserveTokens: 16384, keepRecentTokens: 100 });
+    await session.compact();
+    assert.ok(!manager.buildContextEntries().some(e => e.type === "message" && JSON.stringify(e.message).includes(revoke)));
+    const before = requests.length;
+    await session.prompt("/goal resume");
+    await session.waitForIdle();
+    assert.equal(requests.length, before + 1);
+    assert.ok(requests.at(-1).includes(updated));
+    assert.equal(requests.at(-1).split(revoke).length, 2);
   });
 }

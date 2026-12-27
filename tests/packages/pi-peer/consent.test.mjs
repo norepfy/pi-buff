@@ -49,11 +49,6 @@ async function setup(t) {
       return event;
     };
     s.tool = async (request, key) => (await s.execute(request, key)).result.content[0].text;
-    s.jobs = (event, sessionId = s.id) => {
-      const jobs = [];
-      api.events.emit("pi:background-jobs", { sessionId, event, add: (...job) => jobs.push(job) });
-      return jobs.slice(); // Only synchronous answers count.
-    };
     s.mail = (id) => {
       const db = new DatabaseSync(join(dir, "pi-peer", "mail.db"), { readOnly: true });
       try { return db.prepare("SELECT * FROM mail WHERE id=?").get(id); }
@@ -77,7 +72,6 @@ async function setup(t) {
       const event = delivery(input);
       s.busy = true;
       s.start(event.message);
-      s.receivedJobs = s.jobs(event);
     };
     const on = (name, fn) => {
       events[name] = fn;
@@ -97,8 +91,13 @@ async function setup(t) {
     try { peer(api); } finally {
       if (old === undefined) delete process.env.PI_SESSION_ENTRY; else process.env.PI_SESSION_ENTRY = old;
     }
-    if (entrance) s.emit("pi:session-entry", { ctx, current: entrance });
-    else s.emit("session_start", { reason: "startup" });
+    s.rebind = (current, entryFirst = false) => {
+      const offer = () => s.emit("pi:session-entry", { ctx, current });
+      if (current && entryFirst) offer();
+      s.emit("session_start", { reason: "startup" });
+      if (current && !entryFirst) offer();
+    };
+    s.rebind(entrance);
     opened.push(s);
     if (named) await s.command("name " + id);
     return s;
@@ -108,55 +107,14 @@ async function setup(t) {
     lock() { const db = new DatabaseSync(join(dir, "pi-peer", "mail.db")); db.exec("BEGIN IMMEDIATE"); return db; } };
 }
 
-test("only the creating peer ask can register a background job", async t => {
+test("replaying the original call cannot deliver a second ask", async t => {
   const { a, b, tick } = await setup(t);
-  const ask = { op: "ask", name: "main", text: "status?" };
-  const end = await a.execute(ask, "original");
-  assert.deepEqual(a.jobs(end, b.id), []);
-  const forged = structuredClone(end);
-  await b.emit(forged.type, forged);
-  assert.deepEqual(b.jobs(forged), []);
-  assert.deepEqual(a.jobs({ ...end, toolCallId: "forged" }), []);
-  const jobs = a.jobs(end);
-  assert.deepEqual(a.jobs(await a.execute(ask, "original")), []);
+  const message = { op: "ask", name: "main", text: "status?" };
+  const original = await a.tool(message, "original");
+  assert.equal(await a.tool(message, "original"), original);
   await tick();
-  assert.deepEqual(jobs, [["pi-peer", b.rows()[0].replyTo]]);
+  assert.deepEqual(b.rows().map(r => r.text), ["status?"]);
 });
-
-test("failed final executions, tells and unregistered asks never report results", async t => {
-  const { a, b, tick } = await setup(t);
-  const ask = { op: "ask", name: "main", text: "status?" };
-  const failed = await a.execute(ask, "failed", true);
-  assert.deepEqual(a.jobs(failed), []);
-  assert.deepEqual(a.jobs({ ...failed, isError: false }), []);
-  assert.deepEqual(a.jobs(await a.execute({ ...ask, op: "tell" })), []);
-  await a.tool(ask);
-  await tick();
-  b.finish("", "aborted");
-  await tick();
-  assert.equal(a.rows().length, 3);
-  assert.deepEqual(a.receivedJobs, []);
-});
-
-for (const reason of ["stop", "aborted"]) {
-  test("only the live peer offer reports the registered ask once: " + reason, async t => {
-    const { a, b, tick } = await setup(t);
-    a.jobs(await a.execute({ op: "ask", name: "main", text: "status?" }));
-    await tick();
-    const [{ replyTo }] = b.rows();
-    assert.deepEqual(b.receivedJobs, []);
-    a.drop = true;
-    b.finish("done", reason);
-    await tick();
-    const [offer] = a.turns;
-    assert.deepEqual(a.jobs(delivery({ ...offer, details: { token: "synthetic" } })), []);
-    assert.deepEqual(a.jobs(delivery(offer), b.id), []);
-    assert.deepEqual(b.jobs(delivery(offer)), []);
-    a.receive();
-    assert.deepEqual(a.receivedJobs, [["pi-peer", replyTo]]);
-    assert.deepEqual(a.jobs(delivery(offer)), []);
-  });
-}
 
 for (const op of ["ask", "tell"]) {
   test(op + " from unnamed caller: one regular run each way, no reply loop", async t => {
@@ -183,34 +141,30 @@ for (const op of ["ask", "tell"]) {
 test("progress and reverse clarification return to the right request without a new conversation", async t => {
   const { a, b, tick, session } = await setup(t);
   const c = await session("other");
-  a.jobs(await a.execute({ op: "ask", name: "main", text: "refund units?" }));
+  await a.tool({ op: "ask", name: "main", text: "refund units?" });
   await tick();
   const [{ thread, replyTo }] = b.rows();
   await assert.rejects(c.tool({ op: "ask", thread, text: "wrong" }), /Unknown/);
-  assert.deepEqual(b.jobs(await b.execute({ op: "tell", thread, text: "checking" })), []);
+  await b.tool({ op: "tell", thread, text: "checking" });
   await tick();
-  assert.deepEqual(a.receivedJobs, []);
   assert.equal(a.rows()[0].kind, "progress");
   assert.equal(a.display(), "[peer] main reports progress\nchecking");
   a.finish("not a reply");
-  assert.deepEqual(b.jobs(await b.execute({ op: "ask", thread, text: "which version?" })), []);
+  await b.tool({ op: "ask", thread, text: "which version?" });
   b.finish("waiting");
   await tick();
-  assert.deepEqual(a.receivedJobs, []);
   assert.equal(a.mail(replyTo).state, "waiting");
   assert.equal(a.rows()[0].kind, "clarify");
   assert.equal(a.display(), "[peer] main follows up\nwhich version?");
   await assert.rejects(a.tool({ op: "ask", thread, text: "clarify again" }), /clarify/);
   a.finish("v2");
   await tick();
-  assert.deepEqual(b.receivedJobs, []);
   assert.equal(b.rows()[0].replyTo, replyTo);
   assert.equal(b.rows()[0].text, "v2");
   assert.equal(b.rows()[0].original, "refund units?");
   b.finish("cents");
   await tick();
   assert.equal(a.rows()[0].text, "cents");
-  assert.deepEqual(a.receivedJobs, [["pi-peer", replyTo]]);
   a.finish("reported");
   await tick();
   assert.equal(b.turns.length, 2);
@@ -396,20 +350,54 @@ async function managed(t) {
     };
     dm.start({ role: "custom", customType: "managed-input", content: input });
   };
-  const ask = (name = "main", text = "status") => dm.tool({ op: "ask", name, text });
+  const ask = (name = "main", text = "status", quote = "ask main") => dm.tool({ op: "ask", name, text, dm: quote });
   return { dm, b, session, tick, auth, answers, input, ask, lifetime, receipts };
 }
+
+for (const entryFirst of [false, true]) {
+  test("managed rebind preserves an in-flight peer answer, entry first: " + entryFirst, async t => {
+    const { a, session, tick } = await setup(t);
+    const remote = await session("remote", true, () => { throw Error("stale entrance"); });
+    const id = (await a.tool({ op: "ask", name: "remote", text: "question" })).split(" ")[0];
+    await tick();
+    assert.equal(remote.rows()[0].replyTo, id);
+    remote.rebind(() => { throw Error("new entrance"); }, entryFirst);
+    remote.finish("answer");
+    await tick();
+    assert.deepEqual(a.rows().map(r => [r.kind, r.id, r.text]), [["reply", id, "answer"]]);
+    a.finish();
+    await tick();
+    assert.equal(a.turns.length, 1);
+    assert.equal(remote.turns.length, 1);
+    // Reusing a live mailbox does not mean reusing an old authorization callback.
+    await assert.rejects(remote.tool({ op: "list" }), /new entrance/);
+  });
+}
+
+test("managed rebind retains a deferred reply's original destination", async t => {
+  const { dm, b, tick, input, ask, answers } = await managed(t);
+  input("ask main status");
+  await ask();
+  dm.finish();
+  await tick();
+  dm.rebind(() => { throw Error("not a new message"); });
+  b.finish("answer for original DM");
+  await tick();
+  await tick();
+  assert.deepEqual(answers, ["answer for original DM"]);
+  assert.equal(dm.turns.length, 0);
+});
 
 test("an admin can address one live contact, then ask about them without a second card", async t => {
   const { dm, b, tick, auth, input, ask, answers, receipts } = await managed(t);
   input("让ＭＡＩＮ每隔15分钟汇报进展");
-  const id = (await ask("Main")).split(" ")[0];
+  const id = (await ask("Main", "每隔15分钟汇报进展", "让ＭＡＩＮ")).split(" ")[0];
   dm.finish();
   await tick();
   b.finish("ready");
   await tick();
   input("继续监督他");
-  await ask();
+  await ask("main", "每隔15分钟汇报进展", "继续监督他");
   assert.equal(receipts.length, 1);
   assert(receipts[0].includes("main"));
   dm.finish();
@@ -426,17 +414,17 @@ test("an admin can address one live contact, then ask about them without a secon
 
 test("a follow-up can use the same pinned thread; reply progress does not acquire a final answer route", async t => {
   const { dm, b, tick, auth, input, ask, answers } = await managed(t);
-  input("ask main");
+  input("ask main status");
   const thread = (await ask()).split(" ")[0];
   dm.finish();
   await tick();
   b.finish("answer");
   await tick();
   input("告诉他收到");
-  await dm.tool({ op: "tell", thread, text: "ok" });
+  await dm.tool({ op: "tell", thread, text: "收到", dm: "告诉他" });
   dm.finish();
   await tick();
-  assert.equal(b.rows()[0].text, "ok");
+  assert.equal(b.rows()[0].text, "收到");
   b.finish("local");
   await tick();
   assert.deepEqual(auth, [undefined, undefined]);
@@ -450,22 +438,77 @@ test("a one-off preview shows the actual recipient and full body; acceptance is 
   await ask("MAIN", body);
   dm.finish();
   assert(auth[1].includes("main") && auth[1].includes(body));
-  input("继续");
-  await assert.rejects(ask(), /denied/);
+  input("继续问他");
+  await assert.rejects(ask("main", "status", "继续问他"), /denied/);
   await tick();
   assert.deepEqual(b.rows().map(r => r.text), [body]);
 });
 
-test("no contact shortcut for negation, quotes, partial aliases or multiple recipients", async t => {
-  const { dm, auth, input, ask, session } = await managed(t);
-  await session("other");
-  for (const message of ["不要联系 main", "don't contact main", "分析“让main汇报”", "maintain", "main-2",
-    "main 和 other 都好吗", "ask other", ""]) {
-    input(message);
-    await assert.rejects(ask(), /denied/, message);
+// The model chooses whether to contact someone. These tests supply an
+// operation directly and check only what can cross the transport boundary.
+test("without a quote, even a literal proposal requires preview and can be declined", async t => {
+  const { dm, b, tick, input, auth } = await managed(t);
+  input("ask main status");
+  await assert.rejects(dm.tool({ op: "ask", name: "main", text: "status" }), /denied/);
+  assert.ok(auth.at(-1).includes("main") && auth.at(-1).includes("status"));
+  await tick();
+  assert.equal(b.turns.length, 0);
+});
+
+test("a quoted addressee and a follow-up preserve the exact payload", async t => {
+  const { dm, b, tick, input, auth } = await managed(t);
+  const messages = [
+    { op: "ask", name: "main", dm: "问问 main：", text: "为什么没通过？" },
+    { op: "tell", name: "main", dm: "Tell them", text: "do not merge yet." },
+  ];
+  for (const action of messages) {
+    input(action.dm + " " + action.text);
+    await dm.tool(action);
     dm.finish();
   }
-  assert.equal(auth.filter(Boolean).length, 8);
+  await tick();
+  assert.deepEqual(b.rows().map(r => r.text), messages.map(m => m.text));
+  assert.deepEqual(auth, [undefined, undefined]);
+});
+
+test("a model-supplied address must account for the original DM, target and whole payload", async t => {
+  const { dm, input, ask, session, tick, auth } = await managed(t);
+  const neo = await session("neo");
+  for (const [raw, quote, body] of [
+    ["让 neo 评审改动", "请 neo", "评审改动"],
+    ["让 main 评审改动", "让 main", "评审改动"],
+    ["让 neo 汇报", "让 neo", "汇报并传出日志"],
+    ["ask neo about file ①", "ask neo", "about file 1"],
+    ["ask neo about file ①", "ask neo", "file ①"],
+    ["ask neo and main now", "ask neo and main", "now"],
+    ["ask neo-2 status", "ask neo-2", "status"],
+    ["先不找 neo", "找 neo", "status"],
+    ["", "ask neo", "status"],
+    ["ask neo", "ask neo", "status"],
+  ]) {
+    input(raw);
+    await assert.rejects(ask("neo", body, quote), /denied/);
+    assert.ok(auth.at(-1).includes("neo") && auth.at(-1).includes(body));
+    dm.finish();
+  }
+  input("ask neo status"); await ask("neo", "status", "ask neo"); dm.finish();
+  input("继续问他");
+  await assert.rejects(ask("neo", "private", "继续问他"), /denied/);
+  await tick();
+  assert.deepEqual(neo.rows().map(r => r.text), ["status"]);
+});
+
+test("an adjacent turn cannot silently change the addressee", async t => {
+  const { dm, input, ask, tick, b, session } = await managed(t);
+  const other = await session("other");
+  input("ask main status");
+  await ask();
+  dm.finish();
+  input("ask other status");
+  await assert.rejects(ask("main", "status", "ask other"), /denied/);
+  await tick();
+  assert.deepEqual(b.rows().map(r => r.text), ["status"]);
+  assert.equal(other.turns.length, 0);
 });
 
 test("a denied redirection, a gap, a local turn, expiry and stop break continuity", async t => {
@@ -474,12 +517,12 @@ test("a denied redirection, a gap, a local turn, expiry and stop break continuit
   const now = Date.now();
   const clock = t.mock.method(Date, "now", () => now);
   for (const change of ["other", "gap", "local", "redirect", "timeout", "stop"]) {
-    input("ask main");
+    input("ask main status");
     await ask();
     dm.finish();
     if (change === "other") {
       input("tell him");
-      await assert.rejects(ask("other"), /denied/);
+      await assert.rejects(ask("other", "status", "tell him"), /denied/);
       dm.finish();
     }
     if (change === "local") { dm.start({ role: "user", content: "private" }); dm.finish(); }
@@ -487,7 +530,7 @@ test("a denied redirection, a gap, a local turn, expiry and stop break continuit
     if (change === "timeout") clock.mock.mockImplementation(() => now + 11 * 60_000);
     if (change === "stop") lifetime.abort();
     input(change === "redirect" ? "改发给 offline" : "问问他");
-    await assert.rejects(ask(), change === "stop" ? /abort/i : /denied/, change);
+    await assert.rejects(ask("main", "status", "问问他"), change === "stop" ? /abort/i : /denied/, change);
     dm.finish();
   }
 });
@@ -496,35 +539,73 @@ test("the first named delivery sets a fixed deadline, not a sliding or same-turn
   const { input, ask, dm } = await managed(t);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  input("ask main"); await ask(); dm.finish();
+  input("ask main status"); await ask(); dm.finish();
   now += 9 * 60_000;
-  input("继续问他"); await ask(); dm.finish();
+  input("继续问他"); await ask("main", "status", "继续问他"); dm.finish();
   now += 2 * 60_000;
-  input("再问一次"); await assert.rejects(ask(), /denied/); dm.finish();
-  input("ask main"); await ask(); dm.finish();
-  input("继续问他"); await ask();
+  input("再问一次"); await assert.rejects(ask("main", "status", "再问一次"), /denied/); dm.finish();
+  input("ask main status"); await ask(); dm.finish();
+  input("继续问他"); await ask("main", "status", "继续问他");
   await assert.rejects(ask("main", "another message"), /denied/);
+});
+
+test("revocation blocks a follow-up even while the entrance is still live", async t => {
+  const { b, session, tick } = await setup(t);
+  let allowed = true;
+  const signal = new AbortController().signal;
+  const dm = await session("dm", false, () => ({
+    ...(allowed ? { input: "ask main status", turn: "1" } : { input: "继续问他", turn: "2", previous: "1" }),
+    signal,
+    async authorize() { if (!allowed) throw Error("revoked"); },
+    defer: () => async () => {},
+  }));
+  const ask = text => dm.tool({ op: "ask", name: "main", text, dm: allowed ? "ask main" : "继续问他" });
+  await ask("status");
+  dm.finish();
+  allowed = false;
+  await assert.rejects(ask("private"), /revoked/);
+  await tick();
+  assert.deepEqual(b.rows().map(r => r.text), ["status"]);
+});
+
+test("a retry cannot reuse a directive or bypass a card after alias turnover", async t => {
+  const { input, ask, dm, b, session, tick } = await managed(t);
+  input("ask main status");
+  await ask();
+  await assert.rejects(ask(), /denied/); // not even an identical payload
+  await assert.rejects(ask("main", "second body"), /denied/);
+  dm.finish();
+  input("ask main status"); await ask(); dm.finish();
+  await b.command("leave");
+  const next = await session("replacement");
+  await next.command("name main");
+  input("ask main status");
+  await assert.rejects(ask(), /denied/);
+  await assert.rejects(ask(), /denied/);
+  await tick();
+  assert.equal(next.turns.length, 0);
+  assert.equal(b.rows().length, 2);
 });
 
 test("a live same-name re-registration and an intervening request invalidate the shortcut", async t => {
   const { dm, input, ask, b } = await managed(t);
-  input("ask main"); await ask(); dm.finish();
+  input("ask main status"); await ask(); dm.finish();
   await b.command("leave");
   await b.command("name main");
-  input("再问他"); await assert.rejects(ask(), /denied/); dm.finish();
-  input("ask main"); await ask(); dm.finish();
+  input("再问他"); await assert.rejects(ask("main", "status", "再问他"), /denied/); dm.finish();
+  input("ask main status"); await ask(); dm.finish();
   input("转述给他", { previous: "not-the-predecessor" });
-  await assert.rejects(ask(), /denied/);
+  await assert.rejects(ask("main", "status", "转述给他"), /denied/);
 });
 
 test("a failed attempt to reach someone else cannot fall back silently to the last recipient", async t => {
   const { dm, ask, input } = await managed(t);
-  input("ask main"); await ask(); dm.finish();
+  input("ask main status"); await ask(); dm.finish();
   input("ask another");
   await assert.rejects(ask("another"), /offline/);
   await assert.rejects(ask(), /denied/);
   dm.finish();
-  input("ask main"); await ask(); dm.finish();
+  input("ask main status"); await ask(); dm.finish();
   input("ask main-2"); await assert.rejects(ask(), /denied/);
 });
 
@@ -532,36 +613,37 @@ test("mixed-script aliases use word boundaries, not Chinese substrings", async t
   const { dm, session, input, ask } = await managed(t);
   await session("王");
   await session("小王");
-  input("让小王汇报"); await ask("小王"); dm.finish();
-  input("让小王汇报"); await assert.rejects(ask("王"), /denied/);
+  input("让小王汇报"); await ask("小王", "汇报", "让小王"); dm.finish();
+  input("让小王汇报"); await assert.rejects(ask("王", "汇报", "让小王"), /denied/);
 });
 
 test("a name changing hands before or during confirmation cannot redirect a follow-up", async t => {
   const { dm, b, tick, session, input, ask } = await managed(t);
   const replacement = await session("other");
-  input("ask main");
+  input("ask main status");
   await ask();
   dm.finish();
   await b.command("leave");
   await replacement.command("name main");
   input("继续问他");
-  await assert.rejects(ask(), /denied/);
+  await assert.rejects(ask("main", "status", "继续问他"), /denied/);
   dm.finish();
   input("继续问他", { approve: true, async decide() {
     await replacement.command("leave");
     await b.command("name main");
   } });
-  await assert.rejects(ask(), /changed/);
+  await assert.rejects(ask("main", "status", "继续问他"), /changed/);
   await tick();
   assert.equal(replacement.turns.length, 0);
   assert.equal(b.rows().length, 1);
 });
 
-test("natural-language naming needs a new decision for every change; reset never transfers an old reply", async t => {
+test("naming by tool needs a new decision for every change; reset never transfers an old reply", async t => {
   const { dm, b, input, auth, ask, tick, session } = await managed(t);
   input("把当前会话的 peer 名字设为 alpha", { approve: true });
   await dm.tool({ op: "name", name: "alpha" });
   assert(auth[1].includes("alpha"));
+  assert.match(auth[1], /恢复|重开|重新打开/);
   assert.match(await b.command(""), /alpha/);
   dm.finish();
   input("改成 beta");
@@ -569,7 +651,7 @@ test("natural-language naming needs a new decision for every change; reset never
   assert(auth.at(-1).includes("alpha") && auth.at(-1).includes("beta"));
   assert.match(await b.command(""), /alpha/);
   dm.finish();
-  input("ask main");
+  input("ask main status");
   const id = (await ask()).split(" ")[0];
   dm.finish();
   await tick();
@@ -580,7 +662,7 @@ test("natural-language naming needs a new decision for every change; reset never
   }));
   assert.doesNotMatch(await b.command(""), /alpha/);
   await fresh.command("name alpha");
-  await assert.rejects(fresh.tool({ op: "ask", name: "main", text: "status" }), /denied/);
+  await assert.rejects(fresh.tool({ op: "ask", name: "main", text: "status", dm: "继续问他" }), /denied/);
   b.finish("old answer");
   await tick();
   assert.equal(b.mail(id).state, "answered");
@@ -604,7 +686,7 @@ test("a queued managed input after local work binds its own one-use return addre
   assert.equal(auth.length, 0);
   remote.start({ role: "assistant" });
   remote.start({ role: "custom", customType: "managed-input", content: "admin" });
-  assert.deepEqual(remote.jobs(await remote.execute({ op: "ask", name: "main", text: "status" })), []);
+  await remote.tool({ op: "ask", name: "main", text: "status", dm: "ask main" });
   assert.deepEqual(auth, [undefined]);
   remote.finish("sent");
   available = false;
@@ -687,6 +769,68 @@ test("accepted delivery survives alias changes, startup contention and duplicate
   assert.equal(a.rows()[0].text, "confirmed");
 });
 
+for (const reason of ["resume", "startup", "reload"]) {
+  test("leave during busy " + reason + " forgets the alias without losing accepted mail", async t => {
+    const { a, b, lock, tick } = await setup(t);
+    await a.tool({ op: "ask", name: "main", text: "pending" });
+    b.emit("session_shutdown", { reason: reason === "reload" ? "reload" : "quit" });
+    if (reason === "startup") b.flag = "Blue";
+    const db = lock();
+    try {
+      b.emit("session_start", { reason });
+      await b.command("leave");
+      await tick();
+    } finally { db.close(); }
+    if (reason === "reload") {
+      // Leave must release the live reload reservation even before the retry.
+      await a.command("name main");
+      assert.match(a.status, /main/);
+      await a.command("leave");
+    }
+    await tick();
+    await tick();
+    assert.equal(b.status, undefined);
+    assert.equal(await a.command(""), "No online peers.");
+    assert.deepEqual(b.rows().map(r => r.text), ["pending"]);
+    b.finish("still here");
+    await tick();
+    assert.equal(a.rows()[0].text, "still here");
+    b.emit("session_shutdown", { reason: "quit" });
+    b.emit("session_start", { reason: "resume" });
+    assert.equal(b.status, undefined);
+    assert.equal(await a.command(""), "No online peers.");
+  });
+}
+
+test("leave wins the race with a startup retry without first claiming a conflicting name", async t => {
+  const { a, b, lock, tick } = await setup(t);
+  b.emit("session_shutdown", { reason: "quit" });
+  await a.command("name main");
+  const db = lock();
+  try { b.emit("session_start", { reason: "resume" }); }
+  finally { db.close(); }
+  const before = b.notices.length;
+  await b.command("leave");
+  assert.equal(b.notices.slice(before).some(message => message.includes("main")), false);
+  await b.command("name replacement");
+  await tick();
+  assert.match(b.status, /replacement/);
+  assert.match(a.status, /main/);
+});
+
+test("the first command during a startup retry cannot publish a saved alias instead of the launch name", async t => {
+  const { a, b, lock, tick } = await setup(t);
+  b.emit("session_shutdown");
+  b.flag = "Blue";
+  const db = lock();
+  try { b.emit("session_start", { reason: "startup" }); }
+  finally { db.close(); }
+  await b.command("");
+  assert.equal(await a.command(""), "Blue");
+  await tick();
+  assert.equal(await a.command(""), "Blue");
+});
+
 test("a launch name is applied once, not after a live rename or reload", async t => {
   const { a, b, lock, tick } = await setup(t);
   b.emit("session_shutdown");
@@ -710,6 +854,7 @@ test("a launch name is applied once, not after a live rename or reload", async t
 test("a reload reservation ends on a switch, including while startup is retrying", async t => {
   const { a, b, lock } = await setup(t);
   b.emit("session_shutdown", { reason: "reload" });
+  b.id = "different";
   b.emit("session_start", { reason: "resume" });
   assert.equal(b.status, undefined);
   await a.command("name main");
@@ -730,6 +875,7 @@ test("a fork or session switch never inherits a name or reapplies the launch fla
   b.flag = "old";
   for (const reason of ["fork", "new", "resume"]) {
     await b.command("name Alice");
+    b.id = reason; // Pi assigns a distinct session identity, even for a fork.
     b.emit("session_start", { reason });
     assert.equal(b.status, undefined);
     await assert.rejects(a.tool({ op: "ask", name: "Alice", text: "new work" }));
@@ -776,6 +922,7 @@ test("names are cancellable, completion never offers control commands or modifie
   const confirmation = await a.tool({ op: "name", name: "guest" });
   assert.ok(confirmation.includes("guest") && confirmation.trim() !== "guest");
   assert.doesNotMatch(confirmation, /#/);
+  assert.match(a.confirms[0][1], /resum|reopen|remember/i);
   assert.equal(a.status, "😎 guest");
   assert.equal(b.status, "😎 main");
   assert.deepEqual(b.complete("na").map(r => r.value), ["name "]);
@@ -800,7 +947,7 @@ for (const first of ["result", "request"]) {
       const { a, b, session, tick } = await setup(t);
       await a.command("name Alice");
       const c = await session("visitor");
-      const jobs = a.jobs(await a.execute({ op: "ask", name: "main", text: "review" }));
+      await a.tool({ op: "ask", name: "main", text: "review" });
       await tick();
       a.drop = true;
       b.finish("private result");
@@ -816,21 +963,15 @@ for (const first of ["result", "request"]) {
       assert.equal(a.turns.length, 2);
       const [result, request] = a.turns;
       const { replyTo } = a.rows()[0];
-      assert.deepEqual(a.jobs(delivery(structuredClone(result))), []);
       const order = first === "result" ? [result, request] : [request, result];
       for (const input of order) {
         const event = delivery(input);
-        // The query may precede or follow the provider's message_start handler.
-        if (first === "result") a.start(event.message);
-        assert.deepEqual(a.jobs(event), input === result ? jobs : []);
-        if (first === "request") a.start(event.message);
-        assert.deepEqual(a.jobs(event), []);
+        a.start(event.message);
         if (separate) a.answer(input === request ? "public answer" : "private summary");
       }
       a.finish("private verification");
       assert.equal(c.mail(replyTo).answer, separate ? "public answer" : null);
       assert.equal(c.mail(replyTo).state, separate ? "answered" : "interrupted");
-      assert.deepEqual(a.jobs(delivery(result)), []);
     });
   }
 }
@@ -871,9 +1012,9 @@ test("a retry and a tool call do not seal the current response", async t => {
 
 test("a managed follow-up cannot inherit a peer's permissions or start a new dialogue", async t => {
   const { a, b, session, tick } = await setup(t);
-  let checks = 0;
+  const checks = [];
   const s = await session("remote", true, () => ({
-    input: "ask main", signal: new AbortController().signal, authorize: async () => { checks++; },
+    input: "ask main", signal: new AbortController().signal, authorize: async preview => { checks.push(preview); },
     defer: () => async () => {},
   }));
   await a.tool({ op: "ask", name: "remote", text: "hello" });
@@ -888,7 +1029,9 @@ test("a managed follow-up cannot inherit a peer's permissions or start a new dia
   s.start({ role: "custom", customType: "managed-input" });
   await ask();
   await tick();
-  assert.equal(checks, 2);
+  assert.deepEqual(checks.slice(0, 2), [undefined, undefined]); // fresh access check each time
+  assert.equal(checks.length, 3);
+  assert.match(checks[2], /main[\s\S]*private/); // bare name doesn't authorize a body
   assert.equal(b.turns.length, 1);
 });
 

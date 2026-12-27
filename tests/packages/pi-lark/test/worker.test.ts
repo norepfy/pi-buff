@@ -351,7 +351,7 @@ test("long idle periods do not close the bridge", { timeout: 3000 }, async (t) =
   assert.equal(h.shutdowns, 0); assert.equal(h.aborts, 0);
 });
 
-test("group follow-ups retain their individual senders and expose no management tool", async (t) => {
+test("group follow-ups retain their individual senders and cannot choose a push destination", async (t) => {
   const h = await harness(t);
   assert(!h.tools.has("lark_push_target"));
   for (const userId of ["ou_one", "ou_two"]) {
@@ -360,6 +360,23 @@ test("group follow-ups retain their individual senders and expose no management 
   }
   assert.deepEqual(h.prompts.map(({ message }) => message.content), ["ou_one", "ou_two"].map(userId =>
     `From \`${userId}\` · Group \`oc_shared\`\n\nhello`));
+});
+
+test("bot management uses the active remote turn only and forwards only the operation", { timeout: 3000 }, async t => {
+  const h = await harness(t), tool = h.tools.get("lark_manage");
+  const propose = () => tool.execute("call", { operation: "set-here", senderId: "ou_admin", chatId: "oc_wrong", deliveryId: "other" });
+  await assert.rejects(propose);
+  for (const id of ["first", "other"]) {
+    h.send({ type: "prompt", id, sender: { userId: "ou_" + id, chatType: "group", chatId: "oc_here" }, text: "以后通知发到这个群" });
+    await h.until("accepted");
+  }
+  h.start(0);
+  const pending = propose(), request = await h.until("request");
+  assert.deepEqual(request, { type: "request", id: request.id, action: "manage", operation: "set-here", deliveryId: "first" });
+  h.send({ type: "response", id: request.id, ok: false, text: "not confirmed" });
+  await assert.rejects(pending, /not confirmed/);
+  h.finish("ok");
+  await assert.rejects(propose);
 });
 
 test("workers do not inject chat identity system prompts", async (t) => {

@@ -20,12 +20,11 @@ SCRIPT = ROOT / "packages/pi-wake/skills/pi-wake/scripts/pi-wake"
 class PiWakeTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.cache = self.home / "cache"
-        self.base = self.cache / "pi-wake"
+        self.base = self.home / "wake"
         self.env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(self.home),
-            "XDG_CACHE_HOME": str(self.cache),
+            "PI_WAKE_ROOT": str(self.base),
             "PI_WAKE_SESSION_ID": "session_a",
         }
 
@@ -65,6 +64,27 @@ class PiWakeTests(unittest.TestCase):
         env.update(PI_WAKE_ACTIVE_SESSION=None)
         self.assertEqual(self.run_cli("list", env=env)["jobs"], [job])
         self.run_cli("cancel", job["id"], env=env)
+
+    def test_nested_pi_cannot_target_inherited_session(self):
+        job = self.run_cli("after", "60")["job"]
+        nested = dict(PI_CODING_AGENT="true", PI_SESSION_ID="child", PI_WAKE_ACTIVE_SESSION="session_a",
+                      PI_WAKE_ROOT=str(self.base), XDG_CACHE_HOME=str(self.home / "child"))
+        for args in [("list",), ("cancel", job["id"]), ("emit",)]:
+            with self.subTest(command=args[0]):
+                self.run_cli(*args, env=nested, expect_ok=False)
+        self.assertEqual(self.run_cli("list")["jobs"], [job])
+        self.assertFalse((self.base / "inbox").exists())
+
+    def test_listener_root_survives_project_cache_override(self):
+        env = dict(PI_CODING_AGENT="true", PI_SESSION_ID="session_a", PI_WAKE_ACTIVE_SESSION="session_a",
+                   PI_WAKE_ROOT=str(self.base), XDG_CACHE_HOME=str(self.home / "project"))
+        job = self.run_cli("after", "10", env=env)["job"]
+        self.assertEqual(self.run_cli("list")["jobs"], [job])
+        self.run_cli("cancel", job["id"], env=env)
+        self.assertEqual(self.run_cli("list")["jobs"], [])
+        event = self.run_cli("emit", env=env)
+        self.assertTrue((self.base / "inbox" / "session_a" / (event["id"] + ".json")).exists())
+        self.assertFalse((self.home / "project" / "pi-wake").exists())
 
     def test_after_creates_job_file(self):
         before = int(time.time() * 1000)
@@ -317,7 +337,8 @@ sys.exit(7)
         log = self.home / "build.log"
         proof = self.home / "unexpected"
         argv = ("--", sys.executable, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", str(proof))
-        for current, marker in (("session_a", None), ("session_a", "other"), (None, None)):
+        # The requested destination is session_a, even when a nested session has its own listener.
+        for current, marker in (("session_a", None), ("session_a", "other"), ("other", "other"), (None, None)):
             env = dict(PI_CODING_AGENT="true", PI_SESSION_ID=current, PI_WAKE_ACTIVE_SESSION=marker)
             failure = self.run_cli(*cmd, "--log", str(log), *argv, env=env, expect_ok=False)
             self.assertIn("/reload", failure["error"])
@@ -449,8 +470,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         payload = self.run_cli("list", env=env, expect_ok=False)
         self.assertFalse(payload["ok"])
 
-    def test_xdg_cache_fallback_to_home(self):
-        env = {"XDG_CACHE_HOME": None, "HOME": str(self.home)}
+    def test_default_address_is_independent_of_the_project_cache(self):
+        env = {"PI_WAKE_ROOT": None, "XDG_CACHE_HOME": str(self.home / "project")}
         payload = self.run_cli("emit", "--kind", "home", env=env)
         path = self.home / ".cache" / "pi-wake" / "inbox" / "session_a" / (payload["id"] + ".json")
         self.assertTrue(path.is_file())

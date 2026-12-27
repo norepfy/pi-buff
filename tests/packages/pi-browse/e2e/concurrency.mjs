@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 import { isolated, launch, prepare, until } from "../bench/chrome.mjs";
 import { request } from "../../../../packages/pi-browse/native/client.mjs";
 import register from "../../../../packages/pi-browse/src/index.ts";
 
-test("same-tab writers, human edits and a lost submission reply", async t => {
+for (const batch of [false, true]) test("same-tab writers, human edits and a lost " +
+    (batch ? "batch click readback" : "submission reply"), async t => {
   const home = mkdtempSync("/tmp/browse-race-");
   const env = isolated(home);
   process.env.PI_BROWSE_DIR = env.PI_BROWSE_DIR;
@@ -32,8 +33,8 @@ test("same-tab writers, human edits and a lost submission reply", async t => {
   const source = readFileSync(host, "utf8");
   const send = "socket.end(frame(reply, replyLimit));";
   assert.ok(source.includes(send));
-  writeFileSync(host, `import { existsSync } from "node:fs";\n` + source.replace(send,
-    `if (existsSync('${marker}')) { rmSync('${marker}'); process.exit(0); }\n  ${send}`));
+  writeFileSync(host, `import { existsSync } from "node:fs";\nlet skip = ${batch ? 1 : 0};\n` + source.replace(send,
+    `if (existsSync('${marker}') && skip-- === 0) { rmSync('${marker}'); process.exit(0); }\n  ${send}`));
   chrome = await launch(env, extension);
   const target = await chrome.open(`http://127.0.0.1:${server.address().port}/shared`);
   const tabs = session => request({ session, op: "tabs", match: "/shared" });
@@ -72,7 +73,14 @@ test("same-tab writers, human edits and a lost submission reply", async t => {
   const run = async (op,tab,args={}) => (await tool.execute("id",{op,tab,...args},undefined,undefined,
     {sessionManager:{getSessionId:()=>"one"}})).content[0].text;
   writeFileSync(marker, "");
-  await assert.rejects(run("click",fresh.tab,{ref:fresh.ref("Save")}), /disconnect|ECONNRESET/i);
+  if (batch) {
+    // Chrome acknowledged the click, but the automatic inspection lost its reply.
+    await run("batch",fresh.tab,{steps:[{op:"click",ref:fresh.ref("Save")}]});
+    assert.match(await run("progress",fresh.tab), /click dispatched/);
+    await until(() => !existsSync(marker), "dropped readback");
+  } else {
+    await assert.rejects(run("click",fresh.tab,{ref:fresh.ref("Save")}), /disconnect|ECONNRESET/i);
+  }
   await until(connected, "native reconnection");
   await assert.rejects(fresh.save(), /changed|unavailable/i);
   const next=(await tabs("one")).split(" ")[0];

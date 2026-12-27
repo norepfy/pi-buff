@@ -21,7 +21,7 @@
 [submodule "packages/pi-goal"]
 	path = packages/pi-goal
 	url = https://github.com/norepfy/pi-goal.git
-	description = Pursue a goal until verified or blocked
+	description = Keep one goal in context and resume it on demand
 	branch = main
 [submodule "packages/pi-lark"]
 	path = packages/pi-lark

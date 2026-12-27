@@ -14,7 +14,7 @@ import { serviceTier } from "../../packages/pi-codex/src/speed.ts";
 import { checkpoint, MAX_CHARS } from "../../packages/pi-compact/extensions/checkpoint.ts";
 import { registerRecall } from "../../packages/pi-compact/extensions/recall.ts";
 import footer from "../../packages/pi-footer/extensions/index.ts";
-import goal, { reportKind } from "../../packages/pi-goal/extensions/index.ts";
+import goal from "../../packages/pi-goal/extensions/index.ts";
 import { incoming } from "../../packages/pi-peer/extensions/copy.ts";
 import web from "../../packages/pi-search/index.ts";
 import { anonymousSources, search } from "../../packages/pi-search/src/search.mjs";
@@ -53,12 +53,38 @@ function reflow(sessionManager, model, thinkingLevel) {
     });
 }
 
+// Historical failures and today's schema are separate observations. Match
+// only known prefixes and never emit the error (it can contain arguments).
+const pageErrors = [
+  [/^Validation failed for tool\b/i, "pageValidation"],
+  [/^Access denied by site\b/, "pageDenied"],
+  [/^Read failed:/, "pageReadersFailed"],
+  [/^URL host did not resolve\b/, "pageUnresolved"],
+  [/^Invalid or non-public URL\b/, "pageInvalidUrl"],
+  [/^HTTP (404|410)\b/, "pageMissing"],
+];
+
+// Observe outcomes, not addressees, payloads or claims about delivery.
+function observed(name, failed, row) {
+  if (!["peer", "lark_reply", "lark_push", "lark_manage", "session_recall"].includes(name)) return;
+  add(row, name);
+  if (failed) add(row, name + "Errors");
+}
+
 async function nested(call, row) {
   const { name, arguments: args, status } = call;
+  observed(name, status === "error", row);
   if (!["browse", "search", "read_page"].includes(name)) return;
   add(row, name);
   if (status === "error") add(row, name + "Errors");
-  if (!Check(tools.get(name).parameters, args)) return add(row, name + "Invalid");
+  const valid = Check(tools.get(name).parameters, args);
+  if (name === "read_page" && status === "error") {
+    const error = typeof call.error === "string" ? call.error : "";
+    const category = pageErrors.find(([pattern]) => pattern.test(error))?.[1] ?? "pageOtherError";
+    add(row, category);
+    if (category === "pageValidation" && valid) add(row, "pageValidationNowValid");
+  }
+  if (!valid) return add(row, name + "Invalid");
   if (name === "browse") {
     if (Object.hasOwn(operations, args.op)) {
       add(row, "chromeCommands");
@@ -163,7 +189,7 @@ async function recallProbes(sessionManager, branch, edits, last, row) {
     for (let page = 1; page <= 10; page++) {
       const match = (await recall({ query, before })).text;
       // The evidence must occur in the target hit, not an adjacent one.
-      const hit = match.split(/\n\n/u).find(record => record.includes(id));
+      const hit = match.split(/\n\n/u).find(record => record.startsWith(`[${id} `));
       if (hit) {
         located = true;
         add(row, !hit.includes(evidence) ? "snippetOnly" : page === 1 ? "byPrefix" : "laterPage");
@@ -177,75 +203,30 @@ async function recallProbes(sessionManager, branch, edits, last, row) {
   }
 }
 
-// First observable signal per start, not a verified outcome or an SDK
-// settlement event. A provider error can be retried in the same activity.
-function goalSignals(branch, start, edits, row) {
-  let signal;
-  for (let i = start + 1; i < branch.length; i++) {
-    const e = branch[i];
-    if (e.customType === "goal") break;
-    if (e.customType === "pi-wake") {
-      if (signal === "goalStopped") add(row, "wakeAfterGoalStop");
-      break;
-    }
-    // A proposed terminal report followed by a checkpoint was not final.
-    if (e.customType === "goal.checkpoint") {
-      add(row, "goalCheckpoints");
-      signal = undefined;
-      continue;
-    }
-    if (signal === "goalStopped" || signal === "goalMet") {
-      if (e.message?.role === "user" || e.message?.role === "assistant") break;
-      continue;
-    }
-    if (signal && e.message?.role === "user") break;
-    const m = e.message;
-    if (m?.role !== "assistant") continue;
-    // Pi can hide a failed attempt before retrying. Never inspect its content.
-    if (edits.has(e.id)) { signal = "goalUnresolved"; continue; }
-    if (m.stopReason === "aborted") { signal = "goalAborted"; break; }
-    signal = m.stopReason === "error" ? "goalError" : undefined;
-    if (m.stopReason !== "stop") continue;
-    const kind = reportKind(body(m.content));
-    signal = kind === "met" ? "goalMet" : kind === "stopped" ? "goalStopped" : "goalUnresolved";
-  }
-  add(row, signal ?? "goalUnresolved");
-}
-
-// Counterfactual cold resume: retain the active branch up to the next goal
-// switch, but none of its conversation in the visible suffix. No real turn.
+// Inspect the editable objective on its own branch and try one explicit
+// resume. Intercept the request locally; never send session data to a model.
 async function resume(branch, start, row) {
-  const later = branch.slice(start + 1);
-  const stop = later.findIndex(e => e.type === "custom" && e.customType === "goal");
-  const prefix = branch.slice(0, start + 1 + (stop < 0 ? later.length : stop));
-  const edits = latestEdits(prefix);
-  const inputs = prefix.slice(start).filter((e, i) => (!i || e.message?.role === "user") && edits.get(e.id) !== null);
-  const expected = inputs.map(e => body(edits.get(e.id)?.content ?? e.message?.content ?? e.content));
-  const boundary = { type: "compaction", id: "audit-cut", firstKeptEntryId: "audit-cut" };
-  const handlers = new Map();
-  const ctx = {
-    model: { contextWindow: 128000 }, mode: "print", ui: { setStatus: noop, notify: noop },
-    sessionManager: { getBranch: () => [...prefix, boundary] },
-    abort: noop, waitForIdle: noop, isIdle: () => true, hasPendingMessages: () => false,
-  };
-  let request;
+  const end = branch.findIndex((e, i) => i > start && e.type === "custom" && e.customType === "goal");
+  const prefix = end < 0 ? branch : branch.slice(0, end);
+  const source = prefix[start];
+  const edit = latestEdits(prefix).get(source.id);
+  const objective = body(edit?.content ?? source.content);
+  let command, notice, starts = 0;
   goal({
-    on: (key, fn) => handlers.set(key, fn),
-    registerCommand: (_, command) => handlers.set("command", command.handler),
-    sendMessage() {
-      request = handlers.get("context")({ messages: [] }, ctx)?.messages.map(m => body(m.content)).join("\n");
-    },
+    on: noop, registerMessageRenderer: noop,
+    registerCommand: (_, spec) => { command = spec.handler; },
+    sendMessage: (_, options) => { if (options.triggerTurn) starts++; },
   });
-  await handlers.get("command")("resume", ctx);
-  if (expected.length > 1) add(row, "withUpdates");
-  if (!request) return add(row, "blocked");
-  let at = 0;
-  for (const text of expected) {
-    const quoted = JSON.stringify(text).slice(1, -1);
-    const found = request.indexOf(quoted, at);
-    if (found < 0) return add(row, "incomplete");
-    at = found + quoted.length;
-  }
+  const ctx = {
+    mode: "print", model: {}, sessionManager: { getBranch: () => prefix },
+    ui: { setStatus: noop, notify: text => { notice = text; } },
+    waitForIdle: noop, isIdle: () => true,
+  };
+  await command("", ctx);
+  if (starts) return add(row, "unexpectedStart");
+  await command("resume", ctx);
+  if (starts === 0) return add(row, "blocked");
+  if (starts !== 1 || !notice?.includes(objective)) return add(row, "incomplete");
   add(row, "resumed");
 }
 
@@ -281,14 +262,19 @@ async function inspect(entries) {
         add(row, openai ? speed : "unexpectedTier");
     }
     if (m?.role === "toolResult" && !edits.has(e.id)) {
+      observed(m.toolName, m.isError, row);
       if (m.nestedCalls && !m.nestedCalls.complete) add(row, "partialLogs");
       for (const call of m.nestedCalls?.calls ?? []) await nested(call, row);
     }
     if (e.type !== "custom_message" || edits.get(e.id) === null) continue;
-    if (e.customType === "goal" && e.details?.history?.kind === "objective") {
-      add(row, "goals");
-      goalSignals(branch, index, edits, row);
-      await resume(branch, index, row);
+    if (e.customType === "goal") {
+      add(row, "goalTurns");
+      // Count observed starts and resumes regardless of the storage format.
+      // Only a current, editable objective can be used in the cold-resume probe.
+      if (e.details?.history?.kind === "objective") {
+        add(row, "goals");
+        await resume(branch, index, row);
+      }
     }
     if (e.customType === "peer") {
       add(row, "incoming");
@@ -324,7 +310,9 @@ function report(sessions) {
   const stats = {};
   for (const [key, outcome] of Object.entries({
     responses: "responsesAPI", browse: "browseErrors", search: "searchErrors", read_page: "read_pageErrors",
-    goals: "resumed", incoming: "peerIntact", wake: null, cuts: null, archived: "verbatim", receipts: "byPrefix",
+    goalTurns: null, goals: "resumed", incoming: "peerIntact", wake: null, cuts: null, archived: "verbatim", receipts: "byPrefix",
+    peer: "peerErrors", lark_reply: "lark_replyErrors", lark_push: "lark_pushErrors",
+    lark_manage: "lark_manageErrors", session_recall: "session_recallErrors",
   })) {
     const active = sessions.filter(s => s.row[key]);
     if (!active.length) continue;
@@ -388,6 +376,6 @@ const groups = { all, unique, withoutLargest: all.filter(s => s.cwd !== largest)
   early, late, newDirs: late.filter(s => !priorDirs.has(s.cwd)) };
 const results = Object.fromEntries(Object.entries(groups).map(([key, group]) => [key, report(group)]));
 console.log(JSON.stringify({ excluded, ...results }));
-const failures = ["badCheckpoint", "invalidCut", "exposed", "unexpectedTier", "incomplete",
+const failures = ["badCheckpoint", "invalidCut", "exposed", "unexpectedTier", "unexpectedStart", "incomplete",
   "fallbackFailures", "reflowFailures", "foreignReceipt", "repeatedKey"];
 if (!all.length || excluded.failed || failures.some(key => results.all.totals[key])) process.exitCode = 1;

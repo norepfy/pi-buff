@@ -798,6 +798,24 @@ test("idle sessions receive quota, cards and announcements without network, OAut
 	assert.deepEqual(b.notifications, []);
 });
 
+test("an idle session keeps its newest quota through snapshot rollback and the next turn", async t => {
+	const app = await setup(t);
+	const writer = app.session(), idle = app.session();
+	await writer.start();
+	await idle.start();
+	const file = join(app.dir, "codex", "usage.json");
+	const older = await readFile(file, "utf8");
+	app.advance(10_000);
+	app.use(71);
+	await writer.command();
+	await t.waitFor(() => assert.match(idle.widget()![0], /71%/));
+
+	await writeFile(file, older);
+	await idle.turn();
+	assert.match(idle.widget()![0], /71%/);
+	assert.equal(app.refreshes(), 2);
+});
+
 test("concurrent manual refreshes share one flight but the next explicit refresh goes to the backend", async t => {
 	const app = await setup(t);
 	const sessions = Array.from({ length: 6 }, () => app.session());

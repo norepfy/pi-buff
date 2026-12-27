@@ -40,7 +40,7 @@ class WakeDeliveryTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = dict(PATH=os.environ["PATH"], HOME=str(self.home), PI_OFFLINE="1",
-                        XDG_CACHE_HOME=str(self.home / "cache"))
+                        PI_WAKE_ROOT=str(self.home / "cache/pi-wake"))
         model = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Model))
         threading.Thread(target=model.serve_forever, daemon=True).start()
         self.addCleanup(model.shutdown)

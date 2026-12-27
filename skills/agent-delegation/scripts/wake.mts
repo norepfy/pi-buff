@@ -2,7 +2,6 @@
 // Never store prompts, answers or instructions; never inject into a terminal.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { digest } from './state.mts';
 
@@ -14,7 +13,7 @@ export function wakeSession(env: NodeJS.ProcessEnv = process.env, parentIsPi = t
   if (!parentIsPi) return undefined;
   const session = env.PI_SESSION_ID;
   if (!session || !sessionPattern.test(session)) return undefined;
-  if (env.PI_WAKE_ACTIVE_SESSION !== session) return undefined;
+  if (env.PI_WAKE_ACTIVE_SESSION !== session || !env.PI_WAKE_ROOT) return undefined;
   return session;
 }
 
@@ -22,9 +21,10 @@ export function wakeEnabled(env: NodeJS.ProcessEnv = process.env, parentIsPi = t
   return wakeSession(env, parentIsPi) !== undefined;
 }
 
+export const wakeId = (receipt: string) => digest(receipt).slice(0, 32);
+
 function eventPath(receipt: string, session: string, env: NodeJS.ProcessEnv) {
-  const root = env.XDG_CACHE_HOME || join(homedir(), '.cache');
-  return join(root, 'pi-wake', 'inbox', session, digest(receipt).slice(0, 32) + '.json');
+  return join(env.PI_WAKE_ROOT!, 'inbox', session, wakeId(receipt) + '.json');
 }
 
 export function withdrawWake(receipt: string, env: NodeJS.ProcessEnv = process.env) {

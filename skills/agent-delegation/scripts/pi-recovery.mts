@@ -35,11 +35,11 @@ function alive(pid: number) {
 
 export function remember(pointer: Pointer) {
   const key = digest(pointer.receipt);
+  if (!pointer.cancelled && (pointer.cleanup === 'kept' || pointer.cleanup === 'unconfirmed'))
+    retainWorker(process.env.HERDR_PANE_ID, pointer.pi, pointer.pi.pid, pointer.path);
   state.write(key, pointer);
   if (pointer.cancelled) state.archive(key);
   else if (pointer.cleanup === 'closed') archiveDelivered(key);
-  else if (pointer.cleanup !== 'pending')
-    retainWorker(process.env.HERDR_PANE_ID, pointer.pi, pointer.pi.pid, pointer.path);
 }
 
 // Either side can be last. Check the other fact only after publishing our own.

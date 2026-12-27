@@ -611,14 +611,15 @@ export async function supervise(parent: Pane) {
       }
     }
     focus?.stop();
+    // A caller can reuse the terminal as soon as the final receipt is visible.
+    if (marked && pid && pointer.cleanup !== 'closed')
+      retainWorker(job.grant.pane, pointer.target, pid, marked);
     state.write(key, pointer);
     if (pointer.cancelled) {
       state.archive(key);
       return;
     }
     if (pointer.closedAt || pointer.failure || pointer.cleanup === 'kept') archiveDelivered(key);
-    if (marked && pid && pointer.cleanup !== 'closed')
-      retainWorker(job.grant.pane, pointer.target, pid, marked);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);
       wakeIfPending(receipt, pointer.proof ? 'result' : pointer.failure ? 'failed' : 'unconfirmed', activeWake, () => state.read(key));

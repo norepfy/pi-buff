@@ -74,6 +74,14 @@ Instead of `pibuff` (Git), you can install extensions directly from npm as `npm:
 
 Single skill: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skills ...`).
 
+## Works well together
+
+`/goal` can wait for a local review via `pi-peer` or a background job via `pi-wake`. In `Waiting`, Pi skips model calls to check progress and resumes when the requested result arrives.
+
+<p align="center">
+  <a href="assets/integrations.svg"><img src="assets/integrations.svg" alt="How pi-buff connects: optional workflow bitter-lesson to GOAL.md to pi-goal; direct pairings pi-lark with pi-peer (admin DM and final reply), pi-peer with pi-goal (local review), agent-delegation to pi-wake (async wake for main Pi), pi-wake to pi-goal (background jobs and delegations resume /goal), agent-link to pi-wake (cross-device inbox notice, not for /goal), and pi-codex with pi-browse (opt-in read-only API balance in Chrome); pi-compact recognizes history from pi-goal, pi-peer, pi-wake, and pi-lark during context compaction." width="100%"></a>
+</p>
+
 ## Prompts
 
 | Slash command | Purpose |

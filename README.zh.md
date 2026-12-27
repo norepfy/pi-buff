@@ -74,6 +74,14 @@ npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-c
 
 单独安装技能：`bunx skills add norepfy/pi-buff --skill transcribe`（或 `npx skills ...`）。
 
+## 联动组合
+
+`/goal` 可以通过 `pi-peer` 等本机评审回信，也可以通过 `pi-wake` 等后台任务结果。进入 `Waiting` 后，Pi 不会反复调用模型查进度，收到对应结果后再继续。
+
+<p align="center">
+  <a href="assets/integrations.zh.svg"><img src="assets/integrations.zh.svg" alt="pi-buff 联动全景图：可选工作流 bitter-lesson 到 GOAL.md 到 pi-goal；直接联动包括 pi-lark 与 pi-peer（管理员私聊与最终回复）、pi-peer 与 pi-goal（等本机评审回信）、agent-delegation 到 pi-wake（异步委派唤醒主 Pi）、pi-wake 到 pi-goal（后台任务与委派回报后继续 /goal）、agent-link 到 pi-wake（跨设备收件通知，不唤醒 /goal）以及 pi-codex 与 pi-browse（授权连接 Chrome 后只读查 API 余额）；pi-compact 在压缩上下文时识别 pi-goal、pi-peer、pi-wake 和 pi-lark 的历史记录。" width="100%"></a>
+</p>
+
 ## 提示词
 
 | 斜杠命令 | 用途 |

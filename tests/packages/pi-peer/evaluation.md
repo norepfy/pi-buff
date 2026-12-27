@@ -2,6 +2,12 @@
 
 Development result log for parent `tests/packages/pi-peer`.
 
+## Consecutive admin DM follow-ups
+
+- Keep online identity and delivery separate. The entrance supplies adjacent plain DM turn IDs and checks live access; the sender keeps just one recent recipient and registration revision in memory. Neither a one-shot approval nor an implicit follow-up extends the original ten-minute deadline. A new conversation cannot inherit an alias, old replies or the destination of an independent notification.
+- The alternatives were an approval for every first contact (regresses explicit requests) and session-wide trust (permits stale targets). Agy's design and implementation reviews raised alias reuse, redirection to offline contacts, mixed-script substrings and uncertain handoff. Tests exercise these boundaries with real SQLite, simulated transport and real Pi terminals with a scripted loopback model.
+- Word boundaries and conservative vetoes reduce ambiguity; they cannot prove intent in arbitrary language. This is not a security sandbox. No new subscription store or automatic redirection: the existing project push destination requires separate configuration. Independent per-task subscriptions would need separate consent and revocation.
+
 ## Alias lifetime and inbox timing (local candidate)
 
 The name belongs to an online registration, not a saved preference.

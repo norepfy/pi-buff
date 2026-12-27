@@ -117,6 +117,28 @@ test("a generic entry binds consent to one input and hands off only the final ou
   assert.equal(origin.signal.aborted, true);
 });
 
+test("an entrance receipt stays on its own live turn, never a local or a later reply", async t => {
+  const h = await harness(t, { admin: true });
+  const entry = h.bridges.get("pi:session-entry");
+  const sender = { userId: "owner", chatId: "dm", chatType: "p2p" };
+  h.send({ type: "prompt", id: "turn", text: "again", userText: "again", previous: "first", sender });
+  await h.until("accepted"); h.start();
+  const origin = entry.current();
+  assert.equal(origin.turn, "turn");
+  assert.equal(origin.previous, "first");
+  origin.receipt("Sent to Alice");
+  assert.match((await h.until("progress")).text, /Alice/);
+  h.finish("ok");
+  const answer = await h.until("done");
+  assert(answer.text.includes("Alice") && answer.text.includes("ok"));
+  assert.throws(() => origin.receipt("old"));
+  h.send({ type: "prompt", id: "later", text: "different", userText: "different", sender });
+  await h.until("accepted"); h.start();
+  assert.equal(entry.current().previous, undefined);
+  h.finish("later");
+  assert.equal((await h.until("done")).text, "later");
+});
+
 test("a custom message cannot switch a local turn to automatic forwarding, even with old reply metadata", async t => {
   const h = await harness(t, { admin: true });
   assert(!h.bridges.has("pi-lark:admin-dm"));

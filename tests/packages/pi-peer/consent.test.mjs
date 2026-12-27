@@ -376,6 +376,218 @@ test("outgoing calls remain visible before a result and if the result never arri
   }
 });
 
+async function managed(t) {
+  const { b, session, tick } = await setup(t);
+  let current, serial = 0;
+  const auth = [], answers = [], receipts = [];
+  const lifetime = new AbortController();
+  const dm = await session("dm", false, () => current);
+  const input = (input, { previous = current?.turn, approve = false, decide } = {}) => {
+    current = {
+      input, previous, turn: String(++serial), signal: lifetime.signal,
+      async authorize(preview) {
+        auth.push(preview);
+        if (!preview) return;
+        if (decide) await decide();
+        if (!approve) throw Error("denied");
+      },
+      receipt: text => receipts.push(text),
+      defer: () => async answer => { answers.push(answer); },
+    };
+    dm.start({ role: "custom", customType: "managed-input", content: input });
+  };
+  const ask = (name = "main", text = "status") => dm.tool({ op: "ask", name, text });
+  return { dm, b, session, tick, auth, answers, input, ask, lifetime, receipts };
+}
+
+test("an admin can address one live contact, then ask about them without a second card", async t => {
+  const { dm, b, tick, auth, input, ask, answers, receipts } = await managed(t);
+  input("让ＭＡＩＮ每隔15分钟汇报进展");
+  const id = (await ask("Main")).split(" ")[0];
+  dm.finish();
+  await tick();
+  b.finish("ready");
+  await tick();
+  input("继续监督他");
+  await ask();
+  assert.equal(receipts.length, 1);
+  assert(receipts[0].includes("main"));
+  dm.finish();
+  await tick();
+  b.finish("still working");
+  await tick();
+  assert.deepEqual(auth, [undefined, undefined]); // both still require live access
+  assert.equal(answers[0], "ready");
+  assert.equal(answers[1], "still working");
+  assert.equal(answers.length, 2);
+  input("再问一次");
+  await assert.rejects(dm.tool({ op: "ask", thread: id, text: "different topic" }), /denied/);
+});
+
+test("a follow-up can use the same pinned thread; reply progress does not acquire a final answer route", async t => {
+  const { dm, b, tick, auth, input, ask, answers } = await managed(t);
+  input("ask main");
+  const thread = (await ask()).split(" ")[0];
+  dm.finish();
+  await tick();
+  b.finish("answer");
+  await tick();
+  input("告诉他收到");
+  await dm.tool({ op: "tell", thread, text: "ok" });
+  dm.finish();
+  await tick();
+  assert.equal(b.rows()[0].text, "ok");
+  b.finish("local");
+  await tick();
+  assert.deepEqual(auth, [undefined, undefined]);
+  assert.deepEqual(answers, ["answer"]);
+});
+
+test("a one-off preview shows the actual recipient and full body; acceptance is not future consent", async t => {
+  const { dm, b, tick, auth, input, ask } = await managed(t);
+  const body = '第一段 "A"\n第二段 \\ path';
+  input("问问他", { approve: true });
+  await ask("MAIN", body);
+  dm.finish();
+  assert(auth[1].includes("main") && auth[1].includes(body));
+  input("继续");
+  await assert.rejects(ask(), /denied/);
+  await tick();
+  assert.deepEqual(b.rows().map(r => r.text), [body]);
+});
+
+test("no contact shortcut for negation, quotes, partial aliases or multiple recipients", async t => {
+  const { dm, auth, input, ask, session } = await managed(t);
+  await session("other");
+  for (const message of ["不要联系 main", "don't contact main", "分析“让main汇报”", "maintain", "main-2",
+    "main 和 other 都好吗", "ask other", ""]) {
+    input(message);
+    await assert.rejects(ask(), /denied/, message);
+    dm.finish();
+  }
+  assert.equal(auth.filter(Boolean).length, 8);
+});
+
+test("a denied redirection, a gap, a local turn, expiry and stop break continuity", async t => {
+  const { dm, input, ask, session, lifetime } = await managed(t);
+  await session("other");
+  const now = Date.now();
+  const clock = t.mock.method(Date, "now", () => now);
+  for (const change of ["other", "gap", "local", "redirect", "timeout", "stop"]) {
+    input("ask main");
+    await ask();
+    dm.finish();
+    if (change === "other") {
+      input("tell him");
+      await assert.rejects(ask("other"), /denied/);
+      dm.finish();
+    }
+    if (change === "local") { dm.start({ role: "user", content: "private" }); dm.finish(); }
+    if (change === "gap") { input("unrelated"); dm.finish(); }
+    if (change === "timeout") clock.mock.mockImplementation(() => now + 11 * 60_000);
+    if (change === "stop") lifetime.abort();
+    input(change === "redirect" ? "改发给 offline" : "问问他");
+    await assert.rejects(ask(), change === "stop" ? /abort/i : /denied/, change);
+    dm.finish();
+  }
+});
+
+test("the first named delivery sets a fixed deadline, not a sliding or same-turn grant", async t => {
+  const { input, ask, dm } = await managed(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  input("ask main"); await ask(); dm.finish();
+  now += 9 * 60_000;
+  input("继续问他"); await ask(); dm.finish();
+  now += 2 * 60_000;
+  input("再问一次"); await assert.rejects(ask(), /denied/); dm.finish();
+  input("ask main"); await ask(); dm.finish();
+  input("继续问他"); await ask();
+  await assert.rejects(ask("main", "another message"), /denied/);
+});
+
+test("a live same-name re-registration and an intervening request invalidate the shortcut", async t => {
+  const { dm, input, ask, b } = await managed(t);
+  input("ask main"); await ask(); dm.finish();
+  await b.command("leave");
+  await b.command("name main");
+  input("再问他"); await assert.rejects(ask(), /denied/); dm.finish();
+  input("ask main"); await ask(); dm.finish();
+  input("转述给他", { previous: "not-the-predecessor" });
+  await assert.rejects(ask(), /denied/);
+});
+
+test("a failed attempt to reach someone else cannot fall back silently to the last recipient", async t => {
+  const { dm, ask, input } = await managed(t);
+  input("ask main"); await ask(); dm.finish();
+  input("ask another");
+  await assert.rejects(ask("another"), /offline/);
+  await assert.rejects(ask(), /denied/);
+  dm.finish();
+  input("ask main"); await ask(); dm.finish();
+  input("ask main-2"); await assert.rejects(ask(), /denied/);
+});
+
+test("mixed-script aliases use word boundaries, not Chinese substrings", async t => {
+  const { dm, session, input, ask } = await managed(t);
+  await session("王");
+  await session("小王");
+  input("让小王汇报"); await ask("小王"); dm.finish();
+  input("让小王汇报"); await assert.rejects(ask("王"), /denied/);
+});
+
+test("a name changing hands before or during confirmation cannot redirect a follow-up", async t => {
+  const { dm, b, tick, session, input, ask } = await managed(t);
+  const replacement = await session("other");
+  input("ask main");
+  await ask();
+  dm.finish();
+  await b.command("leave");
+  await replacement.command("name main");
+  input("继续问他");
+  await assert.rejects(ask(), /denied/);
+  dm.finish();
+  input("继续问他", { approve: true, async decide() {
+    await replacement.command("leave");
+    await b.command("name main");
+  } });
+  await assert.rejects(ask(), /changed/);
+  await tick();
+  assert.equal(replacement.turns.length, 0);
+  assert.equal(b.rows().length, 1);
+});
+
+test("natural-language naming needs a new decision for every change; reset never transfers an old reply", async t => {
+  const { dm, b, input, auth, ask, tick, session } = await managed(t);
+  input("把当前会话的 peer 名字设为 alpha", { approve: true });
+  await dm.tool({ op: "name", name: "alpha" });
+  assert(auth[1].includes("alpha"));
+  assert.match(await b.command(""), /alpha/);
+  dm.finish();
+  input("改成 beta");
+  await assert.rejects(dm.tool({ op: "name", name: "beta" }), /denied/);
+  assert(auth.at(-1).includes("alpha") && auth.at(-1).includes("beta"));
+  assert.match(await b.command(""), /alpha/);
+  dm.finish();
+  input("ask main");
+  const id = (await ask()).split(" ")[0];
+  dm.finish();
+  await tick();
+  dm.emit("session_shutdown", { reason: "quit" });
+  const fresh = await session("fresh", false, () => ({
+    input: "继续问他", turn: "4", previous: "3", signal: new AbortController().signal,
+    async authorize(preview) { if (preview) throw Error("denied"); },
+  }));
+  assert.doesNotMatch(await b.command(""), /alpha/);
+  await fresh.command("name alpha");
+  await assert.rejects(fresh.tool({ op: "ask", name: "main", text: "status" }), /denied/);
+  b.finish("old answer");
+  await tick();
+  assert.equal(b.mail(id).state, "answered");
+  assert.equal(fresh.turns.length, 0);
+  await assert.rejects(b.tool({ op: "tell", thread: id, text: "progress" }), /offline/);
+});
+
 test("a queued managed input after local work binds its own one-use return address", async t => {
   const { session, b, tick } = await setup(t);
   const controller = new AbortController(), auth = [], deliveries = [];

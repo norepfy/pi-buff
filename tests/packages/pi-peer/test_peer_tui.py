@@ -489,6 +489,8 @@ class PeerTerminal(unittest.TestCase):
             return str(self.requests[-1]["messages"][-1]["content"])
 
         self.assertIn("cancelled", call("deny", dict(op="name", name="example"), "example", False))
+        call("publish", dict(op="name", name="bridge"), "bridge")
+        self.assertIn(("bridge",), self.rows("SELECT name FROM contacts"))
         self.assertEqual(self.rows("SELECT * FROM mail"), [])
         local.submit("/peer name B", "😎 B")
         quote_done = f"tool-finished-{len(self.requests) + 2}"
@@ -520,6 +522,24 @@ class PeerTerminal(unittest.TestCase):
         result = receive("request")
         self.assertEqual((result["action"], result["token"], result["text"]),
                          ("resume", deferred["id"], "reply-做得怎么样了"))
+        send(type="response", id=result["id"], ok=True, text="")
+        self.calls["followup"] = dict(op="ask", name="B", text="progress?")
+        done = f"tool-finished-{len(self.requests) + 2}"
+        send(type="prompt", id="second", previous="original", text="provider-call-followup",
+             userText="继续问他", sender=dict(userId="admin", chatId="dm", chatType="p2p"))
+        receive("accepted")
+        check = receive("request")
+        self.assertEqual((check["action"], check["deliveryId"]), ("admin-dm", "second"))
+        self.assertNotIn("preview", check)
+        send(type="response", id=check["id"], ok=True, text="")
+        deferred = receive("defer")
+        self.assertEqual(deferred["deliveryId"], "second")
+        remote.wait(done)
+        self.assertIn("B", receive("done")["text"])
+        receive("release")
+        result = receive("request")
+        self.assertEqual((result["action"], result["token"]), ("resume", deferred["id"]))
+        self.assertEqual(result["text"], "reply-progress?")
         send(type="response", id=result["id"], ok=True, text="")
         remote.submit("问问 B 做得怎么样了", "reported-reply-做得怎么样了")
         self.assertFalse(select.select([sock], [], [], 0.3)[0])

@@ -32,6 +32,10 @@ if (process.argv[2] === "--child") {
         id: message.id, parentId: leaf.type === "session" ? null : leaf.id, timestamp: new Date().toISOString(),
         content: message.text, display: true }) + "\n");
       send({ type: "accepted", id: message.id });
+      if (message.text === "SEQUENCE") {
+        send({ type: "done", text: JSON.stringify({ turn: message.id, previous: message.previous }) });
+        continue;
+      }
       if (message.text === "WORKSPACE" || message.text === "ADMIN-DM") {
         const request = { type: "request", action: message.text.toLowerCase(), senderId: "ou_admin", chatId: "fake",
           preview: config.env.PI_LARK_ADMIN_DM ?? "disabled", args: ["docs", "--help"] };

@@ -116,6 +116,35 @@ test("failed resets and model changes reply in-chat and leave the worker and pic
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
+test("/new cuts the admin DM reply path without moving or cancelling an explicit project push", async () => {
+  const { stateDir, config } = await fixture("lark-dm-reset-", []);
+  const transport = new Transport();
+  const reset: string[] = [];
+  const bot = new BotController({ config, stateDir, transport, workers: {
+    async open() { return { async run() {}, async close() {} }; },
+    async reset(key) { reset.push(key); }, async close() {},
+  } });
+  try {
+    await bot.start();
+    const dm = (id: string, text: string) => ({ ...message(id, text, "ou_admin"), chatType: "p2p" as const });
+    const set = "以后把消息推送到这里";
+    await bot.receive({ ...dm("set", set), managementText: set });
+    await bot.receive(dm("ask", "hello"));
+    await bot.drain();
+    await bot.receive(dm("reset", "/new"));
+    await bot.drain();
+    assert.deepEqual(reset, ["ou_admin"]);
+    const reply = await bot.handleWorkerRequest("ou_admin", {
+      action: "admin-dm", senderId: "ou_admin", chatId: "chat_ou_admin", replyText: "old result",
+    });
+    assert(!reply.ok);
+    assert(!transport.sent.includes("old result"));
+    const pushed = await bot.handleWorkerRequest("ou_admin", { action: "push", text: "explicit push" });
+    assert(pushed.ok, pushed.text);
+    assert(transport.sent.includes("explicit push"));
+  } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
 test("a failed /new or /model after pane closure drops the channel but keeps the picker retryable", async () => {
   const { stateDir, config } = await fixture("lark-closed-channel-", ["ou_user"]);
   let connected = false, interrupts = 0, selected = false;

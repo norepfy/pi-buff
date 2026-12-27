@@ -68,6 +68,37 @@ test("workspace IPC binds a group sender to a live controller delivery, not work
   } finally { await workers.close(); await f.cleanup(); }
 });
 
+test("only adjacent plain admin DM prompts can form a continuation across worker handoffs", { timeout: 8000 }, async () => {
+  const f = await fixture();
+  const workers = new HerdrWorkers({ ...f.options, adminId: "owner" });
+  try {
+    let worker = await workers.open("owner");
+    const next = async (chatId = "dm", raw = "SEQUENCE", userId = "owner") => {
+      let done!: (value: { turn: string; previous?: string }) => void;
+      const result = new Promise<{ turn: string; previous?: string }>(resolve => { done = resolve; });
+      await worker.run("SEQUENCE", event => {
+        if (event.type === "done") done(JSON.parse(event.text!));
+      }, undefined, { userId, chatId, chatType: "p2p" }, raw);
+      return result;
+    };
+    const first = await next();
+    assert(first.turn && !first.previous);
+    assert.equal((await next()).previous, first.turn);
+    assert.equal((await next("dm", "")).previous, undefined);
+    assert.equal((await next()).previous, undefined);
+    assert.equal((await next("different")).previous, undefined);
+    assert.equal((await next("dm", "SEQUENCE", "other")).previous, undefined);
+    assert.equal((await next()).previous, undefined);
+    worker.revokeReplies?.("owner");
+    assert.equal((await next()).previous, undefined);
+    await worker.interrupt!();
+    assert.equal((await next()).previous, undefined);
+    await workers.reset("owner");
+    worker = await workers.open("owner");
+    assert.equal((await next()).previous, undefined);
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
 test("admin DM IPC binds the original DM, ignores forged and released deliveries and enables only admin workers", { timeout: 8000 }, async () => {
   const f = await fixture({ PI_LARK_ADMIN_DM: "inherited" });
   const seen: string[] = [];

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -170,6 +170,20 @@ test("settings retries rate limits with the original sequence and UUID", async (
 const textEvent = { sender: { sender_type: "user", sender_id: { open_id: "ou_1" } }, message: {
   message_id: "om_1", chat_id: "oc_1", chat_type: "p2p", message_type: "text", content: '{"text":"hello"}',
 } };
+
+test("rejects empty and over-limit reply files before uploading", async t => {
+  const root = await mkdtemp(join(tmpdir(), "lark-file-limit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fake = fakeSdk();
+  const transport = new LarkTransport(config, undefined, fake.sdk, undefined, root);
+  const file = join(root, "report.csv");
+  await writeFile(file, "");
+  await assert.rejects(transport.sendFile("oc_1", file));
+  await truncate(file, 30 * 1024 * 1024 + 1);
+  await assert.rejects(transport.sendFile("oc_1", file));
+  assert.equal(fake.calls.uploads.length, 0);
+  assert.equal(fake.calls.create.length, 0);
+});
 
 test("uploads and sends user-selected local files as native file messages", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-send-file-"));

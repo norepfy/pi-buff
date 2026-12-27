@@ -461,6 +461,26 @@ test("mention-only replies resolve quotes after authorization before rejecting e
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("admin DM quotes and attachments remain readable but cannot carry contact consent", async () => {
+  const { dir, config } = await fixture("lark-dm-context-");
+  const prompts: Array<[string, string | undefined]> = [];
+  const bot = new BotController({ config, stateDir: dir, transport: new FakeTransport(),
+    workers: { async open() { return { async run(text, _emit, _signal, _sender, userText) {
+      prompts.push([text, userText]);
+    }, async close() {} }; }, async close() {} } });
+  try {
+    await bot.start();
+    const direct = { ...msg("plain", config.adminId!), chatType: "p2p" as const, text: "ask main" };
+    await bot.receive(direct);
+    await bot.receive({ ...direct, id: "quote", text: "ask again", quotedText: "secret" });
+    await bot.receive({ ...direct, id: "attachment", attachments: [{ status: "ready", type: "file",
+      path: "/cache/notes", name: "notes", size: 7, sourceMessageId: "attachment" }] });
+    await bot.drain();
+    assert.deepEqual(prompts.map(p => p[1]), ["ask main", "", ""]);
+    assert(prompts[1]![0].includes("secret") && prompts[2]![0].includes("notes"));
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("handoffs preserve per-chat order without blocking other chats during startup", async () => {
   const { dir, config } = await fixture("lark-controller-");
   const gate = deferred(); const began = deferred();

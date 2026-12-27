@@ -389,6 +389,52 @@ class PeerTerminal(unittest.TestCase):
         sender.wait("reported-reply-any news?")
         self.assertEqual(len(self.requests), 6)
 
+    def test_herdr_sidebar_follows_only_published_names_in_the_calling_pane(self):
+        herdr = self.home / "herdr"
+        herdr.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args == ["pane", "process-info", "--current"]:
+    print(json.dumps({"result": {"process_info": {
+        "pane_id": "w2:p7", "foreground_processes": [{"pid": os.getppid()}]}}}))
+else:
+    with Path("events").open("a") as f:
+        print(json.dumps(args), file=f)
+""")
+        herdr.chmod(0o700)
+        self.env.update(HERDR_ENV="1", HERDR_PANE_ID="w1:p4", HERDR_BIN_PATH=str(herdr))
+        (self.home / "work").mkdir()
+        events = self.enterContext((self.home / "work/events").open("w+"))
+
+        def expect(name=None):
+            deadline = time.monotonic() + 4
+            while not (line := events.readline()):
+                self.assertLess(time.monotonic(), deadline, "no Herdr sidebar update")
+                time.sleep(0.02)
+            args = json.loads(line)
+            self.assertEqual(args[:3], ["pane", "report-metadata", "w2:p7"])
+            self.assertEqual(args[args.index("--agent") + 1], "pi")
+            self.assertEqual(args[args.index("--source") + 1], "pi-peer")
+            self.assertNotIn("--title", args)
+            if name is None:
+                self.assertIn("--clear-display-agent", args)
+            else:
+                self.assertIn(name, args[args.index("--display-agent") + 1])
+
+        a = Terminal(self, "work", "--peer-name", "neo")
+        expect("neo")
+        a.submit("/peer name bad!", "Use 1–32")
+        a.submit("/peer name 小蓝", "😎 小蓝")
+        expect("小蓝")
+        a.submit("/peer leave", "released")
+        expect()
+        a.submit("/peer name Blue", "😎 Blue")
+        expect("Blue")
+        a.stop()
+        Terminal(self, "work")
+        expect()
+
     def test_name_tool_on_first_prompt(self):
         a = Terminal(self, "left")
         self.calls["name"] = dict(op="name", name="小蓝")

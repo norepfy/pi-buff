@@ -50,7 +50,7 @@ Pick a scope, confirm, run `/reload` (or restart Pi), then run `/setup-browse`. 
 
 Instead of `pibuff` (Git), you can install extensions directly from npm as `npm:pi-buff-<suffix>` (e.g., `pi install npm:pi-buff-peer`; extensions only, not skills; choose one source per extension and remove the old one first in its original scope before switching).
 
-| | Extension | Purpose |
+| Icon | Extension | Purpose |
 | --- | --- | --- |
 | <img src="assets/pi-browse.png" width="36" height="36" alt=""> | [pi-browse](https://github.com/norepfy/pi-browse) | Signed-in Chrome via `/setup-browse` ([trust boundary](https://github.com/norepfy/pi-browse#readme)) |
 | <img src="assets/pi-codex.png" width="36" height="36" alt=""> | [pi-codex](https://github.com/norepfy/pi-codex) | Codex limits and resets |
@@ -64,7 +64,7 @@ Instead of `pibuff` (Git), you can install extensions directly from npm as `npm:
 
 ## Skills (5)
 
-| | Skill | Purpose |
+| Icon | Skill | Purpose |
 | --- | --- | --- |
 | <img src="assets/agent-delegation.png" width="36" height="36" alt=""> | [agent-delegation](skills/agent-delegation/README.md) | Delegate in Herdr or Tern (Bun or Node.js 22.19+) |
 | <img src="assets/agent-link.png" width="36" height="36" alt=""> | [agent-link](skills/agent-link/README.md) | Cross-device deposit inbox (Python 3 + `cloudflared`) |

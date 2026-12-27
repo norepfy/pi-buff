@@ -50,7 +50,7 @@ npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-c
 
 除了使用 `pibuff`（Git），你也可以直接从 npm 安装扩展，包名为 `npm:pi-buff-<后缀>`，例如 `pi install npm:pi-buff-peer`（仅限扩展，不含技能；每个扩展仅选一种来源，切换前请先在原安装范围移除旧来源）。
 
-| | 扩展 | 用途 |
+| 图&#8288;标 | 扩展 | 用途 |
 | --- | --- | --- |
 | <img src="assets/pi-browse.png" width="36" height="36" alt=""> | [pi-browse](https://github.com/norepfy/pi-browse) | `/setup-browse` 连接已登录 Chrome（[信任边界](https://github.com/norepfy/pi-browse#readme)） |
 | <img src="assets/pi-codex.png" width="36" height="36" alt=""> | [pi-codex](https://github.com/norepfy/pi-codex) | 查看 Codex 额度和重置时间 |
@@ -64,7 +64,7 @@ npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-c
 
 ## 技能（5）
 
-| | 技能 | 用途 |
+| 图&#8288;标 | 技能 | 用途 |
 | --- | --- | --- |
 | <img src="assets/agent-delegation.png" width="36" height="36" alt=""> | [agent-delegation](skills/agent-delegation/README.zh.md) | 在 Herdr 或 Tern 分派任务（Bun 或 Node.js 22.19+） |
 | <img src="assets/agent-link.png" width="36" height="36" alt=""> | [agent-link](skills/agent-link/README.zh.md) | 跨设备临时收件箱（Python 3 + `cloudflared`） |

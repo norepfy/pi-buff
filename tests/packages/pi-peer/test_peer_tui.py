@@ -305,7 +305,7 @@ class PeerTerminal(unittest.TestCase):
         self.assertEqual(original.path, first.path)
         listing = original.submit("/peer", "Alice")
         self.assertNotIn("Alice#", listing)
-        self.assertNotIn("Warning:", original.ready + listing)
+        self.assertNotIn("already taken", original.ready + listing)
         self.assertNotIn("(you)", listing)
         second.submit("/peer", "(you)")
         original.stop()

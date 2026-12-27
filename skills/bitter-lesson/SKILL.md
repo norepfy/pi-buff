@@ -1,18 +1,36 @@
 ---
 name: bitter-lesson
-description: "Apply Sutton's Bitter Lesson: explore and learn from real results instead of locking in initial intuition. Use when the best approach is uncertain or special cases keep piling up. Also use when asked to write or update GOAL.md."
+description: "Apply the Bitter Lesson: build in ways to discover answers, not the answers we think we know. Use when starting or changing work toward a goal, handling new requirements or suggestions, or updating GOAL.md or .goals/."
 ---
 
-**Be strict about the goal and open about how to reach it.**
+**The user owns what to achieve. Evidence decides how.**
 
-Drawing on Richard Sutton's *The Bitter Lesson*, favor general methods that improve through exploration and real feedback over locking initial intuition into special cases. Treat that as a preference, not a law.
+In any domain, build in ways to discover answers, not the answers we think we know. Prefer meta-methods, which generate, test, and improve solutions through real feedback, over fixed rules that capture today's understanding.
 
-Start from the user's goal and any relevant `GOAL.md`. Explicit limits on scope, authority, budget, or method are constraints; a suggested approach is a hypothesis to replace when evidence favors another. Respect informed user decisions—revisit them only when new evidence or conflicting constraints warrant it. If constraints conflict or block the goal, let the user decide.
+Unless the user explicitly requires it, every method, theirs or yours, is a hypothesis. Rely on existing knowledge more when trials are costly or irreversible. Do not build machinery to discover what is already clear or cheap to try directly.
 
-When the answer is already clear, just do the work. When it isn't, let results choose: try real alternatives—including the simplest—and seek counterexamples. If fixes pile up as special cases, question the approach. Stop when further exploration is unlikely to change the decision, but still verify the outcome.
+## Interpret requests
 
-Constrain the result, not the solver. Ask what would still be wrong if every check passed. Derive checks from what the user asked for, not the current implementation or a proxy metric. Where success is objective, prefer rerunnable code checks that reject plausible failures and accept valid solutions you did not anticipate. Where judgment matters, judge the work itself against the user's intent. Let failures change the solution, not the bar.
+Work toward the project-root `GOAL.md` and any `.goals/` files it links that are relevant to the task. Interpret each new request by what it changes:
 
-Edit goal documents only on request. Record outcomes, firm constraints, and observable success—not proposed solutions or progress. Follow the existing layout, defaulting to `GOAL.md`, and preserve unrelated goals. If the request is goal-only, stop there.
+- **Goal:** a lasting change to the desired outcome, success criteria, or firm constraints. Update the goal documents without waiting to be asked, creating `GOAL.md` if needed, and tell the user what changed.
+- **Method:** an idea about how to get there. Test it against alternatives when the choice matters. If evidence or a clear conflict with the goal counts against it, say so and propose something better.
+- **Detail:** a local fix or preference. Just do it; leave the goal documents alone.
 
-Surface evidence and uncertainty that could change the user's decision.
+A required method is a firm constraint when its reason lies outside the solution, such as policy, compatibility, or cost. Otherwise, if asked to record a method or detail as a goal, challenge it once: name the outcome behind it and offer to record that instead. If the user still insists, follow their decision.
+
+Ask when a request conflicts with the existing goal, or when its classification is unclear and consequential.
+
+## Maintain goals
+
+Every goal change must trace to something the user said. Never infer a goal from the current implementation, or weaken one because it is hard to reach. Record outcomes, observable success, and firm constraints, not progress. Preserve unrelated goals. If the request is goal-only, stop there.
+
+When `GOAL.md` is no longer easy to read in full, move distinct outcomes into `.goals/<outcome>.md`. Keep the overall goal, project-wide constraints, and a one-line linked summary of each sub-goal in `GOAL.md`. Split by outcome, not by component or implementation step. Sub-goals may add detail but not contradict `GOAL.md`.
+
+## Find the solution
+
+Within the authorized scope and budget, find the solution yourself. Try real alternatives, including the simplest. When special cases pile up, reconsider the approach. Stop exploring when more evidence is unlikely to change the decision.
+
+Constrain the result, not the solver. Check actual outcomes, show that checks can fail, and accept valid solutions you did not anticipate. Ask what would still be wrong if every check passed. Let failures change the solution, not the bar.
+
+Report evidence and uncertainty that could change the user's decision.

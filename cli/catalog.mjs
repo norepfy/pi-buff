@@ -40,6 +40,8 @@ export function discoverResources(base) {
     }
   }
 
+  // Nested upstream prompts share a flat installation directory.
+  const prompts = new Map();
   function visitPrompts(dir) {
     for (const entry of readEntries(dir)) {
       if (entry.name.startsWith(".")) continue;
@@ -48,11 +50,17 @@ export function discoverResources(base) {
         visitPrompts(full);
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
         const name = basename(entry.name, ".md");
-        items.push({ kind: "prompts", name, source: full, description: frontmatterDescription(full) || name });
+        if (prompts.has(name)) {
+          const conflict = `Multiple upstream prompts target ${name}.md`;
+          prompts.set(name, { kind: "prompts", name, conflict, description: conflict });
+        } else {
+          prompts.set(name, { kind: "prompts", name, source: full, description: frontmatterDescription(full) || name });
+        }
       }
     }
   }
   visitPrompts(resolve(base, "prompts"));
+  items.push(...prompts.values());
 
   const modulesFile = resolve(base, ".gitmodules");
   const modules = inspect(modulesFile) ? readFileSync(modulesFile, "utf8") : "";

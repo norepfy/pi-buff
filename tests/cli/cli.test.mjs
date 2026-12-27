@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { discoverResources } from "../../cli/catalog.mjs";
 import { installFakeNpx } from "./fake-npx.mjs";
 
-function fixture(t) {
+function fixture(t, { duplicatePrompt = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pibuff-cli-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "project");
@@ -24,6 +24,7 @@ function fixture(t) {
   }
   mkdirSync(join(upstream, "prompts/nested"), { recursive: true });
   writeFileSync(join(upstream, "prompts/nested/sample.md"), "sample");
+  if (duplicatePrompt) writeFileSync(join(upstream, "prompts/sample.md"), "second source");
   writeFileSync(join(upstream, "prompts/other.md"), "other");
   writeFileSync(join(upstream, ".gitmodules"), '[submodule "demo"]\npath = packages/demo\nurl = https://github.com/example/demo.git\n');
   const git = (...args) => execFileSync("git", args, { cwd: upstream });
@@ -61,6 +62,22 @@ test("non-interactive selectors combine categories, accept multiple names and de
   assert.equal(result.stdout.match(/skills\/gamma/g).length, 1);
   assert.ok(!existsSync(project));
 });
+
+for (const selector of ["sample", "*"]) {
+  test(`update --prompt ${selector} preserves an ambiguous prompt target`, t => {
+    const { project, run } = fixture(t, { duplicatePrompt: true });
+    const dir = join(project, "prompts");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "sample.md"), "local edit");
+    writeFileSync(join(dir, "other.md"), "older");
+
+    const result = run("update", "--prompt", selector, "--project", "-y");
+    assert.equal(readFileSync(join(dir, "sample.md"), "utf8"), "local edit");
+    assert.equal(readFileSync(join(dir, "other.md"), "utf8"), selector === "*" ? "other" : "older");
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes("sample"));
+  });
+}
 
 test("--all installs the complete catalog in project scope without prompting", t => {
   const { cwd, project, global, run, resources } = fixture(t);

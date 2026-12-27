@@ -26,6 +26,7 @@ export function installationScopes(project = process.cwd(), home = homedir()) {
 export function installation(item, scope) {
   const path = join(scope.dir, "settings.json");
   try {
+    if (item.conflict) throw new Error(item.conflict);
     inspect(scope.dir);
     const settings = readJson(path);
     if (item.kind === "packages") return { path, ...packageInfo(item, settings.packages ?? [], scope) };

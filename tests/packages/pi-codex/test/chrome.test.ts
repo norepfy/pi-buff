@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import fs, { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
@@ -23,7 +23,7 @@ async function setup(t: TestContext) {
 	const signal = AbortSignal.timeout(5000);
 	let current = true;
 	const access = {events, signal, current:async () => current};
-	const connect = (stop = signal) => connectCredits({...access, signal:stop}, "acct", benefit);
+	const connect = (stop = signal) => connectCredits({...access, signal:stop}, "acct", benefit, "");
 	const read = (account = "acct", linked = benefit) => refreshCredits(access, account, linked);
 	return {dir, events, benefit, connect, read, logout: () => { current = false; }};
 }
@@ -61,9 +61,51 @@ test("only verified opt-in uses one deferred reader; other accounts, organizatio
 	assert.deepEqual(await read(),{...benefit, stale:true});
 	assert.equal(calls, 2);
 	await disconnectCredits();
-	assert.equal(await creditConnection(),"");
+	assert.equal((await creditConnection()).id,"");
 	assert.deepEqual(await read(), benefit);
 	assert.equal(discoveries, 2);
+});
+
+test("disconnect during the login check prevents even starting the next read", async t => {
+	const {events, connect, benefit} = await setup(t);
+	let calls = 0;
+	events.on(channel, (offer: any) => offer(async (org: string) => {
+		calls++;
+		return {org, table};
+	}));
+	await connect();
+	const current = async () => { await disconnectCredits(); return true; };
+	const credits = await refreshCredits({events, signal:AbortSignal.timeout(5000), current}, "acct", benefit);
+	assert.equal(calls, 1);
+	assert.ok(!credits.verified);
+});
+
+test("revocation while persisting a check prevents the old opt-in from taking effect", async t => {
+	const {events, connect} = await setup(t);
+	events.on(channel, (offer: any) => offer(async (org: string) => ({org, table})));
+	const write = fs.writeFile;
+	let first = true;
+	t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
+		await write(...args);
+		if (!first) return;
+		first = false;
+		await disconnectCredits();
+	});
+	await assert.rejects(connect());
+	assert.equal((await creditConnection()).id, "");
+});
+
+test("cancellation during a pending write cannot publish new consent", async t => {
+	const {events, connect} = await setup(t);
+	events.on(channel, (offer: any) => offer(async (org: string) => ({org, table})));
+	const controller = new AbortController();
+	const write = fs.writeFile;
+	t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
+		await write(...args);
+		controller.abort();
+	});
+	await assert.rejects(connect(controller.signal));
+	assert.equal((await creditConnection()).id, "");
 });
 
 test("missing, malformed, duplicate, late or removed offers never cause a read", async t => {
@@ -83,7 +125,7 @@ test("missing, malformed, duplicate, late or removed offers never cause a read",
 	stop();
 	await assert.rejects(connect());
 	assert.equal(calls, 0);
-	assert.equal(await creditConnection(),"");
+	assert.equal((await creditConnection()).id,"");
 });
 
 test("logout before discovery or while reading cannot connect the previous account", async t => {
@@ -97,7 +139,7 @@ test("logout before discovery or while reading cannot connect the previous accou
 	await assert.rejects(connect());
 	await assert.rejects(connect());
 	assert.equal(calls, 1);
-	assert.equal(await creditConnection(), "");
+	assert.equal((await creditConnection()).id, "");
 });
 
 test("wrong organization, invalid data and a cancelled reply cannot establish consent", async t => {
@@ -113,5 +155,5 @@ test("wrong organization, invalid data and a cancelled reply cannot establish co
 		return {org:"org-demo",table};
 	}));
 	await assert.rejects(connect(controller.signal));
-	assert.equal(await creditConnection(),"");
+	assert.equal((await creditConnection()).id,"");
 });

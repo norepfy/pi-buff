@@ -37,10 +37,14 @@ test("Pi advertises the worker contract; invalid writes fail before dispatch", (
   assert.throws(()=>validate({session:"s",op:"eval",tab:"t",value:"1",limit:1e6}),/limit/);
   assert.equal(validate({ ...valid, op: "wait", value: undefined }), "wait");
   assert.throws(() => validate({ ...valid, op: "wait", value: "wrong" }), /control/);
-  assert.equal(schema.properties.active.type, "boolean");
-  assert.equal(validate({ ...valid, op: "open", active: true }), "open");
-  assert.throws(() => validate({ ...valid, op: "open", active: "false" }));
-  assert.throws(() => validate({ ...valid, op: "see", active: true }));
+  for (const key of ["active", "fresh"]) {
+    assert.equal(schema.properties[key].type, "boolean");
+    for (const flag of [true, false]) {
+      assert.equal(validate({ ...valid, op: "open", [key]: flag }), "open");
+      assert.throws(() => validate({ ...valid, op: "see", [key]: flag }));
+    }
+    for (const flag of ["false", 1, null]) assert.throws(() => validate({ ...valid, op: "open", [key]: flag }));
+  }
   assert.equal(validate({ ...valid, op: "fill", value: "" }), "write");
   assert.throws(() => validate({ ...valid, op: "press", value: "" }));
   assert.throws(() => validate({ ...valid, op: "toString" }));

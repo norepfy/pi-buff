@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { gradientText } from "../../../../packages/pi-codex/src/gradient.ts";
 import { renderQuota, windows, windowLabel, remainingColor, formatDuration, formatResetWindow, wantsGradient, type Paint } from "../../../../packages/pi-codex/src/quota.ts";
 
 const plain: Paint = { fg: (_color, text) => text, bold: (text) => text };
@@ -39,8 +41,9 @@ test("low remaining turns warning then error; bars shrink to a minimum before th
 	const [narrow] = renderQuota({ usage }, 46, tagged, NOW);
 	assert.match(narrow, /<warning>━━<dim>━━/);  // 59% used of a 4-wide bar, pace marker omitted below 6 chars
 	assert.match(narrow, /<dim>━━━━ <muted>12%/);  // 12% used of a 4-wide bar rounds to empty
-	assert.match(renderQuota({ usage }, 38, tagged, NOW)[0], /^\*<muted>5h\* <muted>2h30m <dim>━━━━ /);
-	assert.doesNotMatch(renderQuota({ usage }, 37, tagged, NOW)[0], /[━┃]/);
+	assert.match(renderQuota({ usage }, 38, tagged, NOW)[0], /^\*<muted>5h\* <muted>2h30m .*┃/);
+	assert.equal(renderQuota({ usage }, 33, plain, NOW)[0].match(/[━┃]{4,}/g)?.length, 2);
+	assert.doesNotMatch(renderQuota({ usage }, 32, tagged, NOW)[0], /[━┃]/);
 });
 
 test("week pace marker follows continuous elapsed time and stays aligned on narrow bars", () => {
@@ -65,6 +68,23 @@ test("a 10-cell week bar shows one cell before the pace marker after 12 hours", 
 		primary_window: { used_percent: 67, limit_window_seconds: 604_800, reset_at: NOW / 1000 + 156 * 3600 },
 	} };
 	assert.equal(renderQuota({ usage }, 33, plain, NOW)[0], "Codex │ Week 6d12h ━┃━━━━━━━━ 67%");
+});
+
+test("brief labels preserve daily limits, three-digit usage and urgent reset styling", () => {
+	const usage = { rate_limit: {
+		primary_window: { used_percent: 100, limit_window_seconds: 18_000 },
+		secondary_window: { used_percent: 9, limit_window_seconds: 86_400 },
+	} };
+	const view = { usage, resets: 12, resetExpiresAt: NOW + 3600_000 };
+	const gradient: Paint = { ...tagged, gradient: text => `{gradient:${text}}` };
+	const [line] = renderQuota(view, 17, plain, NOW);
+	assert.match(line, /5h 100%.*D 9%.*R×12/);
+	const animated = { ...plain, gradientTitle: "Codex✦", gradient: gradientText };
+	for (let width = 0; width <= 110; width++) {
+		for (const row of renderQuota(view, width, animated, NOW)) assert.ok(visibleWidth(row) <= width);
+	}
+	const [colored] = renderQuota(view, 17, gradient, NOW);
+	assert.match(colored, /<error>100%.*<muted>9%.*\{gradient:R×12\}/);
 });
 
 test("reset counts warn within two weeks and become urgent within one week", () => {
@@ -135,19 +155,74 @@ test("the next announced reset sits after the banked resets in local time", () =
 	assert.match(renderQuota({ usage, resets: 2, nextReset }, 120, plain, at(8))[0], /│ reset 12-20 02:00–08:00$/);
 });
 
-test("a reset-card grant is labelled separately, and narrow lines drop it before the banked count", () => {
-	const at = (hour: number) => new Date(2026, 11, 20, hour).getTime();
-	const card = { from: at(2), through: at(8), kind: "card" as const };
-	assert.match(renderQuota({ usage, resets: 2, nextReset: card }, 120, plain, NOW)[0], /│ 2 resets │ reset card 12-20 02:00–08:00$/);
-	const view = { usage, resets: 2, nextReset: { ...card, kind: "reset" as const } };
-	for (let width = 1; width <= 140; width++) {
-		for (const line of renderQuota(view, width, plain, NOW)) assert.ok([...line].length <= width, `width ${width}: ${line}`);
+test("narrow forecasts share the existing two rows without crowding out quota details", () => {
+	const at = (hour: number, minute = 0, day = 20) => new Date(2026, 11, day, hour, minute).getTime();
+	const expiresAt = NOW + 13 * 86_400_000 + 7 * 3_600_000;
+	const grants = [{ cents: 9658, issuedCents: 10000, expiresAt }];
+	const apiCredits = { org: "org-test", expiresAt, snapshot: { checkedAt: NOW, grants } };
+	const view = { usage, resets: 2, apiCredits };
+	const gradient = { ...plain, gradient: gradientText };
+	for (const kind of ["reset", "card"] as const) {
+		for (const through of [at(2), at(8), at(1, 30, 21)]) {
+			const nextReset = { kind, from: at(2), through };
+			for (let width = 0; width <= 150; width++) {
+				const content = { ...view, nextReset };
+				const rows = renderQuota(content, width, plain, NOW);
+				const colored = renderQuota(content, width, gradient, NOW);
+				assert.equal(rows.length, 2);
+				for (const row of colored) assert.ok(visibleWidth(row) <= width, `${width}: ${row}`);
+				if (width < 12) continue;
+				const visible = rows.join("\n");
+				assert.equal(visible.match(/12-20/g)?.length, 1, visible);
+				assert.match(visible, kind === "card" ? /card/ : /reset/);
+				assert.ok(colored.some(row => row.includes("\x1b[38;2;")));
+				if (width >= 40) {
+					assert.match(rows[0], /2h30m.*12%.*3d4h.*59%/);
+					assert.match(rows[0], /\$96\.58/);
+					assert.match(rows[0], /13d7h/);
+					assert.match(rows[0], /R×2|2 resets/);
+					assert.ok(visible.includes(formatResetWindow(at(2), through)), visible);
+				}
+			}
+		}
 	}
-	const atWidth = (width: number) => renderQuota(view, width, plain, NOW)[0];
-	assert.match(atWidth(92), /│ 2 resets │ reset 12-20 02:00–08:00$/);
-	assert.equal(atWidth(70), "5h 2h30m 12% │ Week 3d4h 59% │ 2 resets │ reset 12-20 02:00–08:00");
-	assert.equal(atWidth(58), "5h 12% │ Week 59% │ 2 resets │ reset 12-20 02:00–08:00");
-	assert.equal(atWidth(50), "5h 12% │ Week 59% │ 2 resets");
+	const nextReset = { kind: "reset" as const, from: at(2), through: at(8) };
+	const [quota, info] = renderQuota({ ...view, nextReset }, 24, plain, NOW);
+	assert.match(quota, /12%.*59%.*\$96\.58.*R×2/);
+	assert.match(info, /reset 12-20 02:00–08:00/);
+	const late = { ...nextReset, from: at(23, 15), through: at(1, 30, 21) };
+	assert.match(renderQuota({ ...view, nextReset: late }, 24, plain, NOW)[1], /12-20.*12-21/);
+	assert.deepEqual(renderQuota({ ...view, nextReset }, 24, plain, at(8) + 1),
+		renderQuota(view, 24, plain, at(8) + 1));
+});
+
+test("a forecast never spends the space for a pace marker or shows only a past date", () => {
+	const from = new Date(2026, 11, 20, 23, 15).getTime();
+	const through = new Date(2026, 11, 21, 1, 30).getTime();
+	const nextReset = { kind: "reset" as const, from, through };
+	const view = { usage, resets: 2 };
+	for (let width = 8; width <= 140; width++) {
+		const base = renderQuota(view, width, plain, NOW)[0];
+		const [withForecast] = renderQuota({ ...view, nextReset }, width, plain, NOW);
+		assert.equal(withForecast.match(/┃/g)?.length, base.match(/┃/g)?.length, withForecast);
+	}
+	const ongoing = through - 45 * 60_000;
+	for (const width of [11, 12, 14, 16, 22]) {
+		const rows = renderQuota({ ...view, nextReset }, width, plain, ongoing);
+		assert.match(rows[1], /12-21|12-20–21/);
+	}
+});
+
+test("a reset-card grant is distinct from both a reset and a banked card", () => {
+	const at = (hour: number) => new Date(2026, 11, 20, hour).getTime();
+	const nextReset = { from: at(2), through: at(8), kind: "card" as const };
+	const view = { usage, resets: 2, nextReset };
+	assert.match(renderQuota(view, 120, plain, NOW)[0], /│ 2 resets │ reset card 12-20 02:00–08:00$/);
+	for (const width of [28, 40, 50, 58, 70, 92]) {
+		const rows = renderQuota(view, width, plain, NOW);
+		assert.match(rows[0], /2h30m .*12%.*3d4h .*59%.*(?:R×2|2 resets)/);
+		assert.match(rows.join("\n"), /card 12-20 02:00–08:00/);
+	}
 });
 
 test("errors are shown instead of windows, and optional reset counts are omitted", () => {
@@ -155,7 +230,7 @@ test("errors are shown instead of windows, and optional reset counts are omitted
 	assert.doesNotMatch(renderQuota({ usage }, 80, plain, NOW)[0], /reset|spend/);
 });
 
-test("narrower terminals drop the title first, then compact, then drop from the end, keeping Week over 5h", () => {
+test("narrower terminals compact the line and keep the longest window when only one fits", () => {
 	const view = { usage, resets: 2 };
 	for (let width = 1; width <= 140; width++) {
 		for (const line of renderQuota(view, width, plain, NOW)) assert.ok([...line].length <= width, `width ${width}: ${line}`);
@@ -164,10 +239,12 @@ test("narrower terminals drop the title first, then compact, then drop from the 
 	assert.match(at(72), /^Codex │ 5h 2h30m [━┃]+ 12% │ Week 3d4h [━┃]+ 59% │ 2 resets$/);
 	assert.match(at(70), /^Codex │ 5h 2h30m [━┃]+ 12% │ Week 3d4h [━┃]+ 59% │ 2 resets$/);
 	assert.match(at(62), /5h 2h30m .*12% │ Week 3d4h .*59% │ 2 resets/);
-	assert.match(at(50), /5h .*12% │ Week .*59% │ 2 resets/);
-	assert.match(at(40), /5h .*12% │ Week .*59%/);
-	assert.equal(at(25), "5h 12% │ Week 59%");
-	assert.equal(at(12), "Week 59%");
-	assert.equal(at(7), "");
+	assert.match(at(50), /5h .*12%.*\bW(?:eek)? .*59%.*(?:R×2|2 resets)/);
+	assert.match(at(40), /5h .*12%.*\bW(?:eek)? .*59%/);
+	assert.match(at(28), /5h 2h30m .*12%.*\bW(?:eek)? 3d4h .*59%.*(?:R×2|2 resets)/);
+	assert.match(at(25), /5h .*12%.*\bW(?:eek)? .*59%.*(?:R×2|2 resets)/);
+	assert.match(at(12), /5h 12%.*W 59%/);
+	assert.match(at(7), /W 59%/);
+	assert.equal(at(4), "");
 	assert.equal(renderQuota({ error: "login expired — /login" }, 12, plain, NOW)[0], "login expir…");
 });

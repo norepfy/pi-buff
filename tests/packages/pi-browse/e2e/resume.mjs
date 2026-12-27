@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 import { promisify } from "node:util";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { isolated, launch, until } from "../bench/chrome.mjs";
 import { request } from "../../../../packages/pi-browse/native/client.mjs";
 import register from "../../../../packages/pi-browse/src/index.ts";
@@ -94,7 +95,7 @@ else test("fresh projects resume the right signed-in draft and reuse registratio
   }
   const hooks = {};
   const statuses = new Map();
-  register({ on: (event, fn) => hooks[event] = fn, registerCommand() {}, registerTool() {} });
+  register({ events: createEventBus(), on: (event, fn) => hooks[event] = fn, registerCommand() {}, registerTool() {} });
   const ctx = { mode: "tui", ui: {
     theme: { fg: (_, text) => text },
     setStatus: (key, text) => statuses.set(key, text),

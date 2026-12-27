@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { digest, lockGrant, sessionGrants, sessionMarker, type RootSession } from './state.mts';
+import { digest, lockGrant, sessionGrants, sessionMarker, workerExited, type RootSession } from './state.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 
 // How long a caller blocks before getting `submitted`; never a limit on the work.
@@ -48,7 +48,9 @@ function authority(parent: RequestPane) {
   const value = parent.agent_session!.value;
   let binding = sessionMarker('delegated', id).binding();
   if (binding === undefined && id !== value) binding = sessionMarker('delegated', value).binding();
-  const delegated = binding !== undefined || Object.hasOwn(parent.tokens ?? {}, 'hd_parent');
+  const owner = parent.tokens?.hd_parent;
+  const delegated = binding !== undefined || (owner !== undefined &&
+    !workerExited(owner, parent.pane_id, parent.terminal_id, id));
   return { caller: agent, delegated, root: delegated ? binding ?? null : { agent, id } };
 }
 

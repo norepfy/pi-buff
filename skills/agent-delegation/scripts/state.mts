@@ -93,6 +93,35 @@ export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) 
   return storage(join(root, scope));
 }
 
+// A retained terminal can outlive its worker. Index only confirmed launches
+// left in place, never the prompt, authorization, or another parent's receipt.
+const retained = storage(join(root, 'retained'));
+const launchKey = (parent: string, pane: string, terminal: string) =>
+  digest(JSON.stringify([process.env.HERDR_SOCKET_PATH, parent, pane, terminal]));
+
+type Terminal = { pane: string; terminal?: string };
+
+export function retainWorker(parent: string | undefined, target: Terminal, pid: number, session: string) {
+  if (!parent || !target.terminal || !Number.isSafeInteger(pid) || pid <= 1) return;
+  try {
+    retained.write(launchKey(parent, target.pane, target.terminal), { pid, session: digest(session) });
+  } catch { /* Missing evidence keeps the pane restricted; never lose delivery or wake. */ }
+}
+
+export function workerExited(parent: string, pane: string, terminal: string | undefined, session: string) {
+  if (!parent || !terminal) return false;
+  const prior = retained.read(launchKey(parent, pane, terminal));
+  const pid = prior?.pid;
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !/^[a-f0-9]{64}$/.test(prior.session) ||
+      prior.session === digest(session)) return false;
+  // Never promote on a timeout, permission failure, or a still-live process group.
+  for (const id of [pid, -pid]) {
+    try { process.kill(id, 0); return false; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false; }
+  }
+  return true;
+}
+
 // One active grant per session and target. Never store the user's words.
 const grants = join(root, 'grants');
 export const sessionGrants = storage(grants);

@@ -3,7 +3,7 @@ import { piPath } from './pi-reply.mts';
 import { requireData } from './transcripts.mts';
 
 export type RequestPane = {
-  pane_id: string; agent?: string; tokens?: Record<string, string>;
+  pane_id: string; terminal_id?: string; agent?: string; tokens?: Record<string, string>;
   agent_session?: { agent: string; kind: string; source: string; value: string };
 };
 

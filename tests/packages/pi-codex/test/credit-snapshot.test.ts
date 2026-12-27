@@ -23,7 +23,7 @@ const benefit = { org: "org-ok", expiresAt: Date.now() + 86400000 };
 test("failed verification never presents an old balance as current, including on narrow screens", () => {
 	const now = Date.now();
 	const credits = { ...benefit, stale: true, snapshot: { checkedAt: now - 60000, grants: [{ cents: 9658, issuedCents: 10000, expiresAt: null }] } };
-	for (const mode of ["bar", "balance", "summary", "compact"] as const)
+	for (const mode of ["bar", "balance", "summary", "brief", "compact"] as const)
 		assert.equal(apiSegment(credits, now, mode).plain, "Credit ?");
 	assert.match(apiSegment(credits, now).plain, /\$96\.58 as of .* \(stale\)/);
 });

@@ -40,7 +40,7 @@ test("Credit shares the 5h and Week bars and shows used percent beside remaining
 		const [narrow] = renderQuota(view, width, paint, now);
 		assert.ok(narrow.length <= width);
 		if (width >= 26) assert.match(narrow, /\$96\.58/);
-		if (width >= 8) assert.match(narrow, /Week (━+ )?59%/);
+		if (width >= 5) assert.match(narrow, /\bW(?:eek)? (━+ )?59%/);
 	}
 });
 
@@ -57,7 +57,7 @@ test("Credit uses the same color as Week for the label, countdown, fill and usag
 	}
 });
 
-test("80 columns keep three bars and the balance before sacrificing the window bars", () => {
+test("short labels preserve the credit bar, issued amount and resets before dropping bars", () => {
 	const expiresAt = now + 13 * 86_400_000 + 7 * 3_600_000;
 	const grants = [{ cents: 9658, issuedCents: 10000, expiresAt }];
 	const apiCredits = { ...benefit, expiresAt, snapshot: { checkedAt: now, grants } };
@@ -66,8 +66,35 @@ test("80 columns keep three bars and the balance before sacrificing the window b
 		secondary_window: { used_percent: 59, limit_window_seconds: 604_800, reset_at: now / 1000 + 273600 },
 	} };
 	const view = { usage, apiCredits, resets: 2 };
-	assert.match(renderQuota(view, 80, paint, now)[0], /Credit 13d7h ━━━━ 3% \$96\.58 │ 2 resets$/);
-	assert.match(renderQuota(view, 70, paint, now)[0], /5h 2h30m [━┃]+ 12% │ Week 3d4h [━┃]+ 59% │ \$96\.58 \(13d7h\)/);
+	for (const width of [70, 80]) {
+		const [line] = renderQuota(view, width, paint, now);
+		assert.ok((line.match(/[━┃]{4,}/g)?.length ?? 0) >= 3);
+		assert.match(line, /3% \$96\.58\/\$100/);
+	}
+	// Gaining padding or longer labels shouldn't cost a pace marker.
+	for (const width of [54, 55, 56, 59, 60, 83, 84]) {
+		const [line] = renderQuota(view, width, paint, now);
+		assert.equal(line.match(/┃/g)?.length, 2, `${width}: ${line}`);
+	}
+	// No room for dollars or both periods: use the space for the next useful field.
+	assert.match(renderQuota(view, 16, paint, now)[0], /R×2|2 resets/);
+	assert.match(renderQuota(view, 10, paint, now)[0], /3d4h/);
+
+	const nextReset = { from: now + 3_600_000, through: now + 7_200_000, kind: "reset" as const };
+	for (const announcement of [undefined, nextReset]) {
+		const announced = { ...view, nextReset: announcement };
+		for (let width = 1; width <= 150; width++) {
+			const [line] = renderQuota(announced, width, paint, now);
+			assert.ok([...line].length <= width, `${width}: ${line}`);
+			if (width >= 5) assert.match(line, /\bW(?:eek)?\b.*59%/);
+			if (width >= 12) assert.match(line, /5h .*12%.*\bW/);
+			if (width >= 19) assert.match(line, /\$96\.58/);
+			if (width >= 23) assert.match(line, /2 resets|R×2/);
+			if (width >= 28) assert.match(line, /3d4h/);
+			if (width >= 34) assert.match(line, /2h30m/);
+			if (width >= 40) assert.match(line, /13d7h/);
+		}
+	}
 });
 
 test("a non-expiring grant has no countdown, and the bar uses its actual issued amount", () => {
@@ -149,7 +176,7 @@ test("groups the next expiry and omits expired grants without dropping later gra
 	for (let width = 1; width <= 145; width++) {
 		const [line] = renderQuota({ apiCredits, usage, resets: 1 }, width, paint, now);
 		assert.ok([...line].length <= width);
-		if (width >= 8) assert.match(line, /Week 66%|Week ━+ 66%/);
+		if (width >= 5) assert.match(line, /\bW(?:eek)? (━+ )?66%/);
 	}
 });
 

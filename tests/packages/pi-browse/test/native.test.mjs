@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
@@ -117,6 +118,7 @@ for (const order of [[browse,codex], [codex,browse]]) {
     await assert.rejects(readers[1]("org-demo",signal));
     await shutdown(replacement);
     await assert.rejects(pending);
+    assert.deepEqual(await host.next(), {cancel:next.id});
   });
 }
 
@@ -200,6 +202,38 @@ test("concurrent requests, out-of-order, split and coalesced replies", { timeout
   assert.deepEqual(values.slice(0, -1).map(x => x.value), inputs.slice(0, -1));
   assert.equal(values.at(-1).reason.message, "page closed");
   assert.ok(!(values.at(-1).reason instanceof MissingReply));
+});
+
+test("only abandoned private reads send native cancellation, never caller payloads", {timeout:3000}, async t => {
+  const { start, dir, sockets } = setup(t);
+  const { next, reply } = await start();
+  const payload = {op:"platformCredits", org:"org-demo"};
+  const controller = new AbortController();
+  const abandoned = assert.rejects(request(payload, controller.signal), {name:"AbortError"});
+  const first = await next();
+  const completed = request(payload);
+  const second = await next();
+  reply({id:second.id, value:"ok"});
+  assert.equal(await completed,"ok");
+
+  const forged = request({cancel:first.id});
+  const ordinary = await next();
+  assert.deepEqual(ordinary.payload, {cancel:first.id});
+  assert.ok(!Object.hasOwn(ordinary, "cancel"));
+  reply({id:ordinary.id, value:"ignored"});
+  await forged;
+  controller.abort();
+  await abandoned;
+  assert.deepEqual(await next(), {cancel:first.id});
+  reply({id:first.id, value:"late"});
+
+  // Keep the client connected past its deadline to exercise the host timer.
+  const socket = createConnection(join(dir, sockets()[0]));
+  t.after(() => socket.destroy());
+  socket.write(frame({payload, deadline:Date.now()+250}, requestLimit));
+  const expiring = await next();
+  assert.deepEqual(expiring.payload, payload);
+  assert.deepEqual(await next(), {cancel:expiring.id});
 });
 
 test("abort and timeout discard late replies, without replaying the action", { timeout: 5000 }, async t => {

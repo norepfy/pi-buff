@@ -20,6 +20,7 @@ Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [
 - Runs stay in the caller's workspace (`parent.workspace_id` in Herdr). Never inject into editors, approve dialogs, or resubmit uncertain delivery—check `pending` from the same parent and directory.
 - A dedicated Herdr tab exits with its agent instead of returning to a shell. Pi streams its native log with a 16 MiB per-record limit and an 8 MiB reply limit, not a whole-turn cap.
 - Pi tabs with drafts (`draft_present`) stay open until cleared.
+- If a worker leaves a Herdr pane behind, a new session in that terminal is independent only after the original process and its group have exited. It inherits no grants. Resuming the original worker keeps its original restrictions. An uncertain owner cannot grant itself access.
 
 ## Quick start
 

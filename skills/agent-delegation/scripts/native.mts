@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { digest, guardSession, parentState, sessionMarker } from './state.mts';
+import { digest, guardSession, parentState, retainWorker, sessionMarker } from './state.mts';
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './policy.mts';
 import { ensureIntegration, herdr, herdrWithTimeout, launchProcess, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
@@ -302,6 +302,7 @@ export async function supervise(parent: Pane) {
   let focus: Focus | undefined, pid: number | undefined;
   let assigned: string = randomUUID();
   let release: Awaited<ReturnType<typeof guardSession>> | undefined;
+  let marked: string | undefined;
   let verify: ReturnType<typeof owner> | undefined;
   const saveProof = (ref: Source, text: string, end?: number, error?: string) => {
     sessionMarker('delegated', ref.session).claim(job.grant.root);
@@ -373,7 +374,6 @@ export async function supervise(parent: Pane) {
     // Keep watching: without a draft API we can only cancel a native
     // pane that has never been visited since dispatch.
     const launchedAt = Date.now();
-    let marked = false;
     let accepted = false;
     let settled = 0, failures = 0;
     let lastObserve = 0;
@@ -399,8 +399,8 @@ export async function supervise(parent: Pane) {
       }
       // Herdr may bind the native session only after the first observation.
       if (!marked && current.agent_session) {
-        sessionMarker('delegated', sessionBinding(current).id).claim(job.grant.root);
-        marked = true;
+        marked = sessionBinding(current).id;
+        sessionMarker('delegated', marked).claim(job.grant.root);
       }
       if (!accepted) {
         accepted = true;
@@ -616,6 +616,8 @@ export async function supervise(parent: Pane) {
       return;
     }
     if (pointer.closedAt || pointer.failure || pointer.cleanup === 'kept') archiveDelivered(key);
+    if (marked && pid && pointer.cleanup !== 'closed')
+      retainWorker(job.grant.pane, pointer.target, pid, marked);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);
       wakeIfPending(receipt, pointer.proof ? 'result' : pointer.failure ? 'failed' : 'unconfirmed', activeWake, () => state.read(key));

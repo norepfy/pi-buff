@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import timers from "node:timers";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import extension from "../../../../packages/pi-codex/src/index.ts";
+import { creditConnection } from "../../../../packages/pi-codex/src/chrome.ts";
 import { sharedRefresh } from "../../../../packages/pi-codex/src/shared.ts";
 import { formatResetWindow } from "../../../../packages/pi-codex/src/quota.ts";
 
@@ -265,9 +266,20 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 async function spentSession(t: TestContext) {
 	const app = await setup(t);
 	let table = "";
-	const chrome = { calls: 0, set(value: string) { table = value; } };
-	app.events.on("openai:platform-grants:v1", (offer: any) => offer(async (org: string) => {
+	let pause: ((signal: AbortSignal) => Promise<void>) | undefined;
+	const chrome = {
+		calls: 0,
+		set(value: string) { table = value; },
+		pause() {
+			const read = Promise.withResolvers<AbortSignal>();
+			const gate = Promise.withResolvers<void>();
+			pause = signal => { read.resolve(signal); return gate.promise; };
+			return { started: read.promise, release: gate.resolve };
+		},
+	};
+	app.events.on("openai:platform-grants:v1", (offer: any) => offer(async (org: string, signal: AbortSignal) => {
 		chrome.calls++;
+		await pause?.(signal);
 		return { org, table };
 	}));
 	const header = "Received State Balance Expires\n";
@@ -461,6 +473,96 @@ test("renewal resumes checks even if the new grant hasn't posted yet", async t =
 	assert.equal(chrome.calls, 3);
 });
 
+test("another provider's credential update leaves the authorized balance check running", async t => {
+	const {app, first, chrome, header} = await spentSession(t);
+	chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+	const read = chrome.pause();
+	await first.command();
+	const signal = await read.started;
+	try {
+		const path = join(app.dir, "auth.json");
+		const auth = JSON.parse(await readFile(path, "utf8"));
+		await writeFile(path, JSON.stringify({...auth, other:{access:"refreshed"}}));
+		await first.turn();
+		assert.ok(!signal.aborted);
+	} finally { read.release(); }
+	await t.waitFor(() => assert.match(first.widget()![0], /\$75/));
+});
+
+for (const action of ["disconnect here", "disconnect elsewhere", "logout", "reload"]) {
+	test(`${action} interrupts an active grants reader before it replies`, async t => {
+		const { app, first, chrome, header } = await spentSession(t);
+		const other = app.session();
+		await other.start();
+		chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+		const read = chrome.pause();
+		await first.command();
+		const signal = await read.started;
+		let done;
+		try {
+			if (action.startsWith("disconnect")) {
+				const session = action === "disconnect here" ? first : other;
+				session.choose("Disconnect Chrome");
+				done = session.command("credits");
+			} else if (action === "logout") await unlink(join(app.dir, "auth.json"));
+			else await first.shutdown();
+			await t.waitFor(() => assert.ok(signal.aborted));
+		} finally {
+			read.release();
+			await done;
+		}
+		await t.waitFor(async () => assert.ok(!(await readdir(join(app.dir, "codex"))).includes("usage.lock")));
+		for (const session of [first, other]) assert.doesNotMatch(session.widget()?.[0] ?? "", /\$75/);
+		assert.equal(chrome.calls, 2);
+	});
+}
+
+for (const otherSession of [false, true]) {
+	test(`cancelling a balance check does not consume a manual refresh in ${otherSession ? "another" : "the same"} session`, async t => {
+		const { app, first, chrome, header } = await spentSession(t);
+		const live = otherSession ? app.session() : first;
+		if (otherSession) await live.start();
+		chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+		const read = chrome.pause();
+		first.choose("Check balance");
+		await first.command("credits");
+		await read.started;
+		try {
+			await live.command();
+			first.choose("Cancel check");
+			await first.command("credits");
+		} finally {
+			read.release();
+		}
+		await t.waitFor(() => assert.match(live.widget()![0], /\$75/));
+		assert.ok(chrome.calls <= 3);
+	});
+}
+
+test("a queued Connect cannot re-authorize after another session connects then disconnects", async t => {
+	const { app, first, chrome } = await spentSession(t);
+	first.choose("Disconnect Chrome");
+	await first.command("credits");
+	const other = app.session();
+	await other.start();
+	const read = chrome.pause();
+	first.choose("Connect Chrome");
+	await first.command("credits");
+	await read.started;
+	try {
+		other.choose("Connect Chrome");
+		await other.command("credits");
+	} finally {
+		read.release();
+	}
+	await t.waitFor(() => assert.match(first.notifications.at(-1)!, /API credits/));
+	first.choose("Disconnect Chrome");
+	await first.command("credits");
+	await t.waitFor(() => assert.ok(other.notifications.length > 1));
+	assert.equal(chrome.calls, 2);
+	assert.equal((await creditConnection()).id, "");
+});
+
 test("removing the reader disables Chrome without affecting quota or revocation", async t => {
 	const {app, first, chrome, usage} = await spentSession(t);
 	app.events.clear();
@@ -472,7 +574,7 @@ test("removing the reader disables Chrome without affecting quota or revocation"
 	assert.doesNotMatch(first.widget()![0], /\$/);
 	first.choose("Disconnect Chrome");
 	await first.command("credits");
-	await assert.rejects(readFile(join(app.dir, "codex", "credits-connection")), {code:"ENOENT"});
+	assert.equal((await creditConnection()).id, "");
 	assert.equal(chrome.calls, 1);
 });
 

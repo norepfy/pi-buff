@@ -5,7 +5,7 @@ import { createBrowser } from "../../../../packages/pi-browse/chrome/browser.js"
 function fixture(debuggerApi) {
   const events = {};
   const on = name => ({ addListener(fn) { events[name] = fn; } });
-  const tab = { id: 41, title: "Inbox", windowId: 2, url: "https://example.org/inbox" };
+  const tab = { id: 41, status: "complete", title: "Inbox", windowId: 2, url: "https://example.org/inbox" };
   const frame = { documentId: "doc1", documentLifecycle: "active", url: tab.url };
   const calls = [];
   const api = {
@@ -37,6 +37,7 @@ test("open creates a background tab unless explicitly asked to activate it", asy
   const { api, run } = fixture();
   const tab = await api.tabs.get();
   tab.status = "complete";
+  api.tabs.query = async () => [];
   const created = [];
   api.tabs.create = async options => { created.push(options); return tab; };
   for (const options of [{}, { active: true }, { active: false }]) {
@@ -45,11 +46,105 @@ test("open creates a background tab unless explicitly asked to activate it", asy
   assert.deepEqual(created, [false, true, false].map(active => ({ url: tab.url, active })));
 });
 
+test("open offers only settled, visible, exact documents without reading or granting close", async () => {
+  const { api, frame, calls } = fixture();
+  const tab = await api.tabs.get();
+  tab.status = "complete";
+  tab.url = frame.url = "https://example.org/inbox?q=secret#private";
+  const hidden = { ...tab, id: 43, pendingUrl: tab.url };
+  api.tabs.query = async () => [hidden, tab];
+  const run = createBrowser(api, id => id === hidden.id);
+  const cmd = { op: "open", session: "a", value: "HTTPS://EXAMPLE.org:443/a/../inbox?q=secret#private", active: true, fresh: false };
+  const hint = await run(cmd);
+  assert.doesNotMatch(hint, /secret|private|Inbox|\b43-|\br\d+\b/);
+  const key = hint.match(/\b41-[a-f0-9-]+/)?.[0];
+  assert.ok(key);
+  assert.equal(calls.length, 0);
+  await assert.rejects(run({ op: "click", session: "a", tab: key, ref: "r1" }));
+  assert.equal(await run({ op: "see", session: "a", tab: key }), "ok");
+  await assert.rejects(run({ op: "close", session: "a", tab: key }));
+  await assert.rejects(run({ ...cmd, value: "https://user:pass@example.org/" }), e => !/user|pass/.test(e.message));
+  frame.url = "https://example.org/changed";
+  await assert.rejects(run(cmd));
+  frame.url = tab.url;
+  api.tabs.query = async () => [hidden];
+  let created = 0;
+  api.tabs.create = async () => { created++; return tab; };
+  await run(cmd);
+  assert.equal(created, 1);
+});
+
+test("unloaded and failed documents offer recovery, never a handle or automatic navigation", async () => {
+  const { api, frame, run, call, calls, key } = fixture();
+  const tab = await api.tabs.get();
+  const open = () => run({ op:"open", session:"a", value:tab.url, active:true });
+  const original = await key();
+  api.scripting.executeScript = async () => { throw Error("No script access to an error page"); };
+  const replies = [];
+  for (const state of [{status:"loading"}, {status:"unloaded"}, {status:"complete", discarded:true},
+    {status:"complete", discarded:false}]) {
+    Object.assign(tab, state);
+    frame.errorOccurred = state.discarded === false;
+    const reply = await open();
+    replies.push(reply);
+    assert.doesNotMatch(reply, /\b41-/);
+    if (state.status === "loading") continue;
+    assert.match(reply, /fresh:true/);
+    assert.doesNotMatch(await call("tabs"), /\b41-/);
+    await assert.rejects(call("see", tab.url));
+    await assert.rejects(call("see", original));
+  }
+  assert.notEqual(replies[0], replies[1]);
+  assert.notEqual(replies[0], replies[2]);
+  assert.notEqual(replies[2], replies[3]);
+  assert.equal(calls.length, 0);
+
+  // Unusable matches must not consume the candidate limit.
+  const broken = Array.from({length:11}, (_, i) => ({...tab, id:100+i}));
+  api.tabs.query = async () => [...broken, tab];
+  api.webNavigation.getFrame = async ({tabId}) => ({...frame, errorOccurred:tabId !== tab.id});
+  assert.deepEqual((await open()).match(/\b\d+-[a-f0-9-]+/g), [original]);
+  assert.equal(calls.length, 0);
+});
+
+test("disconnect during lookup cannot dispatch a late open", async () => {
+  const { api, run } = fixture();
+  const tab = await api.tabs.get();
+  tab.status = "complete";
+  const lookup = Promise.withResolvers();
+  api.tabs.query = () => lookup.promise;
+  let created = 0;
+  api.tabs.create = async () => { created++; return tab; };
+  const result = run({ op: "open", session: "a", value: tab.url });
+  run.disconnect();
+  lookup.resolve([]);
+  await assert.rejects(result);
+  assert.equal(created, 0);
+});
+
+test("open does not duplicate loading, pending or concurrently opening URLs", async () => {
+  const { api, run } = fixture();
+  const tab = await api.tabs.get();
+  const cmd = { op: "open", session: "a", value: tab.url };
+  for (const partial of [{ status: "loading" }, { url: "", pendingUrl: tab.url }, { pendingUrl: "https://other.test/" }]) {
+    api.tabs.query = async () => [{ ...tab, status: "complete", ...partial }];
+    assert.doesNotMatch(await run(cmd), /\d+-[a-f0-9-]+/);
+  }
+  tab.status = "complete";
+  api.tabs.query = async () => [];
+  let created = 0;
+  api.tabs.create = async () => { created++; return tab; };
+  const results = await Promise.all([run(cmd), run({ ...cmd, session: "b", value: "https://EXAMPLE.org:443/inbox" })]);
+  assert.equal(created, 1);
+  assert.equal(results.filter(result => /^41-/.test(result)).length, 1);
+});
+
 for (const scenario of [
   "direct", "302", "takeover", "takeover then 302", "unexplained URL", "reload",
   "address bar 302", "route", "missing start", "unreported replacement", "disconnect", "draft",
+  "slow", "slow reload", "late commit",
 ]) {
-  test("open only owns the original navigation: " + scenario, async () => {
+  test("open only owns the original navigation: " + scenario, async t => {
     const { api, run, call, events, frame } = fixture();
     const live = await api.tabs.get();
     const original = live.url, destination = "https://other.test/done";
@@ -59,9 +154,12 @@ for (const scenario of [
       live.url = frame.url = url;
       events.commit({ ...main, url, documentId: frame.documentId, transitionQualifiers });
     };
+    api.tabs.query = async () => [];
     api.tabs.create = async () => {
       // The initial navigation can start before Chrome returns the new tab ID.
+      live.status = "loading";
       if (scenario !== "missing start") start(original);
+      if (scenario.startsWith("slow")) commit(original);
       return { ...live, status: "loading", pendingUrl: original };
     };
     let removed = false;
@@ -87,10 +185,31 @@ for (const scenario of [
     const exec = api.scripting.executeScript;
     api.scripting.executeScript = async options => options.args ? exec(options)
       : [{ documentId: frame.documentId, result: scenario !== "draft" }];
-    const [tab, url] = (await run({ session: "a", op: "open", value: original })).split(" ");
-    assert.equal(url, live.url);
+    const open = () => run({ session: "a", op: "open", value: original });
+    let tab;
+    if (scenario.startsWith("slow") || scenario === "late commit") {
+      t.mock.method(globalThis, "setTimeout", fn => queueMicrotask(fn));
+      api.tabs.get = async () => removed ? null : live;
+      await assert.rejects(open());
+      api.tabs.query = async () => [live];
+      if (scenario === "late commit") commit(original);
+      tab = (await call("tabs")).split(" ")[0];
+      await call("see", tab);
+      await assert.rejects(call("close", tab));
+      if (scenario === "slow reload") {
+        start(original);
+        frame.documentId = "doc2";
+        commit(original);
+      }
+      live.status = "complete";
+      tab = (await call("tabs")).split(" ")[0];
+    } else {
+      const [key, url] = (await open()).split(" ");
+      assert.equal(url, live.url);
+      tab = key;
+    }
     assert.equal(await call("see", tab), "ok");
-    const closable = scenario === "direct" || scenario === "302";
+    const closable = scenario === "direct" || scenario === "302" || scenario === "slow";
     if (closable) assert.equal(await call("close", tab), "Closed.");
     else await assert.rejects(call("close", tab), scenario === "draft" ? /draft/ : /opened by/);
     assert.equal(removed, closable);

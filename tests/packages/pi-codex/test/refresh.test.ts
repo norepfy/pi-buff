@@ -47,7 +47,6 @@ async function setup(t: TestContext) {
 		return { unref() {} };
 	});
 	t.mock.method(globalThis, "clearInterval", () => {});
-	const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 	// Each call is one pi session; all of them share the agent directory, the clock and the backend.
 	const events = createEventBus();
 	const session = (paste?: string) => {
@@ -99,6 +98,18 @@ async function setup(t: TestContext) {
 			closed = true;
 		};
 		t.after(shutdown);
+		const start = async (hasUI = true) => {
+			ctx.hasUI = hasUI;
+			await handlers.get("session_start")({}, ctx);
+			tick = poll;
+		};
+		const turn = () => handlers.get("agent_end")({}, ctx);
+		// The hooks schedule a refresh, not its completion. Wait for a new display, not a fixed delay.
+		const rendered = async (trigger: () => unknown) => {
+			const before = widget;
+			await trigger();
+			await t.waitFor(() => assert.ok(widget && widget !== before, "expected an updated Codex widget"), { interval: 5 });
+		};
 		return {
 			ui,
 			staleReads: () => staleReads,
@@ -113,14 +124,11 @@ async function setup(t: TestContext) {
 			request: (provider = ctx.model.provider, api = ctx.model.api, payload: object = { stream: true }) =>
 				handlers.get("before_provider_request")({ payload }, { model: { ...ctx.model, provider, api } }),
 			notifications, levels,
-			start: async (hasUI = true) => {
-				ctx.hasUI = hasUI;
-				await handlers.get("session_start")({}, ctx);
-				tick = poll;
-				await settle();
-			},
-			turn: async () => { handlers.get("agent_end")({}, ctx); await settle(); },
-			tick: async () => { tick(); await settle(); },
+			start: () => rendered(start),
+			turn: () => rendered(turn),
+			tick: () => rendered(tick),
+			// Raw hooks for headless sessions and deliberately blocked or failed refreshes.
+			trigger: { start, turn },
 			command: (args = "") => commands.get("codex").handler(args, ctx),
 		};
 	};
@@ -152,13 +160,12 @@ test("a refresh finishing after reload leaves the old widget cleared", async t =
 		await gate.promise;
 		return Response.json(url.endsWith("/wham/usage") ? { plan_type: "pro" } : { credits: [] });
 	});
-	await old.start();
+	await old.trigger.start();
 	await t.waitFor(() => assert.equal(app.refreshes(), 1));
 	await old.shutdown();
 	gate.resolve();
 	const next = app.session();
 	await next.start();
-	await t.waitFor(() => assert.ok(next.widget()));
 	assert.equal(old.widget(), undefined);
 	assert.equal(old.staleReads(), 0);
 });
@@ -167,8 +174,8 @@ test("a broken widget update cannot kill background polling", async t => {
 	const app = await setup(t);
 	const s = app.session();
 	const failure = t.mock.method(s.ui, "setWidget", () => { throw new Error("widget unavailable"); });
-	await s.start();
-	assert.equal(failure.mock.callCount(), 1);
+	await s.trigger.start();
+	await t.waitFor(() => assert.equal(failure.mock.callCount(), 1));
 	failure.mock.restore();
 	await s.tick();
 	assert.match(s.widget()![0], /38%/);
@@ -201,6 +208,7 @@ test("Platform login returns before the backend, ignores duplicates and can be c
 			new Promise(resolve => setTimeout(() => resolve("blocked"), 100)),
 		]);
 		assert.equal(result, "returned");
+		await t.waitFor(() => assert.equal(app.refreshes(), 2));
 		assert.deepEqual(s.completions(), ["credits", "fast", "reset"]);
 		s.choose("Keep checking");
 		await s.command("credits");
@@ -210,8 +218,9 @@ test("Platform login returns before the backend, ignores duplicates and can be c
 		assert.match(s.notifications.at(-1)!, /Cancelled/);
 	} finally {
 		release();
-		await s.turn();
 	}
+	// Cancellation releases the in-flight request without publishing a new widget.
+	await t.waitFor(async () => assert.ok(!(await readdir(join(app.dir, "codex"))).includes("usage.lock")));
 	assert.match(s.notifications.at(-1)!, /Cancelled/);
 });
 
@@ -235,7 +244,6 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	});
 	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
 	await s.start();
-	await t.waitFor(() => assert.ok(s.widget()));
 	assert.doesNotMatch(s.widget()![0], /Credit/);
 	await s.command("credits");
 	assert.doesNotMatch(s.widget()![0], /Credit|73\.25/);
@@ -483,7 +491,7 @@ test("another provider's credential update leaves the authorized balance check r
 		const path = join(app.dir, "auth.json");
 		const auth = JSON.parse(await readFile(path, "utf8"));
 		await writeFile(path, JSON.stringify({...auth, other:{access:"refreshed"}}));
-		await first.turn();
+		await first.trigger.turn();
 		assert.ok(!signal.aborted);
 	} finally { read.release(); }
 	await t.waitFor(() => assert.match(first.widget()![0], /\$75/));
@@ -708,7 +716,7 @@ test("open sessions follow speed changes across atomic replacements without poll
 	await a.start();
 	await b.start();
 	await limited.start();
-	await headless.start(false);
+	await headless.trigger.start(false);
 	limited.switchModel("gpt-6.3-astra");
 	const standard = b.widget()![0];
 	const refreshes = app.refreshes();
@@ -746,7 +754,7 @@ test("open sessions follow speed changes across atomic replacements without poll
 test("live settings changes fail closed on malformed, conflicting or deleted config", async t => {
 	const app = await setup(t);
 	const s = app.session();
-	await s.start(false);
+	await s.trigger.start(false);
 	const file = join(app.dir, "codex", "settings.json");
 	for (const invalid of ['{"fast":true}', '{"speed":"unknown"}', '{"speed":"Standard","fast":true}', '{', undefined]) {
 		await writeFile(file, '{"speed":"Fast"}');
@@ -943,8 +951,6 @@ test("sessions share one snapshot instead of each querying the backend", async (
 	const app = await setup(t);
 	const [first, second] = [app.session(), app.session()];
 	await Promise.all([first.start(), second.start()]);
-	// The second session finds the lock held and polls for the first one's snapshot.
-	await new Promise(resolve => setTimeout(resolve, 400));
 	assert.equal(app.refreshes(), 1);
 	assert.match(first.widget()![0], /38%/);
 	assert.match(second.widget()![0], /38%/);
@@ -1289,7 +1295,6 @@ test("the AIHOT reset calendar is shared across sessions and polled every 10 min
 	] });
 	const [first, second] = [app.session(), app.session()];
 	await Promise.all([first.start(), second.start()]);
-	await new Promise(resolve => setTimeout(resolve, 400));
 	// One shared snapshot for every open session: two sessions cost one calendar request.
 	assert.equal(app.aihotHeaders().length, 1);
 	const expected = `reset ${formatResetWindow(from, through)}`;

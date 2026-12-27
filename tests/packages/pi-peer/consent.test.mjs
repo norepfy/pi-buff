@@ -524,12 +524,46 @@ test("a fork or session switch never inherits a name or reapplies the launch fla
   }
 });
 
+test("named peers use their alias alone in confirmations, contacts, messages and replies", async t => {
+  const { a, b, tick } = await setup(t);
+  const named = await a.command("name 小蓝");
+  assert.ok(named.includes("小蓝") && named.trim() !== "小蓝");
+  assert.doesNotMatch(named, /#/);
+
+  const conflict = await a.command("name ＭＡＩＮ");
+  assert.match(conflict, /main/i);
+  assert.doesNotMatch(conflict, /^Error:|#/);
+  assert.equal(a.status, "😎 小蓝");
+  const contacts = await a.command("");
+  assert.equal(contacts, await a.tool({ op: "list" }));
+  assert.doesNotMatch(contacts, /#/);
+  assert.deepEqual(contacts.split("\n").map(line => line.split(" ")[0]).sort(), ["main", "小蓝"]);
+
+  const ask = { op: "ask", name: "MAIN", text: "Review #12345678" };
+  const sent = await a.definition.execute("named", ask);
+  assert.equal(sent.details.to, "main");
+  assert.doesNotMatch(render(a, ask, sent, true), /(?:main|小蓝)#/);
+  await tick();
+  const [request] = b.rows();
+  assert.equal(request.from, "小蓝");
+  assert.equal(request.text, ask.text);
+  const answer = await b.definition.execute("answer", { op: "reply", id: request.replyTo, text: "OK" });
+  assert.equal(answer.details.to, "小蓝");
+  assert.doesNotMatch(answer.content[0].text, /小蓝#/);
+  b.finish();
+  await tick();
+  assert.equal(a.rows()[0].from, "main");
+  assert.equal(a.rows()[0].text, "OK");
+});
+
 test("names are cancellable, completion never offers control commands or modifies text", async t => {
   const { a, b } = await setup(t);
   await assert.rejects(a.tool({ op: "name", name: "guest" }), /Cancelled/);
   assert.equal(a.status, undefined);
   a.agree = true;
-  await a.tool({ op: "name", name: "guest" });
+  const confirmation = await a.tool({ op: "name", name: "guest" });
+  assert.ok(confirmation.includes("guest") && confirmation.trim() !== "guest");
+  assert.doesNotMatch(confirmation, /#/);
   assert.equal(a.status, "😎 guest");
   assert.equal(b.status, "😎 main");
   assert.deepEqual(b.complete("na").map(r => r.value), ["name "]);
@@ -541,7 +575,7 @@ test("names are cancellable, completion never offers control commands or modifie
   assert.deepEqual(help.match(/\/peer[^—]+/g).map(s => s.trim()), ["/peer", "/peer name <alias>", "/peer leave"]);
   for (const op of ["list", "tell main hello", "ask main hello", "inbox", "sent", "read", "reply", "decline", "help", "clean"])
     assert.equal(await a.command(op), help);
-  assert.match(await a.command(""), /main#/);
+  assert.ok((await a.command("")).split("\n").includes("main"));
   for (const op of ["inbox", "sent", "read", "decline", "allow", "permit", "revoke", "auto", "handle", "wait"])
     await assert.rejects(a.tool({ op }), /Unknown peer operation/);
 });

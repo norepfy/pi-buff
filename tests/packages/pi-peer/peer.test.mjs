@@ -171,7 +171,8 @@ test("two live processes racing for a released name have exactly one winner", { 
     c.send("go");
     return result.then(([r]) => r);
   }));
-  assert.deepEqual([...results].sort(), ["Peer name already taken.", "won"]);
+  assert.equal(results.filter(r => r === "won").length, 1);
+  assert.match(results.find(r => r !== "won"), /Bob/);
   assert.equal(a.lookup("Bob").owner, ["x", "y"][results.indexOf("won")]);
 });
 

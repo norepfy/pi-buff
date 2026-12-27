@@ -117,7 +117,7 @@ class Terminal:
 
     def start(self, name):
         self.submit("private-" + name, "fixture-response")
-        self.submit("/peer name " + name, name + "#")
+        self.submit("/peer name " + name, "😎 " + name)
 
     def stop(self):
         self.pi.kill()
@@ -303,7 +303,8 @@ class PeerTerminal(unittest.TestCase):
         second.submit("/peer name Alice", "😎 Alice")
         original = Terminal(self, "one", "--session", first.path)
         self.assertEqual(original.path, first.path)
-        listing = original.submit("/peer", "Alice#")
+        listing = original.submit("/peer", "Alice")
+        self.assertNotIn("Alice#", listing)
         self.assertNotIn("Warning:", original.ready + listing)
         self.assertNotIn("(you)", listing)
         second.submit("/peer", "(you)")
@@ -379,7 +380,7 @@ class PeerTerminal(unittest.TestCase):
         recipient.wait("/peer name ")
         self.assertFalse((self.home / ".pi/agent/pi-peer/mail.db").exists())
         recipient.submit("Alice", "😎 Alice")
-        sender.submit("/peer", "Alice#")
+        self.assertNotIn("Alice#", sender.submit("/peer", "Alice"))
         sender.submit("/peer ask Alice outdated", "List online peers")
         self.assertEqual(self.rows("SELECT * FROM mail"), [])
         sender.send(self, "Alice", "any news?")

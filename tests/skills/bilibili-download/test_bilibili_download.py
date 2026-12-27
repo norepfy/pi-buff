@@ -178,8 +178,8 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(self.output.read_bytes(), MP4)
             self.output.unlink()
 
-    def test_rejects_wrong_total_unknown_total_and_short_body(self):
-        for body, header in ((MP4, RANGE + "0"), (MP4, RANGE.split("/")[0] + "/*"), (MP4[:-1], RANGE)):
+    def test_rejects_inconsistent_range_or_body_size(self):
+        for body, header in ((MP4, RANGE + "0"), (MP4, RANGE.split("/")[0] + "/*"), (MP4[:-1], RANGE), (MP4 + b'x', RANGE)):
             with self.subTest(header=header):
                 self.urlopen.side_effect = lambda *a, **kw: Response(body, header)
                 with self.assertRaises(module.DownloadError):
@@ -216,6 +216,16 @@ class DownloadTests(unittest.TestCase):
         self.urlopen.side_effect = [Response(json.dumps({"code": -101, "message": "请登录"}).encode())]
         self.assertIn("请登录", self.cli("av12345")["error"])
         self.assertEqual(self.urlopen.call_count, 1)
+
+    def test_api_failures_never_echo_private_details(self):
+        pages = {"code": 0, "data": self.pages}
+        denial = {"code": -101, "message": "Cookie: demo=private https://cdn.example/media?sign=private"}
+        for replies in ([denial], [pages, denial]):
+            with self.subTest(requests=len(replies)):
+                self.urlopen.side_effect = [Response(json.dumps(reply).encode()) for reply in replies]
+                error = self.cli("av12345")["error"]
+                self.assertNotIn("private", error)
+                self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_denial_stops_queued_chunks(self):
         self.urlopen.side_effect = HTTPError(self.urls[0], 403, "denied", {}, None)

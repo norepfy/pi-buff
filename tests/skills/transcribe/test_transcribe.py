@@ -3,6 +3,7 @@ import json
 import importlib.machinery
 import importlib.util
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -274,7 +275,7 @@ class CheckpointTests(unittest.TestCase):
                 module.parse_args()
         self.assertEqual(error.exception.code, 2)
 
-    def invoke_main(self, directory, output, side_effect, extra=()):
+    def invoke_main(self, directory, output, side_effect, extra=(), *, extract=None):
         provider = Path(directory) / "provider.py"
         provider.write_text("# offline mock provider\\n", encoding="utf-8")
         video = Path(directory) / "video.mp4"
@@ -305,7 +306,7 @@ class CheckpointTests(unittest.TestCase):
             patch.object(module, "DEFAULT_PROVIDER_PATH", provider),
             patch.object(module, "provider_path", return_value=provider),
             patch.object(module, "resolve_libopus", return_value="mock-libopus"),
-            patch.object(module, "extract_pcm", return_value=b"\0" * (24 * module.PCM_BYTES_PER_SECOND)),
+            patch.object(module, "extract_pcm", side_effect=extract, return_value=b"\0" * (24 * module.PCM_BYTES_PER_SECOND)),
             patch.object(module, "transcribe_segment", side_effect=side_effect) as transcribe,
             patch.object(module.time, "sleep", return_value=None),
             patch.object(sys, "argv", argv),
@@ -314,6 +315,16 @@ class CheckpointTests(unittest.TestCase):
         ):
             result = module.main()
         return result, stdout.getvalue(), stderr.getvalue(), transcribe.call_count
+
+    def test_nonfinite_options_never_send_audio(self):
+        for flag in ("--ffmpeg-timeout", "--finish-grace", "--pace-factor",
+                     "--retry-backoff-seconds", "--retry-backoff-max-seconds"):
+            for value in ("nan", "inf"):
+                with self.subTest(flag=flag, value=value), tempfile.TemporaryDirectory() as d:
+                    output = Path(d) / "draft.txt"
+                    result, _, _, calls = self.invoke_main(d, output, ["a", "b", "c"], (flag, value))
+                    self.assertEqual((result, calls), (1, 0))
+                    self.assertFalse(output.exists())
 
     def test_busy_provider_refuses_a_second_job_without_changing_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -513,6 +524,67 @@ class CheckpointTests(unittest.TestCase):
             )
             self.assertIn("发现 checkpoint", second_result[1])
             self.assertFalse(Path(str(output) + ".part").exists())
+
+    def test_source_replaced_during_decode_is_not_sent_or_checkpointed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "video.txt"
+            checkpoint = Path(str(output) + ".checkpoint.json")
+            checkpoint.write_text("previous progress")
+
+            def replace_during_decode(media, *args, **kwargs):
+                replacement = media.with_name("other.mp4")
+                replacement.write_bytes(b"other content")
+                stamp = media.stat().st_mtime_ns
+                os.utime(replacement, ns=(stamp, stamp))
+                replacement.replace(media)
+                return b"\0" * module.PCM_BYTES_PER_SECOND
+
+            result, _, _, calls = self.invoke_main(
+                directory, output, ["新素材"], ("--from-scratch",), extract=replace_during_decode
+            )
+            self.assertEqual((result, calls), (1, 0))
+            self.assertEqual(checkpoint.read_text(), "previous progress")
+            self.assertFalse(output.exists())
+
+    def test_source_replaced_during_recognition_stops_before_next_send_or_publication(self):
+        for change_at in (1, 3):
+            with self.subTest(segment=change_at), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "video.txt"
+                output.write_text("校对稿")
+                media = Path(directory) / "video.mp4"
+                backup = Path(directory) / "original.mp4"
+                segments = iter(range(1, 4))
+
+                def recognize(*args, **kwargs):
+                    if next(segments) == change_at:
+                        replacement = Path(directory) / "other.mp4"
+                        replacement.write_bytes(b"other content")
+                        media.rename(backup)
+                        replacement.replace(media)
+                    return "旧素材"
+
+                result, _, _, calls = self.invoke_main(directory, output, recognize, ("--from-scratch",))
+                self.assertEqual((result, calls), (1, change_at))
+                self.assertEqual(output.read_text(), "校对稿")
+                result, _, _, calls = self.invoke_main(directory, output, [])
+                self.assertEqual((result, calls), (1, 0))
+
+                backup.replace(media)
+                result, _, _, calls = self.invoke_main(directory, output, ["续写"] * 3)
+                self.assertEqual((result, calls), (0, 3 - change_at))
+
+    def test_unreadable_checkpoint_stops_before_sending_or_overwriting(self):
+        for data in (b"[]", b"\xff", b"{"):
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "video.txt"
+                output.write_text("校对稿")
+                checkpoint = output.with_suffix(".txt.checkpoint.json")
+                checkpoint.write_bytes(data)
+                result, _, error, calls = self.invoke_main(directory, output, [])
+                self.assertEqual((result, calls), (1, 0))
+                self.assertIn(str(checkpoint), error)
+                self.assertEqual(checkpoint.read_bytes(), data)
+                self.assertEqual(output.read_text(), "校对稿")
 
     def test_source_or_config_change_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

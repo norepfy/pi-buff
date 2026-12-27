@@ -59,10 +59,6 @@ def read_response(urls, headers, read, *, offset=0, timeout=30):
     raise DownloadError(f"请求失败: {error}")
 
 
-def request_json(url: str, headers: dict[str, str]) -> dict:
-    return read_response([url], headers, json.load)
-
-
 def identify_video(value: str) -> tuple[str, str]:
     hosts = ("bilibili.com", "www.bilibili.com", "m.bilibili.com")
     if value.partition("/")[0].lower() in hosts:
@@ -87,25 +83,29 @@ def identify_video(value: str) -> tuple[str, str]:
     return "aid", match[2]
 
 
-def api_headers(page_url: str) -> dict[str, str]:
-    return {
+def api_data(url: str, page_url: str, cookie: str | None, action: str) -> list | dict:
+    headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/json, text/plain, */*",
         "Referer": page_url,
         "Origin": "https://www.bilibili.com",
     }
+    if cookie:
+        headers["Cookie"] = cookie
+    payload = read_response([url], headers, json.load)
+    code = payload.get("code")
+    if code != 0 or not payload.get("data"):
+        # API messages may echo credentials or signed URLs.
+        reason = "请登录有访问权限的账号" if code == -101 else "请检查视频和访问权限"
+        status = f"（API {code}）" if isinstance(code, int) else ""
+        raise DownloadError(f"{action}失败{status}: {reason}")
+    return payload["data"]
 
 
 def get_pages(video_kind: str, video_id: str, page_url: str, cookie: str | None) -> list[dict]:
     query = {video_kind: video_id}
     url = "https://api.bilibili.com/x/player/pagelist?" + urlencode(query)
-    headers = api_headers(page_url)
-    if cookie:
-        headers["Cookie"] = cookie
-    payload = request_json(url, headers)
-    if payload.get("code") != 0 or not payload.get("data"):
-        raise DownloadError(f"获取分 P 信息失败: {payload.get('message') or payload.get('code')}")
-    return payload["data"]
+    return api_data(url, page_url, cookie, "获取分 P 信息")
 
 
 def get_playurl(video_kind: str, video_id: str, cid: int, quality: int, page_url: str, cookie: str | None) -> dict:
@@ -119,13 +119,7 @@ def get_playurl(video_kind: str, video_id: str, cid: int, quality: int, page_url
         "platform": "html5",
     }
     url = "https://api.bilibili.com/x/player/playurl?" + urlencode(query)
-    headers = api_headers(page_url)
-    if cookie:
-        headers["Cookie"] = cookie
-    payload = request_json(url, headers)
-    if payload.get("code") != 0 or not payload.get("data"):
-        raise DownloadError(f"获取视频地址失败: {payload.get('message') or payload.get('code')}")
-    return payload["data"]
+    return api_data(url, page_url, cookie, "获取视频地址")
 
 
 def safe_filename(value: str, fallback: str, max_bytes: int = 255) -> str:
@@ -231,7 +225,7 @@ def download_parallel(
             if response.headers.get("Content-Range", "").strip() != f"bytes {start}-{end}/{size}":
                 raise DownloadError("CDN 返回了错误的 Content-Range")
             length = end - start + 1
-            data = response.read(length)
+            data = response.read(length + 1)
             if len(data) != length:
                 raise DownloadError(f"分片长度不符: 需要 {length}，实际 {len(data)}")
             return data
@@ -297,7 +291,7 @@ class ArgumentParser(argparse.ArgumentParser):
 
 
 def parse_args() -> argparse.Namespace:
-    parser = ArgumentParser(description="下载可访问的 Bilibili 视频（并行 Range 请求）")
+    parser = ArgumentParser(description="下载可访问的 Bilibili 视频（仅单段渐进式 MP4，不合并 DASH 或多段流）")
     parser.add_argument("url", help="Bilibili 视频 URL、BV 号或 AV 号")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help=f"输出目录（默认: {DEFAULT_OUTPUT_DIR}）")
     parser.add_argument("--output", type=Path, help="输出文件路径；指定后覆盖 --output-dir 和自动文件名")

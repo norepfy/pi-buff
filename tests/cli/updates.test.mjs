@@ -152,10 +152,10 @@ test("install confirmation needs explicit approval before installing or trusting
   assert.equal(readFileSync(env.PI_LOG, "utf8"), `install --local --approve ${source}\n`);
 });
 
-for (const flags of [[], ["--all"]]) {
+for (const flags of [[], ["--all"], ["--project"], ["--project", "--all"]]) {
   test(`interactive ${["update", ...flags].join(" ")} preselects skills and packages but not prompts`, async t => {
     const { keys, git, checkout, upstream, skill, prompt, env } = fixture(t);
-    await keys(["update", "--project", ...flags], "Select updates to apply", "\r");
+    await keys(["update", ...flags], "Select updates to apply", "\r");
     assert.equal(readFileSync(skill, "utf8"), "new");
     assert.equal(readFileSync(prompt, "utf8"), "old");
     assert.equal(git(checkout, "rev-parse", "HEAD"), git(upstream, "rev-parse", "HEAD"));

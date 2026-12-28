@@ -19,11 +19,11 @@ npm test --prefix packages
 - Python tests for `pi-footer` and `pi-wake`: `python3 -m unittest discover -s tests`.
 - Feishu/Lark tests use mocked events, `herdr`, and workers—they never contact real accounts or models.
 
-## Publishing pi-buff-search
+## Publishing one npm package
 
-Run [Publish pi-buff-search](https://github.com/norepfy/pi-buff/actions/workflows/publish-search.yml) manually for a dry run only. After verifying both installation scopes and pushing the tested submodule pointer to `main`, push a tag on that **pi-buff** commit matching the package version, e.g. `pi-search-v0.1.10`. This publishes the verified archive, not the current tip of the extension repository. No other package is released.
+Manually dispatch [Publish npm package](https://github.com/norepfy/pi-buff/actions/workflows/publish.yml) to preview all nine archives without publishing. After installation checks and green main CI, push a tag on the exact tested **pi-buff** commit. Use the directory name (or `pibuff` for the CLI) and the stable package version: `pi-search-v0.1.10`, `pibuff-v0.4.9`, etc. Push tags individually. Only that package is released. The staged extension manifest links to the pinned submodule in the publishing repository for provenance.
 
-npm trusted publisher: GitHub Actions, `norepfy/pi-buff`, `publish-search.yml`, environment `npm-pi-search`, direct publish enabled. Restrict that environment to tags matching `pi-search-v*`. No npm write token is required. Only the staged manifest points to the publishing repository and subdirectory for provenance.
+Each npm package needs a GitHub Actions trusted publisher for `norepfy/pi-buff`, `publish.yml`, with direct publish allowed. Use separate environments: `npm-pi-search` only permits tags matching `pi-search-v*`, `npm-pibuff` only `pibuff-v*`, etc. No npm write token is needed. Configure new publishers shortly before the first release; npm limits initial validation to two days.
 
 ## Local history and paired comparisons
 

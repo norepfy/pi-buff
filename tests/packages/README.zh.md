@@ -19,11 +19,11 @@ npm test --prefix packages
 - `pi-footer` 和 `pi-wake` 的 Python 测试：`python3 -m unittest discover -s tests`。
 - 飞书测试使用模拟事件、`herdr` 和 Worker，不连接真实飞书账号或模型。
 
-## 发布 pi-buff-search
+## 独立发布 npm 包
 
-手动运行 [Publish pi-buff-search](https://github.com/norepfy/pi-buff/actions/workflows/publish-search.yml) 只会预演。按要求完成双安装验收并把已验证的子模块指针推到 `main` 后，在 **pi-buff 主仓库** 对应提交上推送与包版本一致的标签，如 `pi-search-v0.1.10`。只发布通过检查的归档，不跟随扩展仓库分支最新提交，不发布其他包。
+手动运行 [Publish npm package](https://github.com/norepfy/pi-buff/actions/workflows/publish.yml) 预演全部九个包，不实际发布。安装验收和主分支 CI 通过后，在已验证的 **pi-buff 主仓库** 提交上逐个推送标签。用扩展目录名或 CLI 名加稳定版本号，例如 `pi-search-v0.1.10`、`pibuff-v0.4.9`。每个标签只发布对应包。扩展归档的仓库元数据指向主仓库锁定的子模块以支持来源证明。
 
-npm 可信发布者：GitHub Actions，仓库 `norepfy/pi-buff`，工作流文件 `publish-search.yml`，环境 `npm-pi-search`，允许直接发布。该环境只允许 `pi-search-v*` 标签部署，无需 npm 写入令牌。仅打包时将仓库元数据指向执行发布的主仓库及子目录，以支持来源证明。
+每个 npm 包的 GitHub Actions 可信发布者使用 `norepfy/pi-buff`、`publish.yml`，允许直接发布。各用独立环境：`npm-pi-search` 只允许 `pi-search-v*` 标签，`npm-pibuff` 只允许 `pibuff-v*`，其余类推。无需 npm 写入令牌。新授权需在两天内完成首次发布验证，因此请在有待发版本时再配置。
 
 ## 真实会话和对照
 

@@ -1,5 +1,9 @@
 name: Extension checks
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['pibuff-v*', 'pi-*-v*']
+  pull_request:
 permissions:
   contents: read
 jobs:

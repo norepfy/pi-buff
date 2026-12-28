@@ -152,25 +152,28 @@ test("install confirmation needs explicit approval before installing or trusting
   assert.equal(readFileSync(env.PI_LOG, "utf8"), `install --local --approve ${source}\n`);
 });
 
-test("interactive updates require selecting items, even with an explicit filter", async t => {
-  const { keys, git, checkout, settings, skill, prompt, env } = fixture(t);
-  const head = git(checkout, "rev-parse", "HEAD");
-  const original = readFileSync(settings, "utf8");
-  const args = ["update", "--project", "--package", "demo"];
-  for (const selection of [["update", "--project"], args]) {
-    await keys(selection, "Select updates to apply", "\r\r");
-    assert.equal(git(checkout, "rev-parse", "HEAD"), head);
-    assert.equal(readFileSync(settings, "utf8"), original);
-    assert.equal(readFileSync(skill, "utf8"), "old");
+for (const flags of [[], ["--all"]]) {
+  test(`interactive ${["update", ...flags].join(" ")} preselects skills and packages but not prompts`, async t => {
+    const { keys, git, checkout, upstream, skill, prompt, env } = fixture(t);
+    await keys(["update", "--project", ...flags], "Select updates to apply", "\r");
+    assert.equal(readFileSync(skill, "utf8"), "new");
     assert.equal(readFileSync(prompt, "utf8"), "old");
-    assert.ok(!existsSync(env.PI_LOG));
-  }
+    assert.equal(git(checkout, "rev-parse", "HEAD"), git(upstream, "rev-parse", "HEAD"));
+    assert.equal(readFileSync(env.PI_LOG, "utf8"), `update --approve ${source}\n`);
+  });
+}
 
-  await keys(args, "Select updates to apply", " \r");
-  assert.notEqual(git(checkout, "rev-parse", "HEAD"), head);
-  assert.equal(readFileSync(env.PI_LOG, "utf8"), `update --approve ${source}\n`);
+test("interactive updates allow deselecting the last item and preselect explicit prompts", async t => {
+  const { keys, git, checkout, skill, prompt, env } = fixture(t);
+  const head = git(checkout, "rev-parse", "HEAD");
+  await keys(["update", "--project", "--package", "demo"], "Select updates to apply", " \r");
+  assert.equal(git(checkout, "rev-parse", "HEAD"), head);
+  assert.ok(!existsSync(env.PI_LOG));
+
+  await keys(["update", "--project", "--prompt", "demo"], "Select updates to apply", "\r");
+  assert.equal(readFileSync(prompt, "utf8"), "new");
   assert.equal(readFileSync(skill, "utf8"), "old");
-  assert.equal(readFileSync(prompt, "utf8"), "old");
+  assert.ok(!existsSync(env.PI_LOG));
 });
 
 function cachedFixture(t) {

@@ -42,7 +42,7 @@ Choose a scope, confirm, then run `/reload` in Pi. Delegation needs Herdr or Ter
 
 - **Paths:** Skills → `.agents/skills/` or `~/.agents/skills/`. Prompts & extensions → `.pi/` or `~/.pi/agent/` (override: `PI_CODING_AGENT_DIR`).
 - **Examples:** `npx pibuff --help` · `npx pibuff@latest check` · `npx pibuff@latest update`
-- **Interactive:** Install and uninstall confirmation defaults to No. No updates are selected by default.
+- **Interactive:** Install and uninstall confirmation defaults to No. `update` preselects pending skill and extension updates, but not prompts unless specified with `--prompt`. Press Space to toggle items or Enter to apply the selection immediately.
 - **Non-TTY:** `update` needs `-y`; installs need `-p`/`--project` or `-g`/`--global`, `-y`, and selectors.
 - **Scopes & updates:** `check` is read-only. `update` checks first and lists only available or interrupted updates. Both scan Project and Global unless narrowed with `-p`, `-g`, or selectors.
 - **Pinned CLI vs upstream:** Even `--help` refreshes the catalog via Git. Pinning `pibuff` pins the CLI, not resources. If refresh fails, the CLI warns and uses a verified local cache, skipping prompt updates. Without a usable cache it reports an error.

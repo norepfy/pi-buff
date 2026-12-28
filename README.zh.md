@@ -42,7 +42,7 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 - **路径：** 技能 → `.agents/skills/` 或 `~/.agents/skills/`；提示词与扩展 → `.pi/` 或 `~/.pi/agent/`（可用 `PI_CODING_AGENT_DIR` 覆盖）。
 - **常用：** `npx pibuff --help` · `npx pibuff@latest check` · `npx pibuff@latest update`
-- **交互模式：** 安装和卸载确认默认选「否」，更新列表默认不勾选任何项。
+- **交互模式：** 安装和卸载确认默认选「否」。`update` 默认勾选待更新的技能和扩展，不勾选提示词（除非指定 `--prompt`）。按空格调整选择，按 Enter 直接更新勾选项。
 - **无交互终端：** `update` 需加 `-y`；安装另需 `-p`/`--project` 或 `-g`/`--global`、`-y` 和资源参数。
 - **范围与更新：** `check` 只读。`update` 先检查，默认只列有更新或中断的资源。两者默认扫描 Project 与 Global，可用 `-p`/`-g` 或参数缩小范围。
 - **固定 CLI vs 上游：** 连 `--help` 都会通过 Git 刷新目录。固定 `pibuff` 只锁 CLI，不锁资源。刷新失败时会提示并使用已验证的本地缓存，跳过提示词更新；没有可用缓存则报错。

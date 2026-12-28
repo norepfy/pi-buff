@@ -175,6 +175,7 @@ async function manageUpdates({ options, catalog, scopeResults, progress }, inter
         label: targets.length > 1 ? `[${entry.scope.label}] ${entry.label}` : entry.label,
         hint: entry.hint,
       })),
+      initialValues: explicit ? pending : pending.filter(entry => entry.item.kind !== "prompts"),
       required: false,
     });
     if (isCancel(chosen)) return out.cancel("Cancelled.");

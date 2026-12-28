@@ -108,7 +108,7 @@ class WakeDeliveryTests(unittest.TestCase):
     def test_detached_command_wakes_once_after_completion(self):
         self.start("agent_before_settle")
         cli = WAKE / "skills/pi-wake/scripts/pi-wake"
-        result = subprocess.check_output([str(cli), "watch", "--background", "--label", "job",
+        result = subprocess.check_output([str(cli), "watch", "--background", "--label", "构建 v2.0 🚀",
                                           "--", "sh", "-c", "exit 9"],
                                          env=dict(self.env, PI_WAKE_SESSION_ID=self.session), timeout=5)
         task = json.loads(result)
@@ -117,6 +117,7 @@ class WakeDeliveryTests(unittest.TestCase):
         event, = (self.home / "cache/pi-wake/inbox" / self.session).glob("*.json")
         self.assertEqual(event.stem, task["id"])
         self.assertEqual(json.loads(event.read_text())["kind"], "exit_9")
+        self.assertEqual(json.loads(event.read_text())["source"], "构建 v2.0 🚀")
         (self.home / "release").touch()
         self.wait_for(lambda: not event.exists())
         self.assertEqual(self.messages(), ["pi-wake"])

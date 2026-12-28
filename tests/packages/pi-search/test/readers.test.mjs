@@ -1,4 +1,6 @@
 import test from "node:test";
+import dns from "node:dns/promises";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { readPage } from "../../../../packages/pi-search/src/page.mjs";
 
@@ -35,6 +37,33 @@ test("GitHub, query strings and disabled readers cannot reach hosted extractors"
     );
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("public exceptions apply to the exact URL, never a host, another query, or a disabled reader", async (t) => {
+  const lookup = t.mock.method(dns, "lookup", async () => [{address:"93.184.216.34", family:4}]);
+  syncBuiltinESMExports();
+  t.after(() => { lookup.mock.restore(); syncBuiltinESMExports(); });
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response("Public article"));
+  const publicUrls = [url + "?page=2", "https://github.com/a/b"];
+  const settings = { read: ["jina"], publicUrls };
+  for (const target of publicUrls) {
+    assert.match(await readPage({url:target + "#intro"}, settings), /Public article/);
+    await assert.rejects(readPage({url:target, reader:"keenable"}, settings), /not enabled/);
+    await assert.rejects(readPage({url:target}, {...settings, read:[]}), /No applicable/);
+  }
+  for (const target of [url + "?page=2&token=private", "https://github.com/a/private"]) {
+    await assert.rejects(readPage({url:target, reader:"jina", publicUrls:[target]}, settings), /No applicable/);
+  }
+  assert.deepEqual(fetch.mock.calls.map(c => c.arguments[0]), publicUrls.map(u => "https://r.jina.ai/" + u));
+});
+
+test("a real document is not an interstitial just because it starts with the same words", async () => {
+  const prose = "Just a moment: a guide to clock synchronization.";
+  for (const page of [prose, {html: "<html><body><main>" + prose + "</main></body></html>"}]) {
+    const body = await readPage({url}, {read:["http"]}, null, async () => page);
+    assert.ok(body.includes(prose));
+  }
+  await assert.rejects(readPage({url}, {read:["http"]}, null, async () => "Just a moment..."), /no readable content/);
 });
 
 test("Exa fetch uses anonymous MCP, not Exa API credentials", async (t) => {

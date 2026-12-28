@@ -864,27 +864,37 @@ test("a retry and a tool call do not seal the current response", async t => {
   assert.deepEqual(a.rows().map(r => r.text), ["checking", "ready"]);
 });
 
-test("a managed follow-up cannot inherit a peer's permissions or start a new dialogue", async t => {
+test("a managed follow-up after a peer answer uses its own permission and return path before settlement", async t => {
   const { a, b, session, tick } = await setup(t);
-  const checks = [];
+  const checks = [], answers = [];
+  let allowed = false;
   const s = await session("remote", true, () => ({
-    signal: new AbortController().signal, authorize: async preview => { checks.push(preview); },
-    defer: () => async () => {},
+    signal: new AbortController().signal, authorize: async preview => {
+      checks.push(preview);
+      if (!allowed) throw Error("revoked");
+    },
+    defer: () => async answer => answers.push(answer),
   }));
   await a.tool({ op: "ask", name: "remote", text: "hello" });
   await tick();
   s.answer("public");
   s.start({ role: "custom", customType: "managed-input" });
   const ask = () => s.tool({ op: "ask", name: "main", text: "private" });
-  await assert.rejects(ask);
+  await assert.rejects(ask, /revoked/);
   await tick();
   assert.equal(b.turns.length, 0);
-  s.finish("done");
+  assert.equal(a.rows()[0].text, "public");
+  allowed = true;
   s.start({ role: "custom", customType: "managed-input" });
   await ask();
+  s.finish("sent");
   await tick();
   assert.deepEqual(checks, [undefined, undefined]);
-  assert.equal(b.turns.length, 1);
+  assert.equal(b.rows()[0].text, "private");
+  b.finish("private result");
+  await tick();
+  assert.deepEqual(answers, ["private result"]);
+  assert.equal(a.turns.length, 1);
 });
 
 for (const change of ["trust", "mode", "file"]) {

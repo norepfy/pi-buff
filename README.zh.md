@@ -17,7 +17,7 @@
 
 > 读 `GOAL.md`，让 Claude 实现功能，同时请 agy 编写测试。查收结果后逐项核验，补齐遗漏并复验。
 
-**在手机上**，管理员可以私聊飞书机器人：「让 super 每小时把进展发到这里，直到任务完成。」
+**在手机上**，在有权限的私聊里发给飞书机器人，或在群里 @ 它：「让 super 每小时把进展发到这里，直到任务完成。」
 
 ## 快速开始
 
@@ -81,13 +81,13 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 ## 进展如何回到飞书
 
-飞书管理员私聊通过 `pi-peer` 把请求交给 `super`。`pi-wake` 每小时唤醒 `super`，它在原话题回报进展。飞书会话再用 `lark_reply` 把这份汇报发回原私聊。子任务完成也能唤醒 `super` 查收结果，但通知本身不会转发给用户。
+飞书会话通过 `pi-peer` 把请求交给 `super`。`pi-wake` 每小时唤醒 `super`，它在原话题回报进展。飞书会话再用 `lark_reply` 把这份汇报发回原聊天。子任务完成也能唤醒 `super` 查收结果，但通知本身不会转发给用户。
 
 <a name="session-entry"></a>
 <details>
 <summary>受管会话入口：<code>pi:session-entry</code></summary>
 
-`pi-lark` 在管理员私聊中提供此事件，`pi-peer` 可以使用遵守同一约定的其他可信入口。本机互发消息和机器人正常回复各自独立。
+`pi-lark` 在获授权的私聊和群聊中提供此事件。个人授权和整群授权均有效，只有管理员可更改授权或项目推送目标。`pi-peer` 可以使用遵守同一约定的其他可信入口。本机互发消息和机器人正常回复各自独立。
 
 - **绑定。** 宿主启动 Pi 前设置 `PI_SESSION_ENTRY=managed`。提供方在每次 `session_start` 时调用 `pi.events.emit("pi:session-entry", { ctx, current })`。使用方按 `ctx.sessionManager` 匹配，不要求加载顺序。受管会话（包括受委派的 Pi 子会话）没有匹配入口时不能使用 Peer，不回退到本机权限。
 - **核验权限。** 异步操作前调用 `current()`，没有当前请求时抛错。返回对象提供取消信号 `signal`。在该对象上调用 `await authorize(preview?, signal?)` 复核权限。仅在需要本人确认时（如更改 Peer 名称）传入预览文本。拒绝、取消或请求变化后不得执行。

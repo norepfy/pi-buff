@@ -76,7 +76,10 @@ test("direct access denial still stops an explicit remote reader", async (t) => 
     return new EventEmitter();
   });
   const remote = t.mock.method(globalThis, "fetch", async () => new Response("unexpected"));
-  await assert.rejects(readPage({ url, reader: "jina" }, config, null, pageCache(), session(t)), /Access denied/);
+  for (const target of [url, url + "?page=2"]) {
+    const settings = { ...config, publicUrls: [target] };
+    await assert.rejects(readPage({ url: target, reader: "jina" }, settings, null, pageCache(), session(t)), /Access denied/);
+  }
   assert.equal(remote.mock.callCount(), 0);
 });
 
@@ -86,6 +89,8 @@ test("sensitive, opted-out and non-storable reads produce no file", async (t) =>
   const direct = async () => body;
   for (const target of [url + "?token=secret", "https://raw.githubusercontent.com/owner/repo/main/file"])
     await readPage({ url: target }, config, null, direct, files);
+  const shared = url + "?page=2";
+  await readPage({ url: shared }, { ...config, publicUrls: [shared] }, null, direct, files);
   await readPage({ url }, { ...config, spillToFile: false }, null, direct, files);
   const cache = pageCache(async (_, signal, depth, policy) => {
     policy.ttl = 0;

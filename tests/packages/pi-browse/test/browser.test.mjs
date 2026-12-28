@@ -538,6 +538,24 @@ test("a filtered unrelated read cannot clear an action fence",async()=>{
   await run({...cmd,op:"fill",value:"a"});
 });
 
+test("a foreign beacon does not lock this document for either session", async () => {
+  for (const statusCode of [403, 429]) {
+    const {key, call, events, run} = fixture();
+    const tab = await key();
+    await call("see", tab);
+    const e = {tabId:41, documentId:"doc1", type:"ping", requestId:"beacon",
+      method:"POST", url:"https://other.test/metrics"};
+    events.start(e);
+    events.done({...e, statusCode});
+    assert.match(await call("net", tab), new RegExp("POST " + statusCode));
+    await call("fill", tab);
+    const other = await key("b");
+    await call("see", other, "b");
+    await call("scroll", other, "b");
+    run.assertReloadable();
+  }
+});
+
 test("cross-origin API POST denial and document HTTP 429 both stop writes",async()=>{
   for(const main of [false,true]) {
     const {events,key,call}=fixture();

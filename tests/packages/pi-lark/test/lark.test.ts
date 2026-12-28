@@ -408,6 +408,27 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     await send("本群的集体权限关掉吧"); await confirm("deny-group", room);
     assert.equal(await send("work", [], "ou_other"), 0);
 
+    const both = [member, bob.id.open_id];
+    await send("撤销 @_user_10 和 @_user_2 的权限", [bob, alice]);
+    const cancelBatch = await prompt("deny-user");
+    await cancelBatch.click(owner, room, 1);
+    assert.equal((await cancelBatch.result).ok, false);
+    assert.deepEqual((await current()).allowlist, [member]);
+    for (const [operation, text, expected] of [
+      ["allow-user", "请给 @_user_10 和 @_user_2 开权限", both],
+      ["deny-user", "请撤销 @_user_10 和 @_user_2 的权限", []],
+    ] as const) {
+      await send(text, [bob, alice]);
+      const batch = await prompt(operation);
+      for (const id of both) assert.ok(JSON.stringify(batch.card).includes(id));
+      await batch.click();
+      assert.equal((await batch.result).ok, true);
+      assert.deepEqual((await current()).allowlist, expected);
+      for (const id of both) assert.equal(await send("work", [], id, "oc_dm"), expected.length ? 1 : 0);
+      assert.equal(await send("work", [], "ou_other"), 0);
+    }
+    await send("授权 @_user_10", [alice]); await confirm("allow-user", member);
+
     const typed = "ou_User-123";
     await send("Allow " + typed); await confirm("allow-user", typed);
     assert.equal(await send("work", [], typed, "oc_dm"), 1);
@@ -423,7 +444,7 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     assert.equal((await propose("set-here")).ok, false);
     await send("以后通知发到这个群", [], owner, room, { parent_id: "om_quote" });
     assert.equal((await propose("set-here")).ok, false);
-    await send("请给 @_user_10 和 @_user_2 开权限", [bob, alice]);
+    await send("请给 @_user_10 和 @_user_2 开权限", [bob, alice], member);
     assert.equal((await propose("allow-user")).ok, false);
     await send("请给 @_user_10 开权限", [alice]);
     assert.equal((await propose("allow-group")).ok, false);

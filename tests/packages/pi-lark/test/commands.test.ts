@@ -137,7 +137,7 @@ test("/new cuts the admin DM reply path without moving or cancelling an explicit
     await bot.drain();
     assert.deepEqual(reset, ["ou_admin"]);
     const reply = await bot.handleWorkerRequest("ou_admin", {
-      action: "admin-dm", senderId: "ou_admin", chatId: "chat_ou_admin", replyText: "old result",
+      action: "entry", senderId: "ou_admin", chatId: "chat_ou_admin", replyText: "old result",
     });
     assert(!reply.ok);
     assert(!transport.sent.includes("old result"));

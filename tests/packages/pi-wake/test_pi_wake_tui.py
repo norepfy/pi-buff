@@ -134,8 +134,8 @@ class WakeTerminalTests(unittest.TestCase):
     def test_manage_timers(self):
         os.write(self.master, b"/wake\r")
         self.wait_for("No timers, running tasks or pending events")
-        once = self.wake("after", "600", "--label", "build")["job"]
-        self.wait_for("build in 10m")
+        once = self.wake("after", "600", "--label", "构建 v2.0")["job"]
+        self.wait_for("构建 v2.0 in 10m")
         recurring = self.wake("every", "300", "--label", "lint")["job"]
         self.wait_for("2 · next in 5m")
         os.write(self.master, b"/wake\r")
@@ -159,7 +159,7 @@ class WakeTerminalTests(unittest.TestCase):
         os.write(self.master, b"\r")
         self.wait_for(recurring["id"])
         os.write(self.master, b"\x1b[B\r")
-        self.wait_for("Cancelled · lint", "build in 10m")
+        self.wait_for("Cancelled · lint", "构建 v2.0 in 10m")
         self.assertEqual(self.wake("list")["jobs"], [once])
 
         self.wake("cancel", once["id"])

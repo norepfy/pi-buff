@@ -13,19 +13,23 @@ function resolve(operation: string, managementText?: string, mentionedUsers: str
   return resolveManagement(message, operation);
 }
 
-test("a user operation needs a single verified mention or complete open_id in eligible text", () => {
-  assert.deepEqual(resolve("allow-user", "@user", [alice]), { action: "allow", scope: "user", id: alice });
-  assert.deepEqual(resolve("deny-user", "@user", [bob]), { action: "deny", scope: "user", id: bob });
+test("a user operation covers exactly the verified mentions or complete open IDs", () => {
+  assert.deepEqual(resolve("allow-user", "@user", [alice]), { action: "allow", scope: "user", ids: [alice] });
+  assert.deepEqual(resolve("deny-user", "@user", [bob]), { action: "deny", scope: "user", ids: [bob] });
+  assert.deepEqual(resolve("allow-user", "@user and @user", [alice, bob]), { action: "allow", scope: "user", ids: [alice, bob] });
+  assert.deepEqual(resolve("deny-user", alice + " " + bob), { action: "deny", scope: "user", ids: [alice, bob] });
+  assert.equal(resolve("allow-user", "@user @user", [alice, alice]), undefined);
+  assert.equal(resolve("allow-user", "@user @user", [alice, "oc_group"]), undefined);
   for (const users of [[], [alice, bob], [alice, alice], ["oc_group"]]) {
     assert.equal(resolve("allow-user", "@user", users), undefined);
   }
   for (const input of [undefined, "", "@user @user", "@Alice", "@user " + bob, "no placeholder"]) {
     assert.equal(resolve("allow-user", input, [alice]), undefined, input);
   }
-  assert.deepEqual(resolve("allow-user", `Grant access to ${alice}`, [], "p2p"), { action: "allow", scope: "user", id: alice });
-  assert.deepEqual(resolve("deny-user", `deny ${bob} access`), { action: "deny", scope: "user", id: bob });
+  assert.deepEqual(resolve("allow-user", `Grant access to ${alice}`, [], "p2p"), { action: "allow", scope: "user", ids: [alice] });
+  assert.deepEqual(resolve("deny-user", `deny ${bob} access`), { action: "deny", scope: "user", ids: [bob] });
   for (const id of ["oc_other123", "on_other123", "OU_other123", "ou_", "ou_a", "ou_abcdef/def",
-    "ou_" + "a".repeat(121), alice + " " + bob, "https://example.org/" + bob]) {
+    "ou_" + "a".repeat(121), alice + " oc_other123", alice + " https://example.org/" + bob, "https://example.org/" + bob]) {
     assert.equal(resolve("allow-user", `allow ${id}`), undefined, id);
   }
 });

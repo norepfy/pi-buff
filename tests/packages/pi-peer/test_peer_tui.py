@@ -532,42 +532,31 @@ else:
                     return row
                 self.assertNotIn(row["type"], ("request", "done"), row)
 
-        for chat, user in [("group", "admin"), ("p2p", "guest")]:
-            with self.subTest(chat=chat):
-                restricted, sock, stream = worker()
-                self.assertNotIn("peer", [cmd for cmd, _ in restricted.commands()])
-                receive("ready")
-                self.calls[chat] = dict(op="tell", name="Alice", text="blocked")
-                send(type="prompt", id=chat, text="provider-call-" + chat,
-                     sender=dict(userId=user, chatId=chat, chatType=chat))
-                receive("accepted")
-                receive("done")
-                receive("release")
-                self.assertEqual(self.requests[-1]["messages"][-1]["tool_call_id"], "call-" + chat)
-                self.assertNotIn("peer", [t["function"]["name"] for t in self.requests[-1]["tools"]])
-                self.assertEqual(self.rows("SELECT * FROM mail"), [])
-                restricted.stop()
-
-        self.env["PI_LARK_ADMIN_DM"] = "1"
         remote, sock, stream = worker("--session", saved.path)
         self.assertCountEqual(remote.commands(), expected)
         self.assertEqual(receive("hello")["token"], "test")
         receive("ready")
 
-        def begin(key, request, preview=None, allow=True):
+        def begin(key, request, preview=None, allow=True, user="guest", chat="group"):
             self.calls[key] = request
             done = f"tool-finished-{len(self.requests) + 2}"
             send(type="prompt", id=key, text="provider-call-" + key,
-                 sender=dict(userId="admin", chatId="dm", chatType="p2p"))
+                 sender=dict(userId=user, chatId="room" if chat == "group" else "dm", chatType=chat))
             receive("accepted")
             auth = receive("request")
-            self.assertEqual((auth["action"], auth["deliveryId"]), ("admin-dm", key))
+            self.assertEqual((auth["action"], auth["deliveryId"]), ("entry", key))
             if preview:
                 self.assertIn(preview, auth["preview"])
             else:
                 self.assertNotIn("preview", auth)
             send(type="response", id=auth["id"], ok=allow, text="cancelled")
             return done
+
+        for chat, user in [("group", "member"), ("group", "admin")]:
+            remote.wait(begin("list_" + user, dict(op="list"), user=user, chat=chat))
+            receive("done")
+            receive("release")
+            self.assertIn("Alice", str(self.requests[-1]["messages"][-1]["content"]))
 
         def name(key, alias, allow=True):
             remote.wait(begin(key, dict(op="name", name=alias), alias, allow))
@@ -601,6 +590,13 @@ else:
         ask("followup", "remaining work", thread=thread)
         remote.submit("provider-call-direct", "reported-reply-status")
         self.assertFalse(select.select([sock], [], [], 0.3)[0])
+        remote.stop()
+        remote, sock, stream = worker()
+        receive("ready")
+        remote.wait(begin("guestdm", dict(op="tell", name="B", text="from guest"), chat="p2p"))
+        receive("done")
+        receive("release")
+        self.assertIn(("from guest",), self.rows("SELECT body FROM mail"))
 
     def test_unrelated_worker_variable_and_extension_flag_do_not_hide_peer(self):
         self.env["PI_UNRELATED_WORKER"] = "1"

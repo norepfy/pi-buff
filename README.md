@@ -17,7 +17,7 @@
 
 > Read `GOAL.md`. Have Claude implement the changes while agy writes the tests. Check both results against each requirement, fix any gaps, and retest.
 
-**On your phone**, DM the Lark bot as its admin: “Have super send progress here every hour until the work is done.”
+**On your phone**, DM the Lark bot or @mention it in a group where you have access: “Have super send progress here every hour until the work is done.”
 
 ## Quick start
 
@@ -81,13 +81,13 @@ Single skill: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skil
 
 ## How updates reach Lark
 
-The admin DM session sends your request to `super` through `pi-peer`. Every hour, `pi-wake` wakes `super` to report on the same thread. The Lark session sends that update to the original DM with `lark_reply`. Task completion can also wake `super` to collect results, but the notification itself is not forwarded.
+The Lark session sends your request to `super` through `pi-peer`. Every hour, `pi-wake` wakes `super` to report on the same thread. The Lark session sends that update to the original chat with `lark_reply`. Task completion can also wake `super` to collect results, but the notification itself is not forwarded.
 
 <a name="session-entry"></a>
 <details>
 <summary>Managed sessions: <code>pi:session-entry</code></summary>
 
-`pi-lark` offers this event for admin DMs. `pi-peer` can use any trusted provider that follows the same contract. Local peer messaging and ordinary bot replies work independently.
+`pi-lark` offers this event in authorized DMs and groups. Access follows the sender’s individual or group grant; only the admin can change access and the project push target. `pi-peer` can use any trusted provider that follows the same contract. Local peer messaging and ordinary bot replies work independently.
 
 - **Bind.** The host sets `PI_SESSION_ENTRY=managed` before launching Pi. On each `session_start`, the provider calls `pi.events.emit("pi:session-entry", { ctx, current })`. Match by `ctx.sessionManager` in either load order. Without a matching event, managed sessions (including delegated Pi sessions) have no peer access. They never fall back to local privileges.
 - **Check access.** Call `current()` before any asynchronous work. It throws outside a live request. The returned object exposes a cancellation `signal`. Call `await authorize(preview?, signal?)` on it to recheck access. Include a preview only when the action requires explicit approval, such as changing a peer name. Do not act after rejection, cancellation or a request change.

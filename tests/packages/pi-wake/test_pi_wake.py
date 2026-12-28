@@ -145,8 +145,15 @@ class PiWakeTests(unittest.TestCase):
                 payload = self.run_cli("every", value, expect_ok=False)
                 self.assertFalse(payload["ok"])
 
+    def test_unicode_labels_round_trip_without_becoming_paths(self):
+        for label in ["测试完成", "café / v2.0", "🚀" * 64]:
+            job = self.run_cli("after", "5", "--label", label)["job"]
+            self.assertEqual(job["label"], label)
+            self.assertEqual(self.run_cli("list")["jobs"], [job])
+            self.run_cli("cancel", job["id"])
+
     def test_rejects_invalid_labels(self):
-        for label in ["", "has space", "a/b", "x" * 65, "é", "a.b"]:
+        for label in ["", "   ", "line\nbreak", "a\x1bb", "x" * 65, "a\u202eb", "a\u2028b"]:
             with self.subTest(label=label):
                 payload = self.run_cli("after", "2", "--label", label, expect_ok=False)
                 self.assertFalse(payload["ok"])

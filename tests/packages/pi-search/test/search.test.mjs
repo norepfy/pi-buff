@@ -24,6 +24,12 @@ test("scopes persist, including disabled-all; malformed settings cannot enable d
   save(path, { search: ["keenable"], width: 1 });
   assert.deepEqual(load(path).search, ["keenable"]);
   assert.equal(load(path).width, 1);
+  save(path, { publicUrls: ["https://example.org/?page=2#heading"] });
+  assert.deepEqual(load(path).publicUrls, ["https://example.org/?page=2"]);
+  for (const publicUrls of ["https://example.org/", ["not a URL"], ["https://user:secret@example.org/"]]) {
+    save(path, {publicUrls});
+    assert.throws(() => load(path), /^Error: Invalid search\/settings\.json/);
+  }
   save(path, { search: [], read: [] });
   assert.equal(statSync(join(dir, "search")).mode & 0o777, 0o700);
   assert.equal(statSync(path).mode & 0o777, 0o600);
@@ -228,7 +234,7 @@ test("private targets never reach hosted readers", async (t) => {
     "file:///etc/passwd",
   ]) {
     await assert.rejects(
-      readPage({ url }, { ...config, read: ["http", "jina", "keenable"] }),
+      readPage({ url }, { ...config, read: ["http", "jina", "keenable"], publicUrls: [url] }),
       /Invalid or non-public/,
     );
   }

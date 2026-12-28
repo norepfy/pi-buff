@@ -59,9 +59,9 @@ if (process.argv[2] === "--child") {
         send({ type: "done", text: JSON.stringify(message.sender) });
         continue;
       }
-      if (message.text === "WORKSPACE" || message.text === "ADMIN-DM") {
+      if (message.text === "WORKSPACE" || message.text === "ENTRY") {
         const request = { type: "request", action: message.text.toLowerCase(), senderId: "ou_admin", chatId: "fake",
-          preview: config.env.PI_LARK_ADMIN_DM ?? "disabled", args: ["docs", "--help"] };
+          preview: "confirm", args: ["docs", "--help"] };
         send({ ...request, id: "forged", deliveryId: "unknown" });
         send({ ...request, id: "real", deliveryId: message.id });
         send({ type: "release", id: message.id });

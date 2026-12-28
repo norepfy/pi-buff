@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { Check } from "typebox/value";
 import workerExtension from "../../../../packages/pi-lark/src/worker-extension.ts";
 
-async function harness(t: TestContext, options: { fail?: boolean; brand?: string; admin?: boolean; select?: (title: string, choices: string[], options: { signal?: AbortSignal; blockedKind: string }) => Promise<string | undefined> } = {}) {
-  const keys = ["PI_LARK_SOCKET", "PI_LARK_RUN_ID", "PI_LARK_TOKEN", "PI_LARK_WORKER", "PI_LARK_BRAND", "PI_LARK_ADMIN_DM", "PI_SESSION_ENTRY"];
+async function harness(t: TestContext, options: { fail?: boolean; brand?: string; select?: (title: string, choices: string[], options: { signal?: AbortSignal; blockedKind: string }) => Promise<string | undefined> } = {}) {
+  const keys = ["PI_LARK_SOCKET", "PI_LARK_RUN_ID", "PI_LARK_TOKEN", "PI_LARK_WORKER", "PI_LARK_BRAND", "PI_SESSION_ENTRY"];
   const old = keys.map((key) => process.env[key]);
   const root = await mkdtemp(join(tmpdir(), "pi-lark-worker-test-"));
   let peer: Socket | undefined;
@@ -38,7 +38,6 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   keys.forEach((key) => delete process.env[key]);
   Object.assign(process.env, { PI_LARK_SOCKET: path, PI_LARK_RUN_ID: "run", PI_LARK_TOKEN: "token" });
   if (options.brand) process.env.PI_LARK_BRAND = options.brand;
-  if (options.admin) process.env.PI_LARK_ADMIN_DM = "1";
   const bridges = new Map<string, any>();
   const prompts: { message: any; options: any }[] = [];
   const statuses = new Map<string, string | undefined>();
@@ -76,7 +75,7 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
 
 test("busy Pi accepts successive follow-ups without waiting for any answer, even with a dialog open", { timeout: 3000 }, async (t) => {
   const h = await harness(t); h.emit("ui_prompt_start");
-  assert(!h.bridges.has("pi:session-entry"));
+  assert.throws(() => h.bridges.get("pi:session-entry").current(), /active Lark message/);
   for (const id of ["first", "second", "/not-a-command"]) {
     h.send({ type: "prompt", id, text: id });
     assert.deepEqual(await h.until("accepted"), { type: "accepted", id });
@@ -88,14 +87,15 @@ test("busy Pi accepts successive follow-ups without waiting for any answer, even
 });
 
 test("a generic entry binds access to one input and hands off only the final output", async t => {
-  const h = await harness(t, { admin: true });
+  const h = await harness(t);
   const entry = h.bridges.get("pi:session-entry");
-  assert.throws(() => entry.current(), /admin DM/);
+  assert.throws(() => entry.current(), /active Lark message/);
   h.send({ type: "prompt", id: "d1", text: "question\n\nQuote:\nnot the user", sender: { userId: "owner", chatId: "dm", chatType: "p2p" } });
   await h.until("accepted"); h.start();
   const origin = entry.current();
   const check = origin.authorize();
   const auth = await h.until("request");
+  assert.equal(auth.action, "entry");
   assert.equal(auth.deliveryId, "d1");
   assert.equal(auth.preview, undefined);
   h.send({ type: "response", id: auth.id, ok: true });
@@ -119,7 +119,7 @@ test("a generic entry binds access to one input and hands off only the final out
 });
 
 test("an entrance receipt stays on its own live turn, never a local or a later reply", async t => {
-  const h = await harness(t, { admin: true });
+  const h = await harness(t);
   const entry = h.bridges.get("pi:session-entry");
   const sender = { userId: "owner", chatId: "dm", chatType: "p2p" };
   h.send({ type: "prompt", id: "turn", text: "again", sender });
@@ -138,7 +138,7 @@ test("an entrance receipt stays on its own live turn, never a local or a later r
 });
 
 test("a custom message cannot switch a local turn to automatic forwarding, even with old reply metadata", async t => {
-  const h = await harness(t, { admin: true });
+  const h = await harness(t);
   for (const steer of [false, true]) {
     h.emit("message_start", { message: { role: "user", content: "local" } });
     if (steer) h.emit("message_start", { message: { role: "assistant" } });
@@ -152,13 +152,15 @@ test("a custom message cannot switch a local turn to automatic forwarding, even 
 
 test("background continuations cannot inherit a completed Lark turn", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
-  assert.equal(h.bridges.size, 0);
-  h.send({ type: "prompt", id: "first", text: "question" }); await h.until("accepted"); h.start();
+  const entry = h.bridges.get("pi:session-entry");
+  h.send({ type: "prompt", id: "first", text: "question", sender: { userId: "member", chatId: "room", chatType: "group" } }); await h.until("accepted"); h.start();
   h.emit("tool_execution_start", { toolName: "subagent" }); await h.until("progress");
   h.emit("message_end", { message: { role: "custom", customType: "subagent_result", content: "private payload" } });
   h.finish("final answer");
   assert.deepEqual(await h.until("done"), { type: "done", text: "final answer", error: false });
-  h.emit("before_agent_start", { prompt: "background continuation" }); h.finish("later answer");
+  h.emit("before_agent_start", { prompt: "background continuation" });
+  assert.throws(() => entry.current(), /active Lark message/);
+  h.finish("later answer");
   // The next accepted remote input acts as an IPC barrier.
   h.send({ type: "prompt", id: "next", text: "next question" }); await h.until("accepted"); h.start();
   h.finish("next answer"); assert.equal((await h.until("done")).text, "next answer");

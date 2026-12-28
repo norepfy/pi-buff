@@ -391,6 +391,14 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   const last = fresh.split(" ")[0];
   assert.match(await call("see", last, {}, "fresh"), /City/);
   const fourth = (await chrome.pages()).find(p=>p.url===base+"/four").targetId;
+  const metrics = createServer((_, res) => res.writeHead(403).end()).listen(0, "127.0.0.1");
+  t.after(() => metrics.close());
+  await once(metrics, "listening");
+  await chrome.evaluate(fourth, `navigator.sendBeacon('http://127.0.0.1:${metrics.address().port}/metrics', 'ping')`);
+  await until(async () => (await call("net",last,{},"fresh")).includes("403"), "beacon denial");
+  const form = await call("see", last, {}, "fresh");
+  await call("fill", last, {ref:ref(form,"City"), value:"Berlin"}, "fresh");
+  assert.equal(await chrome.evaluate(fourth,"city.value"), "Berlin");
   await chrome.evaluate(fourth,"fetch('/slow-down').then(r=>r.status)");
   await until(async()=> (await call("net",last,{},"fresh")).includes("429"),"real 429");
   assert.match(await call("see",last,{},"fresh"),/STOP: HTTP 429/);

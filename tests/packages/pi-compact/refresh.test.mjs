@@ -107,8 +107,28 @@ test("a broken cut or replacement on resume cannot expose the original", async (
     if (type === "compaction") entry.firstKeptEntryId = "missing";
     else entry.replacement = {};
     const resumed = SessionManager.inMemory(undefined, undefined, entries);
-    assert.deepEqual(await dispatch()(resumed), [user("kept")]);
+    const result = await dispatch()(resumed);
+    assert.deepEqual(result.at(-1), user("kept"));
+    assert.doesNotMatch(JSON.stringify(result), /secret/);
+    if (type === "compaction") assert.equal(result.length, 1);
+    else assert.match(result[0]?.summary ?? "", /unavailable|missing|incomplete/i);
   }
+});
+
+test("one damaged archived edit does not erase unrelated work or restore any old version", async () => {
+  const sm = SessionManager.inMemory();
+  const id = sm.appendMessage(user("original secret"));
+  sm.appendContextEdit(id, {content: "previous secret"});
+  sm.appendMessage(user("Keep the build report for task 42"));
+  compact(sm, null);
+  sm.appendContextEdit(id, null);
+  const entries = structuredClone([sm.getHeader(), ...sm.getEntries()]);
+  entries.at(-1).replacement = {content: [{type:"text", text:"broken secret"}, null]};
+  const resumed = SessionManager.inMemory(undefined, undefined, entries);
+  const result = await dispatch()(resumed);
+  assert.match(result[0]?.summary ?? "", /task 42/);
+  assert.match(result[0].summary, /unavailable|missing|incomplete/i);
+  assert.doesNotMatch(JSON.stringify(result), /secret/);
 });
 
 test("unusable budget or failed rebuild never falls back to stale evidence", async () => {

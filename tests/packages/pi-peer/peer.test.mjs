@@ -162,16 +162,21 @@ test("a resume racing a new registration in another process has exactly one winn
   const owners = ["b", "y"];
   const children = owners.map(owner => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", `
-      import {Mailbox} from ${JSON.stringify(url)};
+      import {databaseBusy, Mailbox} from ${JSON.stringify(url)};
       const owner = process.argv[2];
       let box;
-      process.on("message", () => {
+      const run = () => {
         try {
-          box = new Mailbox(process.argv[1], owner);
+          if (!box) box = new Mailbox(process.argv[1], owner);
           if (owner !== "b") box.name("Bob");
           process.send(box.self()?.name === "Bob" ? "won" : box.notice);
-        } catch (e) { process.send(e.message); }
-      });
+        } catch (e) {
+          // Startup retries a busy open, as the extension's initialize does.
+          if (databaseBusy(e)) return setTimeout(run, 50);
+          process.send(e.message);
+        }
+      };
+      process.on("message", run);
       process.send("ready");
     `, dir, owner], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
     t.after(() => child.kill());

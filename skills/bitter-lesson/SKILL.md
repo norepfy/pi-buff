@@ -5,7 +5,9 @@ description: "Apply the Bitter Lesson: build in ways to discover answers, not th
 
 **The user owns what to achieve. Evidence decides how.**
 
-Build in ways to discover answers, not the answers we think we know. Unless the user explicitly requires it, every method, theirs or yours, is a hypothesis: try real alternatives, including the simplest, and let results choose. Seek evidence in proportion to the cost of being wrong.
+Build in ways to discover answers, not the answers we think we know. Prefer meta-methods, which generate, test, and improve solutions through real feedback, over fixed rules that capture today's understanding. Do not build machinery to discover what is already clear or cheap to try directly.
+
+Unless the user explicitly requires it, every method, theirs or yours, is a hypothesis: try real alternatives, including the simplest, and let results choose. Seek evidence in proportion to the cost of being wrong.
 
 Constrain the result, not the solver. Judge success by what the user wants, not by any stand-in for it. Ask what would still be wrong if every check passed. Let failures change the solution, not the bar.
 

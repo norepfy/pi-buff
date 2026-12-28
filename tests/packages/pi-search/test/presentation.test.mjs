@@ -135,33 +135,58 @@ test("ordinary metadata and inert lookalikes do not prompt a mobile read", async
   assert.equal(await readPage({ url }, config, null, page), "[http] " + url + "\n42");
 });
 
-test("an empty mobile article points to the same response's body without disclosing it", async (t) => {
-  const visible = `<html><meta name="format-detection" content="telephone=no">
-    <head><title>Not evidence</title><script>const state = {"author":"Decoy"};</script></head>
-    <body><div>Published by Lee at 2014-04-17 21:14</div><p>Last edited 2022-05-11 17:02</p></body></html>`;
-  const get = origin(t, u => ({ body: u.pathname === "/post" ? visible :
-    '<html><body><p hidden>Secret</p><template>Unpublished</template><script>render()</script></body></html>' }));
-  const remote = t.mock.method(globalThis, "fetch", async () => {
-    throw Error("unexpected");
+test("HTML with omitted or misplaced head and body tags is read locally", async (t) => {
+  let body;
+  const get = origin(t, () => ({ body }));
+  const remote = t.mock.method(globalThis, "fetch", async () => { throw Error("unexpected"); });
+  for (body of [
+    "<!doctype html><title>Notes</title><p>First fact<p>Second fact",
+    "<!doctype html><html lang=en><meta charset=utf-8><title>Notes</title><body><p>First fact<p>Second fact",
+    "<html><meta name=x><head><title>Notes</title><script>const decoy = 1;</script></head><body><p>First fact</p><p>Second fact</p></body></html>",
+    "<html><head><title>Notes</title></head><p>First fact</p><p>Second fact</p></html>",
+    "<body><p>First fact</p><p>Second fact</p></body>",
+    "<p>First fact</p><p>Second fact</p>",
+  ]) for (const mobile of [false, true]) {
+    const text = await readPage({ url, mobile }, config, null, pageCache());
+    assert.match(text, /First fact\s+Second fact/, body);
+    assert.doesNotMatch(text, /decoy|NotesFirst/);
+  }
+  body = "<html><body><p hidden>Secret</p><template>Unpublished</template><script>render()</script></body></html>";
+  await assert.rejects(readPage({ url, mobile: true }, config, null, pageCache()), error => {
+    assert.match(error.message, /no readable content/);
+    assert.doesNotMatch(error.message, /Secret|Unpublished/);
+    return true;
+  });
+  assert.equal(get.mock.callCount(), 13);
+  assert.equal(remote.mock.callCount(), 0);
+});
+
+test("links resolve against the final page or its base and reuse the same response", async (t) => {
+  const get = origin(t, u => u.pathname === "/post" ? { status: 302, headers: { location: "/docs/index" } } : {
+    body: (u.pathname === "/based" ? '<base href="/v2/">' : "") + `<main><a href="guide?a=1&amp;b=2#top">Guide</a>
+      <a href="https://other.example/x">Other</a> <a href="javascript:run()">Run</a>
+      <a href="mailto:a@b.example">Mail</a> <a href="http://[bad">Broken</a>
+      <a href="/file?access_token=PRIVATE">Signed</a></main><footer><a href="/about">About</a></footer>`,
   });
   const cache = pageCache();
-  await assert.rejects(readPage({ url, mobile: true }, config, null, cache), error => {
-    assert.match(error.message, /no readable content.*mobile: true, body: true/);
-    assert.doesNotMatch(error.message, /Lee|Decoy|21:14/);
-    return true;
-  });
-  assert.equal(get.mock.callCount(), 1);
-  const body = await readPage({ url, mobile: true, body: true }, config, null, cache);
-  assert.match(body, /Published by Lee at 2014-04-17 21:14\nLast edited 2022-05-11 17:02/);
-  assert.doesNotMatch(body, /Decoy|Not evidence/);
-  assert.equal(get.mock.callCount(), 1);
-  await assert.rejects(readPage({ url: url + "/empty", mobile: true }, config, null, cache), error => {
-    assert.match(error.message, /no readable content/);
-    assert.doesNotMatch(error.message, /body: true|Secret|Unpublished/);
-    return true;
-  });
-  assert.equal(get.mock.callCount(), 2);
-  assert.equal(remote.mock.callCount(), 0);
+  const read = params => readPage({ url, ...params }, config, null, cache);
+  assert.doesNotMatch(await read(), /guide\?a|other\.example/);
+  const text = await read({ links: true });
+  assert.ok(text.includes("Guide <https://93.184.216.34/docs/guide?a=1&b=2#top>"), text);
+  assert.ok(text.includes("Other <https://other.example/x>") && text.includes("About <https://93.184.216.34/about>"));
+  assert.match(text, /Run[^<]*Mail[^<]*Broken[^<]*Signed/);
+  assert.doesNotMatch(text, /PRIVATE|javascript:|mailto:/);
+  assert.doesNotMatch(await read({ body: true }), /other\.example/);
+  assert.equal(get.mock.callCount(), 2); // Redirect and page, shared across views.
+  assert.match(await read({ url: "https://93.184.216.34/based", links: true }), /Guide <https:\/\/93\.184\.216\.34\/v2\/guide/);
+  await assert.rejects(read({ links: true, reader: "jina" }), /direct HTTP/);
+  await assert.rejects(read({ links: true, recordId: "b" }), /not both/);
+});
+
+test("a redirect loop is reported as one and stops", async (t) => {
+  const get = origin(t, () => ({ status: 302, headers: { location: "/again" } }));
+  await assert.rejects(readPage({ url }, { read: ["http"] }, null, pageCache()), /too many redirects/);
+  assert.equal(get.mock.callCount(), 5);
 });
 
 test("the registered tool can recover a reply with a share URL without disclosing the token", async (t) => {

@@ -267,7 +267,8 @@ async function run(arm, task, round) {
     // Codex is for the benchmark agent only. Do not let Access reuse it for search.
     json("web-search", { webSearch: { allowedProviders: ["exa", "parallel-mcp", "keenable", "duckduckgo"] } });
   } else {
-    json("pi-search", {
+    mkdirSync(join(cwd, "search"));
+    json("search/settings", {
       search: ["keenable"],
       ...(final ? { read: ["http", "jina"] } : readers ? {} : { read: ["gh", "http"] }),
     });

@@ -19,6 +19,12 @@ npm test --prefix packages
 - `pi-footer` 和 `pi-wake` 的 Python 测试：`python3 -m unittest discover -s tests`。
 - 飞书测试使用模拟事件、`herdr` 和 Worker，不连接真实飞书账号或模型。
 
+## 发布 pi-buff-search
+
+手动运行 [Publish pi-buff-search](https://github.com/norepfy/pi-buff/actions/workflows/publish-search.yml) 只会预演。按要求完成双安装验收并把已验证的子模块指针推到 `main` 后，在 **pi-buff 主仓库** 对应提交上推送与包版本一致的标签，如 `pi-search-v0.1.10`。只发布通过检查的归档，不跟随扩展仓库分支最新提交，不发布其他包。
+
+npm 可信发布者：GitHub Actions，仓库 `norepfy/pi-buff`，工作流文件 `publish-search.yml`，环境 `npm-pi-search`，允许直接发布。该环境只允许 `pi-search-v*` 标签部署，无需 npm 写入令牌。仅打包时将仓库元数据指向执行发布的主仓库及子目录，以支持来源证明。
+
 ## 真实会话和对照
 
 用本机历史定位真实问题，历史只读，不将原文件、会话片段、项目名、路径或标识符写进仓库或发给模型。要复测模型决策，用虚构数据在隔离的新会话里重建任务，让模型自己选操作，核对产物、实际收件人和副作用。脚本化回复只验收投递、权限、中断等机制。

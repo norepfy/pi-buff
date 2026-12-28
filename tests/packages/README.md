@@ -19,6 +19,12 @@ npm test --prefix packages
 - Python tests for `pi-footer` and `pi-wake`: `python3 -m unittest discover -s tests`.
 - Feishu/Lark tests use mocked events, `herdr`, and workers—they never contact real accounts or models.
 
+## Publishing pi-buff-search
+
+Run [Publish pi-buff-search](https://github.com/norepfy/pi-buff/actions/workflows/publish-search.yml) manually for a dry run only. After verifying both installation scopes and pushing the tested submodule pointer to `main`, push a tag on that **pi-buff** commit matching the package version, e.g. `pi-search-v0.1.10`. This publishes the verified archive, not the current tip of the extension repository. No other package is released.
+
+npm trusted publisher: GitHub Actions, `norepfy/pi-buff`, `publish-search.yml`, environment `npm-pi-search`, direct publish enabled. Restrict that environment to tags matching `pi-search-v*`. No npm write token is required. Only the staged manifest points to the publishing repository and subdirectory for provenance.
+
 ## Local history and paired comparisons
 
 Use read-only local history to find real problems. Keep files, excerpts, project names, paths and IDs out of the repository and out of model requests. For decisions, recreate the task with fictional data in a fresh isolated session, let the model choose its actions and inspect artifacts, actual recipients and side effects. Scripted replies test mechanics such as routing, permissions or cancellation.

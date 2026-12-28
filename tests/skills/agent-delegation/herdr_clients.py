@@ -204,15 +204,15 @@ def exercise(kind):
         if not ok:
             raise RuntimeError(f"{kind}: {detail}")
 
-    refusal = run("run", "--user-requested", "--kind", kind, "--task", "QuotaProbe-" + uuid4().hex, code=1)
+    refusal = run("run", "--authorized", "session", "--kind", kind, "--task", "QuotaProbe-" + uuid4().hex, code=1)
     reason = "quota_exhausted" if kind == "codex" else "insufficient_balance"
     check(refusal["status"] == "failed" and refusal["reason"] == reason and refusal["cleanup"] == "closed"
           and "private loopback error" not in json.dumps(refusal), "wrong refusal or cleanup")
     check(all(p["pane_id"] != refusal["pane"] for p in herdr("pane", "list")["panes"]), "refused pane left open")
-    job = run("run", "--user-requested", "--kind", kind, "--task", "Verify-" + uuid4().hex)
+    job = run("run", "--authorized", "session", "--kind", kind, "--task", "Verify-" + uuid4().hex)
     check(job["cleanup"] == "closed" and job["result"] == "first-ok", "first turn or cleanup failed")
     check(all(p["pane_id"] != job["pane"] for p in herdr("pane", "list")["panes"]), "pane left after return")
-    job = run("run", "--user-requested", "--kind", kind, "--keep", "--async", "--task", "First-" + uuid4().hex)
+    job = run("run", "--authorized", "session", "--kind", kind, "--keep", "--async", "--task", "First-" + uuid4().hex)
     pane = job["pane"]
     try:
         deadline = time.monotonic() + 30

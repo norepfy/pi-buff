@@ -248,7 +248,7 @@ def exercise(root, url):
             assert "Tern" in help_text and "tern COMMAND --help" in help_text
             unsupported = call("run", "--kind", "unknown", "--task", "unsupported", code=1)
             assert unsupported["reference"] == "references/tern.md" and "pane" not in unsupported
-            assert call("run", "--kind", "claude", "--task", "blocked", code=1)["reason"] == "user_request_required"
+            assert call("run", "--kind", "claude", "--task", "blocked", code=1)["reason"] == "authorization_required"
             caller["PI_SESSION_ID"] = str(uuid4())
             assert call("run", "--task", "blocked", code=1)["reason"] == "pi_session_required"
             caller["PI_SESSION_ID"] = sid

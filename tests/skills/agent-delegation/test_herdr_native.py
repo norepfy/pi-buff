@@ -248,7 +248,7 @@ class NativeTests(unittest.TestCase):
 
     def call(self, *args, code=0):
         if args[0] == "run" and "thirdparty" not in args:
-            args = ("run", "--user-requested", *args[1:])
+            args = ("run", "--authorized", "session", *args[1:])
         p = subprocess.run([self.hd, *args], text=True, capture_output=True, timeout=50, **self.options)
         answer = json.loads(p.stdout)
         reason = answer.get("reason") if isinstance(answer, dict) else None
@@ -310,8 +310,8 @@ class NativeTests(unittest.TestCase):
                 return p.returncode, json.loads(p.stdout)
 
             code, denial = invoke()
-            self.assertEqual((code, denial.get("reason")), (1, "user_request_required"))
-            code, child = invoke("--user-requested")
+            self.assertEqual((code, denial.get("reason")), (1, "authorization_required"))
+            code, child = invoke("--authorized", "session")
             self.assertEqual(code, 0, child.get("reason"))
             self.assertEqual(child["status"], "result_candidate")
             self.assertEqual(child["cleanup"], "closed")
@@ -327,7 +327,7 @@ class NativeTests(unittest.TestCase):
 
     def test_killed_dispatcher_and_replay(self):
         label = "kill-" + uuid4().hex[:8]
-        with subprocess.Popen([self.hd, "run", "--user-requested", "--kind", "claude", "--label", label, "--task", label],
+        with subprocess.Popen([self.hd, "run", "--authorized", "session", "--kind", "claude", "--label", label, "--task", label],
                               stdout=subprocess.DEVNULL, start_new_session=True, **self.options) as proc:
             try:
                 def working():
@@ -411,7 +411,7 @@ class NativeTests(unittest.TestCase):
         pointer.write_text(json.dumps(saved))
         self.assertEqual(self.call("ask", third["receipt"], "--task", follow, code=1)["reason"], "receipt_expired")
         self.call("revoke", "--kind", "claude")
-        self.assertEqual(self.call("ask", other["receipt"], "--task", follow, code=1)["reason"], "user_request_required")
+        self.assertEqual(self.call("ask", other["receipt"], "--task", follow, code=1)["reason"], "authorization_required")
 
     def test_agy_resumes_the_same_conversation_without_keep(self):
         self.options["cwd"] = self.agy_cwd

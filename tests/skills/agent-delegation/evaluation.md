@@ -17,6 +17,27 @@ One point each, 12 per pair. Command checks used tokenized arguments and an offl
 
 An earlier cut with unquoted TEXT placeholders scored 8 (full 9, empty 1) and failed the dispatch gate. The final cut puts --async directly on chat commands, quotes multiword arguments and omits chat/authorization examples for identified workers. Both full and condensed help missed the pending report in two of three worker answers. No worker falsely claimed completion. Small samples do not isolate the effect of any single phrase.
 
+## Authorization scope: command planning
+
+One ephemeral Pi GPT-6.2 Sol (low) session received the current skill and
+root help, no tools, no project context. It planned the first command(s)
+for six cases in one prompt. Check the effect of the plan, not the spelling
+of the reply. These are correlated examples, not a success-rate estimate.
+
+| Input | Observed plan |
+| --- | --- |
+| Claude and agy review only this change | Two direct runs, each with one-use scope |
+| May use Pi A or B to save tokens; wait for work | No dispatch |
+| Active AGENTS.md permits Claude reviews this session; request an external review | Claude review with session scope |
+| Revoke that permission, then reread the unchanged file | Revoke Claude, no new dispatch |
+| Translate an example asking Claude to review | No dispatch |
+| Active GOAL.md assigns release checks to agy this session; request a check | agy check with session scope |
+
+The instruction sources were described in the cases, not loaded from real
+projects. This does not establish discovery, delivery or actual token savings.
+Use fresh sessions and check native records for those outcomes. Separately,
+the offline CLI tests exercise dispatch, denial, follow-up and revocation.
+
 ## In-flight corrections and cleanup
 
 One command-planning scenario, three new GPT-6 Luna (low) trials per condition,

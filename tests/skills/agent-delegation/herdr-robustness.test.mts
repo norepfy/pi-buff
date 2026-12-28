@@ -403,7 +403,7 @@ if (cmd === 'pane current') {
 
 test('async run reports wake status, prints receipt on stderr, and delivers wake event once unconsumed', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok', keepWake: true });
-  const { stdout, stderr } = await exec(delegateBin, ['run', '--async', '--user-requested', '--kind', 'claude', '--task', 'ping'], {
+  const { stdout, stderr } = await exec(delegateBin, ['run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'ping'], {
     cwd: sim.cwd, env: sim.env, timeout: 20000,
   });
   const submitted = JSON.parse(stdout);
@@ -445,7 +445,7 @@ test('async run reports wake status, prints receipt on stderr, and delivers wake
 
 test('async run without pi-wake reports wake: false and writes no inbox file', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok', keepWake: false });
-  const { stdout } = await exec(delegateBin, ['run', '--async', '--user-requested', '--kind', 'claude', '--task', 'ping'], {
+  const { stdout } = await exec(delegateBin, ['run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'ping'], {
     cwd: sim.cwd, env: sim.env, timeout: 20000,
   });
   const submitted = JSON.parse(stdout);
@@ -461,7 +461,7 @@ test('async run without pi-wake reports wake: false and writes no inbox file', a
 test('a submitted follow-up keeps the pane and prevents ask even after focus returns to the parent', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'takeover' });
   const cli = (...args: string[]) => exec(delegateBin, args, { cwd: sim.cwd, env: sim.env, timeout: 10000 });
-  const result = JSON.parse((await cli('run', '--user-requested', '--kind', 'claude', '--task', 'review')).stdout);
+  const result = JSON.parse((await cli('run', '--authorized', 'session', '--kind', 'claude', '--task', 'review')).stdout);
   assert.equal(result.result, 'claude-done');
   assert.equal(result.reason, 'user_active');
   assert.equal(result.cleanup, 'kept');
@@ -476,7 +476,7 @@ test('a submitted follow-up keeps the pane and prevents ask even after focus ret
 
 test('reply_unverified keeps tab open instead of calling pane close', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'unparseable', keepWake: true });
-  const res = await exec(delegateBin, ['run', '--user-requested', '--kind', 'claude', '--task', 'bad'], {
+  const res = await exec(delegateBin, ['run', '--authorized', 'session', '--kind', 'claude', '--task', 'bad'], {
     cwd: sim.cwd, env: sim.env, timeout: 20000,
   }).catch(err => err);
   const output = JSON.parse(res.stdout);
@@ -499,7 +499,7 @@ function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>, i
 test('cancel retires one live native receipt, releases waiters and suppresses wake', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'working', transcriptMode: 'end_turn_only', keepWake: true });
   const cli = shortBackgroundBudget(sim);
-  const { receipt, pane } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+  const { receipt, pane } = JSON.parse((await cli('run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'slow')).stdout);
   const waiting = cli('wait', receipt);
   const result = JSON.parse((await cli('cancel', receipt)).stdout);
   assert.deepEqual(result, { status: 'cancelled', pane, receipt, cleanup: 'closed' });
@@ -516,7 +516,7 @@ for (const closeFault of ['fail-once', 'lost-ack', 'late-reply'] as const) {
   test('native cancel: ' + closeFault, async t => {
     const sim = await createFakeEnv(t, { closeFault, transcriptMode: 'end_turn_only' });
     const cli = shortBackgroundBudget(sim);
-    const { receipt, pane } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+    const { receipt, pane } = JSON.parse((await cli('run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'slow')).stdout);
     const cancel = () => cli('cancel', receipt).then(r => JSON.parse(r.stdout));
     if (closeFault === 'fail-once') {
       await assert.rejects(cancel(), (err: any) => JSON.parse(err.stdout).reason === 'cancel_unconfirmed');
@@ -538,7 +538,7 @@ for (const closeFault of ['fail-once', 'lost-ack', 'late-reply'] as const) {
 test('a native pane visited between observations cannot be cancelled; the reply stays collectible', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'working', transcriptMode: 'end_turn_only' });
   const cli = shortBackgroundBudget(sim);
-  const { receipt } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+  const { receipt } = JSON.parse((await cli('run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'slow')).stdout);
   sim.visit();
   await assert.rejects(cli('cancel', receipt), (err: any) => JSON.parse(err.stdout).reason === 'user_active');
   assert.equal(existsSync(sim.closedLog), false);
@@ -557,7 +557,7 @@ test('background wait outlives the foreground budget; snapshots do not lose a re
   writeFileSync(config, readFileSync(config, 'utf8').replace('wake ? 120_000 : 360_000', '100'));
   // An unwritable inbox simulates a lost wake even though the listener was advertised.
   writeFileSync(join(sim.cache, 'pi-wake'), 'not a directory');
-  const { receipt } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+  const { receipt } = JSON.parse((await cli('run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'slow')).stdout);
   const waiting = cli('wait', receipt);
   const pending = JSON.parse((await cli('collect', '--async', receipt)).stdout);
   assert.equal(pending.status, 'submitted');
@@ -580,8 +580,12 @@ test('background wait outlives the foreground budget; snapshots do not lose a re
 test('slow resume: an idle client with only the old transcript still gets the startup grace period', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok' });
   const cli = shortBackgroundBudget(sim, 200);
-  const first = JSON.parse((await cli('run', '--user-requested', '--kind', 'claude', '--task', 'review')).stdout);
-  const next = JSON.parse((await cli('ask', first.receipt, '--task', 'review')).stdout);
+  const first = JSON.parse((await cli('run', '--authorized', 'once', '--kind', 'claude', '--task', 'review')).stdout);
+  const follow = () => cli('ask', first.receipt, '--task', 'review');
+  await assert.rejects(follow, (e: any) => JSON.parse(e.stdout).reason === 'authorization_required');
+  const next = JSON.parse((await cli('ask', first.receipt, '--authorized', 'once', '--task', 'review')).stdout);
+  await assert.rejects(cli('ask', next.receipt, '--task', 'other'), (e: any) =>
+    JSON.parse(e.stdout).reason === 'authorization_required');
   assert.equal(next.session, first.session);
   assert.equal(next.result, 'new answer');
   assert.equal(next.cleanup, 'closed');
@@ -591,7 +595,7 @@ test('slow resume: an idle client with only the old transcript still gets the st
 test('a completed background job cannot time out the ongoing work that follows it', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'resuming' });
   const cli = shortBackgroundBudget(sim);
-  const { stdout } = await cli('run', '--user-requested', '--kind', 'claude', '--task', 'resume');
+  const { stdout } = await cli('run', '--authorized', 'session', '--kind', 'claude', '--task', 'resume');
   const answer = JSON.parse(stdout);
   assert.equal(answer.result, 'resumed');
   assert.equal(answer.cleanup, 'closed');
@@ -601,7 +605,7 @@ test('a completed background job cannot time out the ongoing work that follows i
 test('background deadline keeps the live client; no partial proof or result wake', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'background', keepWake: true });
   const cli = shortBackgroundBudget(sim);
-  const { receipt } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'pending')).stdout);
+  const { receipt } = JSON.parse((await cli('run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'pending')).stdout);
   const event = join(sim.cache, 'pi-wake', 'inbox', 'pi-sess-1', digest(receipt).slice(0, 32) + '.json');
   for (let i = 0; i < 50 && !existsSync(event); i++) await new Promise(r => setTimeout(r, 100));
   assert.equal(JSON.parse(readFileSync(event, 'utf8')).kind, 'unconfirmed');
@@ -622,7 +626,7 @@ test('a persistent blocked session with a transcript reports failure without clo
   cpSync(join(delegateBin, '..'), copy, { recursive: true });
   const path = join(copy, 'native.mts');
   writeFileSync(path, readFileSync(path, 'utf8').replace('startupMs: 30_000', 'startupMs: 300'));
-  const result = await exec(join(copy, 'delegate'), ['run', '--user-requested', '--kind', 'claude', '--task', 'blocked'],
+  const result = await exec(join(copy, 'delegate'), ['run', '--authorized', 'session', '--kind', 'claude', '--task', 'blocked'],
     { cwd: sim.cwd, env: sim.env, timeout: 10000 }).catch(error => error);
   const answer = JSON.parse(result.stdout);
   assert.equal(answer.reason, 'agent_blocked');
@@ -632,7 +636,7 @@ test('a persistent blocked session with a transcript reports failure without clo
 
 test('stuck unknown status completes via turn_duration and keeps tab safely', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'unknown', transcriptMode: 'turn_duration', keepWake: false });
-  const { stdout } = await exec(delegateBin, ['run', '--user-requested', '--kind', 'claude', '--task', 'stuck'], {
+  const { stdout } = await exec(delegateBin, ['run', '--authorized', 'session', '--kind', 'claude', '--task', 'stuck'], {
     cwd: sim.cwd, env: sim.env, timeout: 20000,
   });
   const output = JSON.parse(stdout);
@@ -646,7 +650,7 @@ test('stuck unknown status completes via turn_duration and keeps tab safely', as
 for (const visit of [false, true]) test('quota failure: wake, status and collection; visited=' + visit, async t => {
   const sim = await createFakeEnv(t, { initialStatus: visit ? 'working' : 'idle', transcriptMode: 'quota', keepWake: true });
   const cli = shortBackgroundBudget(sim);
-  const { receipt, status } = JSON.parse((await cli('run', '--user-requested', '--async', '--kind', 'claude',
+  const { receipt, status } = JSON.parse((await cli('run', '--authorized', 'session', '--async', '--kind', 'claude',
     '--task', 'review')).stdout);
   assert.equal(status, 'submitted');
   if (visit) {

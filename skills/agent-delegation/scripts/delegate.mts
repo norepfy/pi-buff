@@ -77,9 +77,11 @@ async function main() {
     args: argv, allowPositionals: true, options: {
       thinking: { type: 'string', multiple: true },
       task: { type: 'string' }, name: { type: 'string' }, async: { type: 'boolean' }, keep: { type: 'boolean' },
-      'user-requested': { type: 'boolean' }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
+      authorized: { type: 'string', multiple: true }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
     },
   });
+  const scope = values.authorized?.[0];
+  check(scope === undefined || ((scope === 'once' || scope === 'session') && values.authorized?.length === 1), 'invalid_authorization');
   check(supervising || ['batch', 'run', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
   const parent: Pane = await (inTern ? ternParent() : herdrParent());
@@ -145,7 +147,7 @@ async function main() {
     return { status: 'queued', receipt: token, pane: saved.target.pane };
   }
   if (['collect', 'ask', 'close', 'cancel', 'wait'].includes(command)) {
-    const keys = command === 'ask' ? ['task', 'async', 'keep', 'user-requested'] : command === 'collect' ? ['keep', 'async'] : [];
+    const keys = command === 'ask' ? ['task', 'async', 'keep', 'authorized'] : command === 'collect' ? ['keep', 'async'] : [];
     const receipts = [token, ...extra];
     check(!native.length && (!extra.length || command === 'collect' || command === 'wait') && Object.keys(values).every(k => keys.includes(k)) &&
       (command !== 'ask' || values.task?.trim()) && receipts.every(r => receiptPattern.test(r) ||
@@ -174,14 +176,14 @@ async function main() {
         const { continuation } = await import('./native.mts');
         const prior = continuation(parentState(parent.pane_id, session), receipt, type);
         const task = promptFor(values.task!);
-        const { grant, model } = authorize(type, prior.model, parent, values['user-requested'] ? task : undefined);
+        const { grant, model } = authorize(type, prior.model, parent, scope);
         return nativeJob('native.' + type + '.' + randomBytes(16).toString('hex'), session,
           { kind: type, task, grant, model, prior: receipt }, values.async, isPi);
       }
       if (command !== 'ask') return collectPi(receipt, !!values.keep, command === 'close');
       const task = promptFor(values.task!);
-      const requested = values['user-requested'] ? task : undefined;
-      const { grant } = authorize(type, model, parent, requested);
+      // Recheck the current scope, not the authorization used for the previous turn.
+      const { grant } = authorize(type, model, parent, scope);
       if (!worker) return handoff(grant);
       const { resume } = pointer(receipt, true);
       check(resume, 'not_resumable');
@@ -205,10 +207,10 @@ async function main() {
   check(!titles || (titles.length === tasks.length && titles.every(s =>
     s && !s.startsWith('-') && [...s].length <= 48 && !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(s))), 'invalid_label');
   const kind = values.kind ?? parentKind(parent);
-  const explicit = values['user-requested'];
-  check(!explicit || (!batch && values.kind), 'invalid_user_request');
+  // A batch uses an existing session grant; never turn one authorization into N submissions.
+  check(!scope || (!batch && values.kind), 'invalid_authorization');
   const prompts = tasks.map(promptFor);
-  const { model, grant } = authorize(kind, values.model, parent, explicit ? prompts[0] : undefined);
+  const { model, grant } = authorize(kind, values.model, parent, scope);
   check(kind === 'pi' || (!native.length && values.name === undefined && !values.thinking), 'invalid_native_options');
   const isPiParent = parentKind(parent) === 'pi';
   if (kind === 'pi') {
@@ -255,7 +257,7 @@ function failure(error: unknown, { pane, receipt }: { pane?: string; receipt?: s
   const reason = error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'invalid_request_or_response';
   if (error instanceof Error && 'pane' in error && typeof error.pane === 'string') pane = error.pane;
   const documented = ['not_wrapped', 'interactive_adapter_required', 'pi_parent_required', 'pi_session_required',
-    'root_grant_required', 'root_grant_revoked', 'delegation_root_unknown'];
+    'authorization_required', 'invalid_authorization', 'root_grant_required', 'root_grant_revoked', 'delegation_root_unknown'];
   const reference = documented.includes(reason) ? 'references/' + (inTern ? 'tern' : 'herdr') + '.md' : undefined;
   return { status: 'unconfirmed', reason, pane, receipt, reference };
 }

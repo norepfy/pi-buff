@@ -80,20 +80,20 @@ async function channel(host: PiTerminal, target: PiTab, startup = false) {
 
 export async function controlPi(host: PiTerminal, saved: Pointer, steer?: { task: string; confirm: () => Promise<void> }) {
   check(!saved.cancelled && saved.pi, 'not_running');
-  const { client, next, path, model, thinking } = await channel(host, saved.pi);
+  const { client, next, path, model } = await channel(host, saved.pi);
   try {
     check(path === saved.path && saved.pi.pane === saved.target.pane, 'identity_changed');
     if (steer) {
-      check(saved.resume?.model === model && saved.resume?.thinking === thinking, 'settings_changed');
+      check(saved.resume?.model === model, 'settings_changed');
       await steer.confirm();
       client.write(JSON.stringify({ steer: saved.receipt, task: steer.task }) + '\n');
       const reply = await next();
-      check(reply === 'queued', ['draft_present', 'user_active', 'not_running', 'steer_limit', 'invalid_task'].includes(reply) ? reply : 'steer_unconfirmed');
+      check(reply === 'queued', ['not_running', 'invalid_task'].includes(reply) ? reply : 'steer_unconfirmed');
       return;
     }
     client.write(JSON.stringify({ cancel: saved.receipt }) + '\n');
     const ack = await next();
-    check(ack === 'cancelling', ['draft_present', 'user_active', 'not_running'].includes(ack) ? ack : 'cancel_unconfirmed');
+    check(ack === 'cancelling', ['user_active', 'not_running'].includes(ack) ? ack : 'cancel_unconfirmed');
   } finally { client.destroy(); }
 }
 
@@ -111,7 +111,7 @@ async function close(host: PiTerminal, target: PiTab, size?: number) {
     try {
       client.write(JSON.stringify({ size, close: target.shell ? 'check' : 'exit' }) + '\n');
       const result = await next();
-      check(result === 'closing', result === 'draft_present' ? result : 'close_unconfirmed');
+      check(result === 'closing', 'close_unconfirmed');
     } finally { client.destroy(); }
     // Tern can keep an exited block. Herdr closes the dedicated pane directly.
     if (!target.shell) {
@@ -157,7 +157,7 @@ async function launch(host: PiTerminal, job: Submission, session: string, prior?
 
 export async function collect(host: PiTerminal, receipt: string, keep = false, closing = false, direct = false) {
   const answer = await replay(receipt, direct);
-  if (!closing && (answer.status === 'unconfirmed' || ('reason' in answer && answer.reason === 'draft_present'))) return answer;
+  if (!closing && (answer.status === 'unconfirmed' || ('reason' in answer && answer.reason === 'user_active'))) return answer;
   if (answer.cleanup !== 'kept') {
     check(!closing, 'not_kept');
     return answer;
@@ -173,11 +173,6 @@ export async function collect(host: PiTerminal, receipt: string, keep = false, c
       await close(host, saved.pi, saved.end);
       if (closing) return { status: 'closed', pane: saved.target.pane, receipt };
       remember({ ...current, cleanup: 'closed', closedAt: Date.now() });
-    } catch (error) {
-      if (!closing && error instanceof Error && error.message === 'draft_present') {
-        return { ...answer, reason: 'draft_present' };
-      }
-      throw error;
     } finally { await release(); }
     answer.cleanup = 'closed';
   }
@@ -265,7 +260,7 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
   const { path, pi: target, target: { anchor, model } } = bound;
   let end = 0, answerHash: string | undefined;
   let reason: string | undefined;
-  let aborted = false;
+  let aborted = false, input = false, steers = 0;
   let cleanup: 'unconfirmed' | 'kept' | 'closed' = 'unconfirmed';
   try {
     // A retried provider request can emit several low-level agent starts.
@@ -273,8 +268,12 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     for (;;) {
       event = await connection.next();
       if (event === 'started') continue;
-      if (!/^steer:[a-f0-9]{24}$/.test(event)) break;
-      (bound.steers ??= []).push(event.slice(6));
+      if (event === 'input') {
+        input = true;
+        continue;
+      }
+      if (event !== 'steer') break;
+      steers++;
     }
     if (event === 'user_active') {
       reason = 'user_active';
@@ -284,13 +283,15 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     aborted = event === 'cancelled';
     check(aborted || event === 'settled', 'pi_turn_unconfirmed');
     try {
-      const result = await piReply(path, anchor, async size => { end = size; }, model, false, bound.steers);
-      answerHash = digest(result);
+      const reply = await piReply(path, anchor, model);
+      check(reply.inputs >= steers, 'steer_unconfirmed');
+      end = reply.end;
+      answerHash = digest(reply.text);
     } catch (error) {
       const failure = error instanceof PiReplyError ? error : undefined;
-      reason = failure?.message ?? 'reply_unverified';
+      reason = failure?.message ?? (error instanceof Error && error.message === 'steer_unconfirmed' ? error.message : 'reply_unverified');
       if (failure?.failedEnd === undefined) {
-        end = await failedTurnEnd(path, anchor, false, bound.steers);
+        end = await failedTurnEnd(path, anchor);
         if (!aborted) {
           cleanup = 'kept';
           return;
@@ -303,26 +304,23 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
       bound.pendingChildren = pendingChildren(path);
       remember({ ...bound, end, answerHash, cleanup: 'pending' });
     }
-    if (keep && (!aborted || answerHash)) cleanup = 'kept';
+    if (input) {
+      reason ??= 'user_active';
+      cleanup = 'kept';
+    } else if (keep && (!aborted || answerHash)) cleanup = 'kept';
     else {
       await close(host, target, end);
       cleanup = 'closed';
     }
   } catch (error) {
-    // A draft is user work. Leave the receipt usable for an explicit close later.
-    if (error instanceof Error && error.message === 'draft_present') {
-      reason = 'draft_present';
-      cleanup = 'kept';
-    } else {
-      // A crashed Pi can take a moment to return to its original shell.
-      for (const delay of [0, 200, 800]) {
-        if (delay) await sleep(delay);
-        try {
-          await close(host, target);
-          cleanup = 'closed';
-          break;
-        } catch { /* Never force-close a live or unverified session. */ }
-      }
+    // A crashed Pi can take a moment to return to its original shell.
+    for (const delay of [0, 200, 800]) {
+      if (delay) await sleep(delay);
+      try {
+        await close(host, target);
+        cleanup = 'closed';
+        break;
+      } catch { /* Never force-close a live or unverified session. */ }
     }
   } finally {
     connection.client.destroy();

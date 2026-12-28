@@ -1,9 +1,10 @@
 // Before submission, register the turn under the original parent. A detached
 // finalizer replaces the pending pointer; store launch options, never the task or reply.
-import { cancelTimeoutMs, digest, parentState, retainWorker } from './state.mts';
+import { cancelTimeoutMs, digest, guardSession, parentState, retainWorker } from './state.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
 import { foregroundMs } from './policy.mts';
+import { amount } from './transcripts.mts';
 import { wakeSession, withdrawWake } from './wake.mts';
 
 export type Target = { name: string; anchor: string; pane: string; model?: string };
@@ -16,7 +17,7 @@ type Continuation = { options: string[]; model: string; thinking: string; stamp?
 export type Pointer = Binding & {
   pi: PiTab; ownerPid?: number; workspace?: string; wake?: boolean; cancelled?: boolean;
   resume?: Continuation; closedAt?: number; pendingChildren?: number;
-  steers?: string[]; answerHash?: string; reason?: string; delivered?: boolean;
+  answerHash?: string; reason?: string; delivered?: boolean;
 } & ({ cleanup: 'pending'; end?: number } | { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number });
 let state: ReturnType<typeof parentState>;
 let wake = false;
@@ -101,6 +102,37 @@ export async function cancelReceipt(receipt: string, workspace: string | undefin
   }
 }
 
+// The owner holds this lock while it accepts a reply, so an update either
+// precedes that decision or is refused. It never lands in a finished turn.
+export const turnLock = (receipt: string) => 'turn-' + receipt;
+
+export async function steerNative(receipt: string, workspace: string | undefined, task: string, confirm: () => Promise<void>,
+  send: (pane: string) => Promise<unknown>) {
+  const key = digest(receipt);
+  const deadline = Date.now() + cancelTimeoutMs;
+  for (;;) {
+    const unlock = await guardSession(turnLock(receipt)).catch(() => undefined);
+    try {
+      const saved = running(receipt, workspace);
+      if (saved.cancelled || saved.phase === 'stopped') throw Error('not_running');
+      if (unlock && saved.phase && saved.phase !== 'starting') {
+        await confirm();
+        const unmark = state.markSteer(key, amount(task));
+        try { await send(saved.target.pane); }
+        catch (error) {
+          // Herdr rejects an open dialog before sending any input.
+          if (!(error instanceof Error && error.message === 'agent_blocked')) throw Error('steer_unconfirmed');
+          unmark();
+          throw error;
+        }
+        return { status: 'queued' as const, receipt, pane: saved.target.pane };
+      }
+    } finally { await unlock?.(); }
+    if (Date.now() >= deadline) throw Error('not_ready');
+    await sleep(200);
+  }
+}
+
 // A host's background command may exit or lose its output. Only collect
 // consumes the result; waiting is a read-only observation of the same receipt.
 export async function observeReceipt(receipt: string, wait: boolean) {
@@ -121,6 +153,7 @@ export async function observeReceipt(receipt: string, wait: boolean) {
       stale = true;
       if (lost || !wait) continue;
     } else stale = false;
+    if (saved.waiting) return { status: 'unconfirmed', reason: saved.waiting, receipt, pane: saved.target.pane, cleanup: 'pending' };
     if (!wait) return { status: 'submitted', receipt, pane: saved.target.pane, wake: wake && !!saved.wake };
     await sleep(500);
   }
@@ -128,7 +161,8 @@ export async function observeReceipt(receipt: string, wait: boolean) {
 
 function takeoverNote(saved: Pointer) {
   if (saved.pi && saved.cleanup === 'kept' && saved.reason === 'user_active') {
-    return { message: 'User took over. Tracking stopped. Tab kept.' };
+    return { message: saved.answerHash ? 'The user added input here. The reply follows their latest instructions. Tab kept.'
+      : 'The user stopped this task without a later reply. Tab kept.' };
   }
 }
 
@@ -147,7 +181,7 @@ export function recovered(onDamaged: () => void, view?: { workspace: string; res
         cleanup === 'pending' && !lost ? 'running' : 'unconfirmed';
       const resource = !live ? 'gone' : terminal && live.terminal !== terminal ? 'changed' : live.state;
       return [{ ...row, kind: saved.kind ?? 'pi', status, cleanup, resource, ...takeoverNote(saved),
-        ...saved.failure, reason: saved.failure?.reason ?? saved.reason ?? saved.error ?? (lost ? 'owner_unavailable' : undefined) }];
+        ...saved.failure, reason: saved.failure?.reason ?? saved.reason ?? saved.error ?? saved.waiting ?? (lost ? 'owner_unavailable' : undefined) }];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') onDamaged();
       return [];
@@ -198,9 +232,7 @@ export async function verify(saved: Pointer, direct = false) {
   }
   const [, , anchor, , id] = receipt.split('.');
   const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
-  const result = await piReply(saved.path, anchor, async end => {
-    if (end !== expectedEnd) throw Error('session_changed');
-  }, model, false, saved.steers);
+  const { text: result } = await piReply(saved.path, anchor, model, expectedEnd);
   if (digest(result) !== answerHash) throw Error('session_changed');
   if (cleanup === 'unconfirmed') return { status: 'unconfirmed', reason: 'close_unconfirmed',
     pane: saved.target.pane, receipt, cleanup, result };

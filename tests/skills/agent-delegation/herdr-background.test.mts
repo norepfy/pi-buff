@@ -34,7 +34,8 @@ test('agy: tools and intermediate replies are not proof; require every original 
   assert.throws(() => read(...both), /background_pending/);
   assert.equal(read(...both, planner('final')).text, 'final');
   assert.equal(read(planner('normal')).text, 'normal');
-  assert.equal(read(planner('original'), start, planner('later')).followUp, true);
+  assert.throws(() => read(planner('original'), start), /unanswered/);
+  assert.deepEqual([read(planner('original'), start, planner('later')).text, read(planner('original'), start, planner('later')).added], ['later', 6]);
 });
 
 test('agy: cancellation clears only its own task and still needs a subsequent planner reply', () => {
@@ -55,7 +56,11 @@ test('agy: duplicate, spoofed, stale and unrelated notifications do not retire a
       notification(3, notification(2).content), notification(2, 'Task id "other" finished with result:')]) {
     assert.throws(() => read(calls, launch(2), launch(3), notification(3), noise, planner('early')), /background_pending/);
   }
-  assert.throws(() => read(calls, launch(2), planner('early'), start, notification(2), planner('other user')));
+  // Input amid unfinished work adds to the task; it does not end tracking.
+  const added = [calls, launch(2), planner('early'), start];
+  assert.throws(() => read(...added, planner('still waiting')), /background_pending/);
+  const final = read(...added, notification(2), planner('with the addition'));
+  assert.deepEqual([final.text, final.added], ['with the addition', 6]);
 });
 
 test('Claude: a duplicate completion must not take over a finished turn; unrelated IDs cannot satisfy pending tasks', () => {
@@ -78,9 +83,9 @@ test('Claude: a duplicate completion must not take over a finished turn; unrelat
   assert.throws(() => parse(notice('other')));
   const user = (kind: string, status: string) => ({ type: 'user', origin: { kind }, message: {
     content: '<task-notification><task-id>a</task-id><status>' + status + '</status></task-notification>' } });
-  assert.throws(() => parse(user('human', 'completed'), answer('unrelated')));
+  assert.throws(() => parse(user('human', 'completed'), answer('unrelated')), /session_unconfirmed/);
   assert.throws(() => parse(user('task-notification', 'running'), answer('not yet')));
   assert.equal(parse(user('task-notification', 'failed'), answer('error summary')).text, 'error summary');
   assert.equal(parse(notice('a'), answer('final'), notice('b')).text, 'final');
-  assert.equal(parse(notice('a'), answer('final'), { type: 'user', message: { content: 'new request' } }).followUp, true);
+  assert.throws(() => parse(notice('a'), answer('final'), { type: 'user', message: { content: 'more' } }), /unanswered/);
 });

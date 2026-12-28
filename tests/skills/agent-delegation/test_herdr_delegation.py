@@ -214,7 +214,7 @@ fi
                 with self.subTest(receipt=receipt):
                     self.call("close", receipt)
 
-    def test_preserve_parent_and_child_drafts(self):
+    def test_delegation_never_disturbs_the_callers_editor(self):
         from delegation_drafts import check_drafts
         from test_herdr_native import herdr
 
@@ -258,19 +258,19 @@ fi
         self.assertEqual(self.call("wait", receipt), result)
         self.assertEqual(self.call("collect", receipt), result)
 
-    def test_async_closes_before_collect_even_when_cancelled(self):
+    def test_async_closes_before_collect_and_escape_waits_for_input_or_cancel(self):
         task = "Briefly acknowledge the automatic close probe."
         good, cancelled = self.call(
             "batch", "--async", "--label", "Auto", task,
             "--label", "Cancel", "List the first 500 integers and their squares.", *PI_ARGS,
         )
         subprocess.check_output(["herdr", "agent", "send-keys", cancelled["pane"], "esc"])
-        self.wait_closed(good["pane"], cancelled["pane"])
-        results = self.call("collect", good["receipt"], cancelled["receipt"], code=1)
-        self.assertEqual(results[0]["receipt"], good["receipt"])
-        self.closed_delivery(results[0], task)
-        self.assertEqual(results[1]["status"], "unconfirmed")
-        self.assertNotIn("result", results[1])
+        self.wait_closed(good["pane"])
+        self.closed_delivery(self.call("collect", good["receipt"]), task)
+        self.assertEqual(self.call("collect", "--async", cancelled["receipt"])["status"], "submitted")
+        self.assertIn(cancelled["pane"], {p["pane_id"] for p in snapshot()["panes"]})
+        self.assertEqual(self.call("cancel", cancelled["receipt"])["status"], "cancelled")
+        self.wait_closed(cancelled["pane"])
 
     def test_unreadable_answer_keeps_the_pane_until_explicit_close(self):
         # Fault-inject only the decoder in a private installation; no edits to

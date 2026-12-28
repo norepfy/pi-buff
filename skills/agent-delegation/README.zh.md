@@ -22,7 +22,7 @@
 - **升级注意：** 不再读取项目或全局的 `agent-delegation.json`。旧文件不再授权，也不再限制模型。模型和用途要求由代理遵守，脚本不强制执行模型白名单或费用上限。
 - 限定在当前工作区（Herdr 的 `parent.workspace_id`）。勿注入编辑器、代点确认或重发状态不明任务，请在同一父会话与目录查 `pending`。
 - Herdr 专用标签页随代理进程退出而关闭，不退回交互式 shell。Pi 按条读取当前任务的原生记录（单条上限 16 MiB，回复正文上限 8 MiB），不限制整轮累计大小。
-- 有草稿（`draft_present`）的 Pi 标签页保留至草稿清空。
+- 任务结束并关闭标签页时，不保留执行窗口中未发送的文字。
 - 如果子任务留下了 Herdr 窗格，只有在确认旧进程和进程组都已退出后，才把同一终端里另开的全新会话视为独立会话。它不继承原授权。恢复原子会话仍受原委派链约束；无法核实归属时，不允许自行授权。
 
 ## 快速开始
@@ -63,7 +63,7 @@ DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # 或 "$HOME/.agents
 flowchart LR
   A["派发任务"] --> B["打开新 Tab"]
   B --> C["从会话文件读回复"]
-  C --> D{"有未完成的后台任务、Pi 草稿或 --keep?"}
+  C --> D{"有未完成的后台任务、用户输入或 --keep?"}
   D -- "没有" --> E["自动关闭"]
   D -- "有" --> F["保留 Tab"]
   E --> G["返回结果"]
@@ -80,16 +80,34 @@ flowchart LR
 - `"$DELEGATE" --help` — 查看用法。用 `run` 或 `batch` 的 `--model ID` 选模；Pi 须使用 `pi --no-extensions --list-models` 中的完整 `provider/id`。
 - `"$DELEGATE" run [--label TITLE] --task TEXT` — 派发单个任务（默认有界同步；`--async` 确认提交即返回；亦支持 `--keep`、`--thinking`）。
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务（`--async`）。
-- `"$DELEGATE" steer RECEIPT --task "补充要求"` — 给**运行中的 Pi** 追加指令，不新建回执。返回 `queued` 不等于已执行，仍用原回执查收最终回复。每次派发最多追加 64 次；有草稿、待处理消息或用户接管时拒绝。已结束则先查收再 `ask`，不要直接向窗格输入。
+- `"$DELEGATE" steer RECEIPT --task "补充要求"` — 给**运行中的** Pi、Claude、agy、Codex 或 OpenCode 追加消息，不另开任务。仍用原回执查收最终回复；`queued` 不等于已送达。绝不重发。跨 Harness 时使用现有授权，或再次传 `--authorized once`。任务已结束则先查收，再在支持的 Harness 上用 `ask`。详见[运行中的消息](#messages-during-a-run)。
 - `"$DELEGATE" status` — 只读查看当前父会话、目录和工作区的待查收或保留任务。区分任务状态、回收结果（`cleanup`）和当前窗格（`resource`）；`gone` 表示已不在该工作区。不会查收、重发或关闭任务。
 - `"$DELEGATE" pending` — 核查状态不明或待查收的任务。
 - `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收保留 `--keep` 的 Pi 会话时仍需传 `--keep`。
 - `"$DELEGATE" wait RECEIPT...` — *（仅用于宿主后台任务）* 等待全部回执结算，不消费、不受原前台预算影响；提示后仍需 `collect --async` 核实。
 - `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
-- `"$DELEGATE" cancel RECEIPT` — 取消单个运行中的任务并关闭其窗格（包括 `--keep`）。成功返回 `cancelled`，从 `pending` 移除且不再唤醒；不回滚已做的修改，也不递归取消下游委派。任务已完成时请用 `collect` 查收。Pi 有草稿或排队输入时拒绝取消；Herdr 中的非 Pi 客户端无法核实草稿，切到过该窗格就拒绝取消。
+- `"$DELEGATE" cancel RECEIPT` — 取消单个运行中的任务并关闭其窗格（包括 `--keep`）。成功返回 `cancelled`，从 `pending` 移除且不再唤醒；不回滚已做的修改，也不递归取消下游委派。任务已完成时请用 `collect` 查收。你向 Pi 执行者输入过消息，或切到过其他执行者的窗格后，拒绝取消。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
 - `"$DELEGATE" grant --kind NAME` — 预登记用户授权，不启动模型（仅 Herdr 根会话）。
 - `"$DELEGATE" revoke --kind NAME` — 对整条委派链撤销该授权，不中断已提交的任务（仅 Herdr 根会话）。
+
+</details>
+
+<details>
+<summary>运行中的消息</summary>
+
+<a id="messages-during-a-run"></a>
+
+**你在执行窗口里输入。** 补充信息或纠偏（包括按 Esc 之后）不会终止委派。派发方仍会收到一次唤醒和一份结合你输入的最终回复，并标注 `reason: "user_active"`。窗口保留，之后的对话不会回传。如果你停下任务后不再输入，30 分钟后回执变为 `unconfirmed`；如果停止前没有输入过，Pi 任务可由派发方提前 `cancel`。
+
+**派发方用 `steer` 追加。** 只要执行者仍在运行就能追加，即使你已打开窗口、输入过消息或回答过提问。只有执行者自己的会话记录中出现该消息，之后的回复才算最终结果。若始终未出现，结果会标注 `steer_unconfirmed` 并保留窗口。
+
+| 执行者 | 送达方式 | 何时拒绝 |
+| --- | --- | --- |
+| Pi | 专用通道，不碰输入框 | 本轮已结束或被你停止（`not_running`），或你切换了模型（`settings_changed`） |
+| Claude、agy、Codex、OpenCode（仅 Herdr） | 粘贴到执行窗口并提交 | 有待处理的审批或提问（`agent_blocked`，回答后可再次追加）、你停止了本轮（`not_running`），或本轮已结束、尚未开始 |
+
+Tern 仅支持 Pi。在非 Pi 窗口中，`steer` 可能将你未发送的文字与消息一并提交。在 Herdr 中，非 Pi 执行者停在提问上（`agent_blocked`）或被你停止（`agent_stopped`）满 30 秒会报告一次；你在窗口中继续后，最终回复仍会送达并单独唤醒。30 分钟没有进展则停止跟踪。执行者停下约 3 秒后，回复才算最终结果，因此这期间发送的消息会算作本任务的一部分。
 
 </details>
 

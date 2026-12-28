@@ -195,6 +195,15 @@ function storage(directory: string, prefix = '') {
         },
       };
     },
+    // One marker per update sent to the worker. It holds only the amount of
+    // text, to compare with what the native log shows.
+    markSteer(key: string, amount: number) {
+      const path = file(directory, key) + '.steer.' + randomUUID();
+      writeFileSync(path, String(amount), { flag: 'wx', mode: 0o600 });
+      return () => unlink(path);
+    },
+    steers: (key: string) => names().filter(n => n.startsWith(key + '.steer.'))
+      .reduce((sum, n) => sum + Number(readFileSync(join(directory, prefix + n), 'utf8')), 0),
     // ACK and lifecycle have different writers. The ACK is monotonic; a
     // collector must never overwrite a finalizer's newer proof or cleanup.
     acknowledge(key: string) {
@@ -217,7 +226,7 @@ function storage(directory: string, prefix = '') {
     },
     prune(cutoff: number) {
       for (const name of names()) {
-        if (!/^[a-f0-9]{64}\.(?:resume|cancel\.[a-f0-9-]+)$/.test(name)) continue;
+        if (!/^[a-f0-9]{64}\.(?:resume|(?:cancel|steer)\.[a-f0-9-]+)$/.test(name)) continue;
         const path = join(directory, prefix + name);
         try {
           if (lstatSync(path).mtimeMs < cutoff) unlinkSync(path);

@@ -11,9 +11,9 @@ import { digest, guardSession, parentState, retainWorker, sessionMarker } from '
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './policy.mts';
 import { ensureIntegration, herdr, herdrWithTimeout, launchProcess, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
-import { archiveDelivered, cancelled, lifetime } from './pi-recovery.mts';
-import { agy, bounded, claudeTurn, codex, opencode, requireData, turnSuffix, type Cursor } from './transcripts.mts';
-import { wakeIfPending, wakeSession } from './wake.mts';
+import { archiveDelivered, cancelled, lifetime, turnLock } from './pi-recovery.mts';
+import { agy, bounded, claudeTurn, codex, opencode, requireData, turnSuffix, type Cursor, type Turn } from './transcripts.mts';
+import { question, wakeIfPending, wakeSession, withdrawWake } from './wake.mts';
 import { agyFailure, TurnFailure, type Failure } from './failures.mts';
 import { preflight } from './preflight.mts';
 
@@ -21,8 +21,7 @@ const exec = promisify(execFile);
 const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
   'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout',
   'reply_unverified', 'still_active', 'background_pending', 'session_in_use', 'pane_busy', 'receipt_unavailable',
-  'receipt_expired', 'reply_uncollected', 'not_resumable', 'model_changed', 'submission_unconfirmed']);
-const fatalObserveErrors = new Set(['session_changed', 'model_changed', 'user_active']);
+  'receipt_expired', 'reply_uncollected', 'not_resumable', 'model_changed', 'submission_unconfirmed', 'agent_stopped']);
 export const nativeTimings = {
   observeMs: 5_000,
   cleanupWaitMs: 10_000,
@@ -30,6 +29,7 @@ export const nativeTimings = {
   wakeDelayMs: 5_000,
   startupMs: 30_000,
   idleVerifyMs: 5_000,
+  settleMs: 3_000, // A queued message starts within this time of an interim answer.
   leaseMs: 60_000, // Owner heartbeat, not a work limit.
   stallMs: 30 * 60_000, // 3x Claude's 600s foreground Bash limit.
   backgroundPendingMs: 15 * 60_000, // Outlast Claude's default 600s background Bash limit.
@@ -38,12 +38,14 @@ export const nativeTimings = {
 type Job = Delivery & { title?: string; keep?: boolean; prior?: string };
 type Source = { session: string; path?: string };
 type Proof = Source & { answerHash: string; end?: number };
+type Phase = 'starting' | 'working' | 'answered' | 'background' | 'blocked' | 'stopped' | 'unverified';
 type Pointer = {
   receipt: string; kind: string; model?: string; task: { hash: string; length: number };
   target: { pane: string; terminal?: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
   workspace?: string; cancelled?: boolean;
   accepted?: boolean; ownerPid?: number; wake?: boolean; delivered?: boolean;
   proof?: Proof; failure?: Failure; error?: string;
+  phase?: Phase; waiting?: string; // Needs the user: a dialog, or work they stopped.
   start?: Cursor; resume?: Cursor; closedAt?: number;
 };
 type Dispatch = { job: Job; receipt: string; parentSession?: string; wake?: string };
@@ -108,12 +110,12 @@ type ReadOptions = {
 
 async function readTurn({ kind, task, model, start }: Pointer, { session, path }: Source,
   { requireTurnDuration, maxBytes, refusal, timeout = 15_000 }: ReadOptions = {}):
-  Promise<{ text: string; end?: number; followUp?: boolean; cursor?: Cursor }> {
+  Promise<Turn & { end: number; cursor?: Cursor }> {
   if (kind === 'opencode') {
     requireData(/^ses_[\w-]+$/.test(session));
     // export is read-only, not a prompt or a second agent.
     const { stdout } = await exec(kind, ['export', session, '--pure'], { timeout, maxBuffer: 8 * 1024 * 1024 });
-    return { text: opencode(stdout, session, task, model) };
+    return opencode(stdout, session, task, model, maxBytes);
   }
   requireData(path && uuid.test(session));
   const raw = bounded(path, 64 * 1024 * 1024, maxBytes);
@@ -126,15 +128,15 @@ async function readTurn({ kind, task, model, start }: Pointer, { session, path }
       : claudeTurn(suffix, session, task, { previous: start?.after as string | undefined, allowBackgroundPending: true });
     if ('backgroundPending' in turn) {
       if (turn.backgroundPending) throw Error('background_pending');
-      if (requireTurnDuration) requireData(turn.hasTurnDuration);
+      if (requireTurnDuration && !turn.hasTurnDuration) throw Error('unanswered');
     }
     if (start && turn.model !== start.model) throw Error('model_changed');
-    const cursor = !turn.followUp && turn.after != null && turn.model
+    const cursor = turn.after != null && turn.model
       ? { bytes: end, hash: digest(raw), after: turn.after, model: turn.model } : undefined;
-    return { text: turn.text, followUp: turn.followUp, end, cursor };
+    return { text: turn.text, added: turn.added, end, cursor };
   }
   requireData(kind === 'codex');
-  return { text: codex(raw, session, task, model), end };
+  return { ...codex(raw, session, task, model), end };
 }
 
 type Store = ReturnType<typeof parentState>;
@@ -305,10 +307,12 @@ export async function supervise(parent: Pane) {
   let release: Awaited<ReturnType<typeof guardSession>> | undefined;
   let marked: string | undefined;
   let verify: ReturnType<typeof owner> | undefined;
-  const saveProof = (ref: Source, text: string, end?: number, error?: string) => {
+  const saveProof = (ref: Source, { text, added, end }: Awaited<ReturnType<typeof readTurn>>) => {
     sessionMarker('delegated', ref.session).claim(job.grant.root);
     pointer.proof = { ...ref, answerHash: digest(text), end };
-    if (error) pointer.error = error;
+    // The native log must show every update we sent. Anything beyond is the user's.
+    const steers = state.steers(key);
+    if (added !== steers) pointer.error = added > steers ? 'user_active' : 'steer_unconfirmed';
     state.write(key, pointer);
   };
   let opening = false;
@@ -376,11 +380,11 @@ export async function supervise(parent: Pane) {
     // pane that has never been visited since dispatch.
     const launchedAt = Date.now();
     let accepted = false;
-    let settled = 0, failures = 0;
+    let failures = 0, steers = 0;
     let lastObserve = 0;
     let lastSize = -1;
-    let lastGrowthAt = start;
-    let pendingSince = 0, blockedSince = 0;
+    // What the worker is doing, and for how long without new output.
+    let phase: Phase = 'starting', since = start;
     for (;;) {
       let current;
       try {
@@ -410,34 +414,18 @@ export async function supervise(parent: Pane) {
         state.write(key, pointer);
       }
       const now = Date.now();
-      let transcript = kind === 'claude' ? claudePath(assigned) : undefined;
-      if (kind === 'agy' && (current.agent_session || job.prior)) {
-        try { transcript = source(kind, current, assigned, start, !!job.prior).path; }
-        catch { /* The first observation may precede creation of the brain directory. */ }
+      let ref: Source | undefined;
+      try { ref = source(kind, current, assigned, start, !!job.prior); }
+      catch (error) { if (error instanceof Error && error.message === 'session_changed') throw error; }
+      const size = fileSize(ref?.path);
+      if (size > lastSize) {
+        lastSize = size;
+        since = now;
       }
-      if (transcript) {
-        const size = fileSize(transcript);
-        if (size > lastSize) {
-          lastSize = size;
-          lastGrowthAt = now;
-          // These are inactivity windows, not deadlines for all future work.
-          // A background completion can be followed by a long, active turn.
-          pendingSince = settled = 0;
-        }
-      }
-      // Screen classification can briefly say "blocked" during a live turn.
-      // Never answer a dialog; allow an established transcript to make progress.
-      if (current.agent_status === 'blocked') blockedSince ||= now;
-      else blockedSince = 0;
-      const blocked = blockedSince > 0 && (lastSize <= 0 ||
-        now - Math.max(blockedSince, lastGrowthAt) >= nativeTimings.startupMs);
-      if (blocked && (kind !== 'agy' || lastSize <= 0)) throw Error('agent_blocked');
       // The synchronous wait budget is not a license to kill active work,
       // but stagnant working/unknown states must eventually converge.
       if (!current.agent_session && current.agent_status !== 'working' && lastSize < 0 &&
           now - start >= nativeTimings.unacceptedMs) throw Error('native_timeout');
-      if ((kind === 'claude' || kind === 'agy') && ['unknown', 'working'].includes(current.agent_status) &&
-          now - lastGrowthAt >= nativeTimings.stallMs) throw Error('native_timeout');
       // Renew at half-life so slow lookups or cleanup never look like a dead owner.
       if (pointer.deadline - now < nativeTimings.leaseMs / 2) {
         pointer.deadline = now + nativeTimings.leaseMs;
@@ -459,18 +447,31 @@ export async function supervise(parent: Pane) {
         }
       }
       const idle = ['idle', 'done'].includes(current.agent_status);
-      if (!idle) settled = 0;
+      const blocked = current.agent_status === 'blocked';
+      // Without a fresh read, keep what only the log can tell.
+      let next: Phase = blocked ? 'blocked' : phase === 'starting' || phase === 'background' ||
+        (phase === 'answered' && kind === 'claude') ? phase : 'working';
       // Claude can prove completion even with stale Herdr status. Other
       // clients need an idle signal as well as a verified native answer.
-      if (idle || blocked || (kind === 'claude' && (cancelling || now - lastObserve >= nativeTimings.observeMs))) {
+      if (idle || blocked || phase === 'starting' ||
+          (kind === 'claude' && (cancelling || now - lastObserve >= nativeTimings.observeMs))) {
         lastObserve = now;
-        let ref: Source | undefined;
         try {
-          ref = source(kind, current, assigned, start, !!job.prior);
+          if (!ref) throw Error('native_session_required');
           const turn = await readTurn(pointer, ref, { requireTurnDuration: !idle, refusal });
-          if (blocked) throw Error('agent_blocked');
-          saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);
-          break;
+          if (!idle && kind !== 'claude') throw Error('unanswered');
+          next = 'answered';
+          // A message typed or steered into this tab can start more work just
+          // after an answer. Accept only an answer the worker has rested on.
+          if (cancelling || (phase === 'answered' && now - since >= nativeTimings.settleMs)) {
+            const unlock = await guardSession(turnLock(receipt)).catch(() => undefined);
+            try {
+              if (unlock && state.steers(key) === steers) {
+                saveProof(ref, turn);
+                break;
+              }
+            } finally { await unlock?.(); }
+          }
         } catch (error) {
           if (ref && error instanceof TurnFailure) {
             failedTurn = ref;
@@ -478,26 +479,43 @@ export async function supervise(parent: Pane) {
             state.write(key, pointer);
             break;
           }
-          if (blocked) throw Error('agent_blocked');
-          if (error instanceof Error && fatalObserveErrors.has(error.message)) throw error;
-          if (error instanceof Error && error.message === 'background_pending') {
-            pendingSince ||= now;
-            settled = 0;
-          } else if (idle) {
-            // Old bytes aren't evidence that the resumed client has started its turn.
-            const starting = (kind === 'claude' || kind === 'agy') &&
-              lastSize <= (pointer.start?.bytes ?? -1) && now - launchedAt <= nativeTimings.startupMs;
-            if (!starting) settled ||= now;
-            if (settled && now - settled > nativeTimings.idleVerifyMs) {
-              if (kind === 'agy' && !current.agent_session && !job.prior) throw Error('native_session_required');
-              throw Error('reply_unverified');
-            }
-          }
+          const code = error instanceof Error ? error.message : '';
+          if (code === 'session_changed' || code === 'model_changed') throw error;
+          if (code === 'background_pending') next = 'background';
+          else if (code === 'unanswered') next = blocked ? 'blocked' : !idle ? 'working' :
+            phase === 'starting' && now - launchedAt <= nativeTimings.startupMs ? phase : 'stopped';
+          // A dialog before the task is logged (login, trust) needs a fresh dispatch.
+          else if (blocked && phase === 'starting') throw Error('agent_blocked');
+          // Old bytes aren't evidence that a resumed client has started its turn.
+          else if (idle && (lastSize > (pointer.start?.bytes ?? 0) || now - launchedAt > nativeTimings.startupMs)) next = 'unverified';
         }
       }
-      // Do not reset this window on working/idle flicker, or turn an interim
-      // answer into proof when the budget runs out. Leave a live client intact.
-      if (pendingSince && now - pendingSince >= nativeTimings.backgroundPendingMs) throw Error('background_pending');
+      if (state.steers(key) !== steers) {
+        steers = state.steers(key);
+        since = now;
+      }
+      if (next !== phase) {
+        phase = pointer.phase = next;
+        since = now;
+        state.write(key, pointer);
+      }
+      // These are inactivity windows, not deadlines for all future work.
+      // When one runs out, leave the live client intact.
+      const quiet = now - since;
+      if (phase === 'unverified' && quiet >= nativeTimings.idleVerifyMs)
+        throw Error(ref ? 'reply_unverified' : 'native_session_required');
+      if (phase === 'background' && quiet >= nativeTimings.backgroundPendingMs) throw Error('background_pending');
+      if (phase === 'working' && (kind === 'claude' || kind === 'agy') && quiet >= nativeTimings.stallMs) throw Error('native_timeout');
+      // Only the user can answer a dialog or resume what they stopped. Say so
+      // once and keep tracking; the task can still finish.
+      const waiting = quiet < nativeTimings.startupMs ? undefined :
+        phase === 'blocked' ? 'agent_blocked' : phase === 'stopped' ? 'agent_stopped' : undefined;
+      if (waiting && quiet >= nativeTimings.stallMs) throw Error(waiting);
+      if (waiting !== pointer.waiting) {
+        pointer.waiting = waiting;
+        state.write(key, pointer);
+        if (waiting && activeWake) wakeIfPending(question(receipt), 'waiting', activeWake, () => state.read(key));
+      }
       if (cancelling && !idle && cancelling.active()) {
         try {
           focus.check(pane);
@@ -514,6 +532,8 @@ export async function supervise(parent: Pane) {
   } catch (error) {
     pointer.error = error instanceof Error && safeFailures.has(error.message) ? error.message : 'native_turn_unconfirmed';
   } finally {
+    delete pointer.waiting;
+    withdrawWake(question(receipt));
     pointer.cleanup = opening && !pointer.cancelled ? 'unconfirmed' : 'closed';
     const cleanupDeadline = Date.now() + nativeTimings.cleanupWaitMs;
     const remaining = () => Math.max(0, cleanupDeadline - Date.now());
@@ -532,7 +552,7 @@ export async function supervise(parent: Pane) {
         let current = await verify(pid, 'cleanup', remaining());
         // A rejection is terminal only for its own turn. Unlike a successful
         // reply, preserve even an unsent draft after a visit to a failed tab.
-        if (current && ((!pointer.proof && !failedTurn) || pointer.error === 'user_active' || job.keep)) {
+        if (current && ((!pointer.proof && !failedTurn) || pointer.error || job.keep)) {
           pointer.cleanup = 'kept';
           break;
         }
@@ -566,9 +586,9 @@ export async function supervise(parent: Pane) {
           }
           // A new prompt or a resumed task during final flush is not ours to close.
           const proof = pointer.proof;
-          if (current && proof && (kind === 'agy' || kind === 'claude') && fileSize(proof.path) !== proof.end) {
+          if (current && proof?.path && fileSize(proof.path) !== proof.end) {
             const latest = await readTurn(pointer, proof);
-            if (latest.followUp || digest(latest.text) !== proof.answerHash) throw Error('user_active');
+            if (digest(latest.text) !== proof.answerHash) throw Error('user_active');
           }
           await herdrWithTimeout(['pane', 'close', pointer.target.pane], remaining());
           pointer.cleanup = 'closed';
@@ -577,9 +597,9 @@ export async function supervise(parent: Pane) {
           pointer.error ??= 'still_active';
         }
       } catch (error) {
-        if (error instanceof Error && ['user_active', 'focus_unavailable'].includes(error.message)) {
+        if (error instanceof Error && ['user_active', 'focus_unavailable', 'unanswered'].includes(error.message)) {
           pointer.cleanup = 'kept';
-          pointer.error ??= error.message;
+          pointer.error ??= error.message === 'unanswered' ? 'user_active' : error.message;
           break;
         }
         if (remaining() > 0 && await paneGone(pointer.target.pane, remaining())) pointer.cleanup = 'closed';
@@ -592,7 +612,7 @@ export async function supervise(parent: Pane) {
       const turn = await readTurn(pointer, ref, { requireTurnDuration: true }).catch(() => undefined);
       if (turn) {
         delete pointer.cancelled;
-        saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);
+        saveProof(ref, turn);
       }
     }
     if (logDir) {
@@ -694,6 +714,7 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
         continue;
       }
       if (exited || Date.now() > saved.deadline + 15000) throw Error('native_timeout');
+      if (saved.waiting) return { ...common, status: 'unconfirmed' as const, reason: saved.waiting, cleanup: saved.cleanup };
       if (saved.accepted && Date.now() - start >= foregroundMs(!!saved.wake && !!wake)) {
         return { ...common, status: 'submitted' as const, wake: !!saved.wake && !!wake };
       }

@@ -44,6 +44,22 @@ function text(parts: { type: string; text?: string }[]) {
 }
 
 type Task = string | { hash: string; length: number };
+
+// One delivery is the task plus every message added in the same session.
+// `text` answers all of them. `added` is their amount of text, see `amount`.
+export type Turn = { text: string; added: number; model?: string; after?: string | number | null };
+// The log is sound, but the latest message has no complete answer yet.
+const unanswered = () => Error('unanswered');
+
+// Clients can merge queued messages into one record, so compare how much was
+// typed, not how many records there are. Whitespace varies between clients.
+export const amount = (input: string) => input.replace(/\s/g, '').length;
+// Zero for tool results and other records without typed text.
+function typed(content: unknown): number {
+  if (typeof content === 'string') return amount(content);
+  if (!Array.isArray(content) || content.some(p => p.type === 'tool_result')) return 0;
+  return amount(content.filter(p => p.type === 'text').map(p => p.text).join(''));
+}
 function matches(input: string, expected: Task) {
   return typeof expected === 'string' ? input === expected :
     typeof input === 'string' && input.length === expected.length && digest(input) === expected.hash;
@@ -52,7 +68,7 @@ function matches(input: string, expected: Task) {
 // The parent and reply readers must recognize the same tool-result siblings.
 export function claudeLinks(previous: string | null = null) {
   const pendingTools = new Map<string, string>();
-  const seen = new Set<string>();
+  const seen = new Set(previous ? [previous] : []);
   function append(r: { uuid: string; type: string; subtype?: string; parentUuid: string | null;
     logicalParentUuid?: string | null; sourceToolAssistantUUID?: string; message?: { content?: unknown } }) {
     requireData(typeof r.uuid === 'string' && r.uuid && !seen.has(r.uuid));
@@ -61,9 +77,9 @@ export function claudeLinks(previous: string | null = null) {
     // rather than the last JSONL row. Never accept an arbitrary branch.
     const results = r.type === 'user' && Array.isArray(r.message?.content)
       ? r.message.content.filter((p: { type: string }) => p.type === 'tool_result') : [];
-    // Compaction resets parentUuid to null while recording logicalParentUuid.
+    // Compaction restarts the chain from any earlier row of the same session.
     const compacted = r.type === 'system' && r.subtype === 'compact_boundary' &&
-      r.parentUuid === null && typeof r.logicalParentUuid === 'string' && r.logicalParentUuid === previous;
+      r.parentUuid === null && typeof r.logicalParentUuid === 'string' && seen.has(r.logicalParentUuid);
     if (r.parentUuid !== previous && !compacted) {
       requireData(results.length && r.sourceToolAssistantUUID === r.parentUuid &&
         results.every((p: { tool_use_id: string }) => pendingTools.get(p.tool_use_id) === r.parentUuid));
@@ -94,7 +110,7 @@ export function turnSuffix(raw: string, cursor: Cursor) {
   return data.subarray(cursor.bytes).toString();
 }
 
-export type ClaudeTurnResult = { text: string; model?: string; after: string | null; hasTurnDuration: boolean; backgroundPending: boolean; followUp: boolean };
+export type ClaudeTurnResult = Turn & { hasTurnDuration: boolean; backgroundPending: boolean };
 export type ClaudeTurnOptions = { previous?: string; requireTurnDuration?: boolean; allowBackgroundPending?: boolean };
 
 function taskNotificationId(content: unknown): string | undefined {
@@ -134,14 +150,19 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
   let model: string | undefined;
   let finalId: string | undefined;
   let hasTurnDuration = false;
-  let justCompacted = false;
   let backgroundAgentCount = 0;
   let sawBgLaunchWithoutId = false;
   const bgToolIds = new Set<string>();
   const pendingTaskStopIds = new Map<string, string>();
   const bgTaskIds = new Set<string>();
-  let followUp = false;
   let resumed = false;
+  let added = 0;
+  // More work follows, so any answer so far was interim.
+  function reopen() {
+    parts.length = 0;
+    finalId = undefined;
+    hasTurnDuration = false;
+  }
   function finishTask(id: string) {
     if (!bgTaskIds.delete(id)) return false;
     if (backgroundAgentCount > 0) backgroundAgentCount--;
@@ -166,10 +187,6 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
       rejectApi(r.apiErrorStatus, [r.apiErrorType, r.error]);
     }
     if (r.type === 'system') {
-      if (r.subtype === 'compact_boundary') {
-        justCompacted = true;
-        continue;
-      }
       if (r.subtype === 'turn_duration') {
         // Real Claude Code omits pendingBackgroundAgentCount when it returns to 0.
         backgroundAgentCount =
@@ -177,7 +194,6 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
             ? r.pendingBackgroundAgentCount : 0;
         if (parts.length) hasTurnDuration = true;
       }
-      justCompacted = false;
       continue;
     }
     // Consume each launch only once. A count isn't an identity: an unrelated
@@ -187,36 +203,31 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
     const notification = r.type === 'attachment' ? attachmentNotificationId(r)
       : r.type === 'user' && (!r.origin || automatic) ? taskNotificationId(r.message.content) : undefined;
     if (started && notification && finishTask(notification)) {
-      parts.length = 0;
-      finalId = undefined;
-      hasTurnDuration = false;
+      reopen();
       resumed = true;
-      justCompacted = false;
       continue;
     }
-    if (r.type === 'attachment' || automatic) {
-      justCompacted = false;
-      continue;
+    // Claude can hand a queued message to the model in the middle of a step.
+    if (started && r.attachment?.type === 'queued_command' && r.attachment.origin?.kind === 'human') {
+      added += typed(r.attachment.prompt);
+      reopen();
     }
+    if (r.type === 'attachment' || automatic) continue;
     if (r.type === 'user') {
       const body = r.message.content;
       if (typeof r.pendingBackgroundAgentCount === 'number' && Number.isSafeInteger(r.pendingBackgroundAgentCount) && r.pendingBackgroundAgentCount >= 0) {
         backgroundAgentCount = r.pendingBackgroundAgentCount;
       }
-      // Accept compaction summary only immediately after a verified compact_boundary.
-      if (justCompacted && r.isCompactSummary === true) {
-        justCompacted = false;
+      // Injected context and compaction summaries are not requests.
+      if (r.isMeta === true || r.isCompactSummary === true) continue;
+      if (started && typed(body)) {
+        // Esc leaves a marker without an origin. It asks for nothing.
+        if (!r.origin && JSON.stringify(body).includes('[Request interrupted by user')) continue;
+        added += typed(body);
+        reopen();
         continue;
       }
-      justCompacted = false;
-      // Mid-turn injected meta records are allowed only before the final reply.
-      if (started && !parts.length && r.isMeta === true) continue;
-      if (parts.length && (typeof body === 'string' || Array.isArray(body) && body.some(p => p.type === 'text'))) {
-        followUp = true;
-        break;
-      }
       if (!started) {
-        requireData(!r.isMeta && !r.isCompactSummary);
         requireData(matches(Array.isArray(body) && body.length === 1 ? text(body) : body, task));
         started = true;
       } else {
@@ -241,7 +252,6 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
         }
       }
     } else if (r.type === 'assistant') {
-      justCompacted = false;
       const { role, id: messageId, content, stop_reason } = r.message;
       requireData(started && role === 'assistant');
       if (Array.isArray(content)) {
@@ -255,13 +265,14 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
           }
         }
       }
+      // Claude may persist thinking and text as distinct rows of one message.
+      // A different message means it went on working after an interim answer.
+      if (parts.length && (!finalId || messageId !== finalId)) reopen();
       if (stop_reason !== 'end_turn') {
-        requireData(!parts.length && (!stop_reason || stop_reason === 'tool_use'));
+        requireData(!stop_reason || stop_reason === 'tool_use');
         continue;
       }
       requireData(links.settled());
-      // Claude may persist thinking and text as distinct rows of one final message.
-      if (parts.length) requireData(typeof finalId === 'string' && finalId && messageId === finalId);
       requireData(Array.isArray(content) && content.length &&
         content.every(p => ['thinking', 'redacted_thinking', 'text'].includes(p.type)));
       finalId = messageId;
@@ -272,21 +283,21 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
     }
   }
   const backgroundPending = backgroundAgentCount > 0 || bgTaskIds.size > 0 || sawBgLaunchWithoutId;
-  if (backgroundPending && followUp) throw Error('user_active');
   if (options.allowBackgroundPending && !parts.length && (backgroundPending || resumed)) throw Error('background_pending');
+  if (started && !parts.length) throw unanswered();
   if (options.requireTurnDuration) requireData(hasTurnDuration);
   if (backgroundPending && !options.allowBackgroundPending) throw new Error('session_unconfirmed');
-  return { text: text(parts), hasTurnDuration, backgroundPending, followUp, model, after: links.tail() };
+  return { text: text(parts), added, hasTurnDuration, backgroundPending, model, after: links.tail() };
 }
 
 export function claude(raw: string, id: string, task: Task) {
   return claudeTurn(raw, id, task).text;
 }
 
-export function codex(raw: string, id: string, task: Task, model?: string) {
+export function codex(raw: string, id: string, task: Task, model?: string): Turn {
   const [meta, ...rows] = records(raw);
   requireData(meta.type === 'session_meta' && meta.payload.id === id && meta.payload.cwd === process.cwd());
-  let turn = '', input = false, context = false, result = '';
+  let turn = '', context = false, result = '', answer = '', started = false, added = 0;
   for (const { type, payload: p } of rows) {
     if (type === 'turn_context') {
       requireData(turn && p.turn_id === turn && p.cwd === process.cwd() && (!model || p.model === model));
@@ -294,6 +305,11 @@ export function codex(raw: string, id: string, task: Task, model?: string) {
     }
     requireData(type !== 'session_meta');
     if (type !== 'event_msg') continue;
+    if (p.type === 'turn_aborted' && p.reason === 'interrupted') {
+      turn = result = '';
+      context = false;
+      continue;
+    }
     requireData(!['error', 'turn_aborted', 'task_aborted'].includes(p.type));
     if (p.type === 'task_started') {
       requireData(!turn && typeof p.turn_id === 'string' && p.turn_id);
@@ -301,82 +317,98 @@ export function codex(raw: string, id: string, task: Task, model?: string) {
     } else if (p.type === 'item_completed') {
       requireData(turn && p.thread_id === id && p.turn_id === turn);
       if (p.item.type === 'UserMessage') {
-        requireData(!input && p.item.content.length === 1 && matches(text(p.item.content), task));
-        input = true;
+        const body = text(p.item.content);
+        if (started) added += amount(body);
+        else requireData(p.item.content.length === 1 && matches(body, task));
+        started = true;
+        result = answer = '';
       } else if (p.item.type === 'AgentMessage' && p.item.phase === 'final_answer') {
-        requireData(input && !result);
+        requireData(started);
         result = text(p.item.content);
       }
     } else if (p.type === 'task_complete') {
-      requireData(context && input && p.turn_id === turn);
+      requireData(context && started && p.turn_id === turn);
       if (p.error) {
         requireData(!result && p.last_agent_message == null && rows.at(-1).payload === p);
         const info = p.error.codex_error_info;
         rejectApi(info?.http_connection_failed?.http_status_code, [info]);
       }
       requireData(result && p.last_agent_message === result);
-      return result;
+      answer = result;
+      turn = result = '';
+      context = false;
     }
   }
-  throw Error('session_unconfirmed');
+  requireData(started);
+  if (!answer) throw unanswered();
+  return { text: answer, added };
 }
 
-export function opencode(raw: string, id: string, task: Task, model?: string) {
+export function opencode(raw: string, id: string, task: Task, model?: string, end?: number): Turn & { end: number } {
   // OpenCode stores sessions in SQLite. Use its own export rather than depending on the DB schema.
   const { info, messages: all } = JSON.parse(raw);
-  const next = all.findIndex((m: { info: { role: string } }, i: number) => i > 0 && m.info.role === 'user');
-  const messages = next < 0 ? all : all.slice(0, next);
-  requireData(info.id === id && info.directory === process.cwd() && messages.length >= 2);
-  const user = messages[0].info;
+  const messages = all.slice(0, end);
+  requireData(info.id === id && info.directory === process.cwd() && messages.length);
+  const users = new Set<string>();
+  let latest = '', answer = '', added = 0;
   for (const [index, { info: m, parts }] of messages.entries()) {
     requireData(m.sessionID === id && m.id &&
       Array.isArray(parts) && parts.every(p => p.sessionID === id && p.messageID === m.id));
-    if (!index) {
-      requireData(!m.error && m.role === 'user' && parts.length === 1 && matches(text(parts), task));
-      if (model && m.model) requireData(m.model.providerID + '/' + m.model.modelID === model);
-    } else {
-      requireData(m.role === 'assistant' && m.parentID === user.id && m.time?.completed &&
-        (!model || m.providerID + '/' + m.modelID === model));
-      if (m.error) {
-        requireData(next < 0 && index === messages.length - 1 && Number.isSafeInteger(m.time.completed));
-        rejectOpenCode(m.error, m.time.completed);
-      }
-      requireData(m.finish === (index === messages.length - 1 ? 'stop' : 'tool-calls'));
+    answer = '';
+    if (m.role === 'user') {
+      requireData(!m.error);
+      if (!index) {
+        requireData(parts.length === 1 && matches(text(parts), task));
+        if (model && m.model) requireData(m.model.providerID + '/' + m.model.modelID === model);
+      } else added += typed(parts.filter(p => !p.synthetic));
+      users.add(latest = m.id);
+      continue;
     }
+    requireData(index && m.role === 'assistant' && users.has(m.parentID) &&
+      (!model || m.providerID + '/' + m.modelID === model));
+    if (!m.time?.completed || m.error?.name === 'MessageAbortedError') continue;
+    if (m.error) {
+      requireData(index === messages.length - 1 && Number.isSafeInteger(m.time.completed));
+      rejectOpenCode(m.error, m.time.completed);
+    }
+    requireData(['stop', 'tool-calls'].includes(m.finish));
+    if (m.finish === 'stop' && m.parentID === latest) answer = text(parts);
   }
-  return text(messages.at(-1).parts);
+  if (!answer) throw unanswered();
+  return { text: answer, added, end: messages.length };
+}
+
+function agyRequest(step: { status: string; source: string; content: string }) {
+  requireData(step.status === 'DONE' && step.source === 'USER_EXPLICIT' && typeof step.content === 'string');
+  // agy 1.6 wraps the literal request before adding clock and model metadata.
+  const prefix = '<USER_REQUEST>\n', suffix = '\n</USER_REQUEST>';
+  const end = step.content.lastIndexOf(suffix);
+  requireData(step.content.startsWith(prefix) && end >= prefix.length);
+  const rest = step.content.slice(end + suffix.length);
+  requireData(!rest || rest.startsWith('\n<ADDITIONAL_METADATA>\n'));
+  return step.content.slice(prefix.length, end);
 }
 
 export function agy(raw: string, task: Task, model: string | undefined, session: string, previous?: number,
-  refusal?: () => Failure | undefined) {
+  refusal?: () => Failure | undefined): Turn {
   const all = records(raw);
   if (previous !== undefined) requireData(all[0]?.step_index > previous);
+  requireData(all.every((step, i) => Number.isSafeInteger(step.step_index) &&
+    (!i || step.step_index >= all[i - 1].step_index)));
   const first = all.findIndex(s => s.type === 'USER_INPUT');
-  const next = all.findIndex((s, i) => i > first && s.type === 'USER_INPUT');
-  const steps = next < 0 ? all : all.slice(0, next);
-  requireData(steps.every((step, i) => Number.isSafeInteger(step.step_index) &&
-    (!i || step.step_index >= steps[i - 1].step_index)));
-  const inputs = steps.filter(s => s.type === 'USER_INPUT');
-  const input = inputs[0];
-  requireData(inputs.length === 1 && input.status === 'DONE' && input.source === 'USER_EXPLICIT');
-  // agy 1.6 wraps the literal request before adding clock and model metadata.
-  const prefix = '<USER_REQUEST>\n';
-  const body = input.content.slice(prefix.length, prefix.length + task.length);
-  requireData(matches(body, task));
-  const request = prefix + body + '\n</USER_REQUEST>';
-  requireData(typeof input.content === 'string' && input.content.startsWith(request));
-  const suffix = input.content.slice(request.length);
-  requireData((!suffix || suffix.startsWith('\n<ADDITIONAL_METADATA>\n')) && !/<\/?USER_REQUEST>/.test(suffix));
-  if (next < 0 && steps.at(-1) === input && refusal) {
+  const input = all[first];
+  requireData(input && matches(agyRequest(input), task));
+  if (all.at(-1) === input && refusal) {
     const failure = refusal();
     if (failure) throw new TurnFailure(failure);
   }
   // Agy leaves RUNNING steps in the append-only log. Even a DONE planner
   // response may be interim. Only the matching system sender can finish a task.
   const pending = new Set<string>();
-  let resumed = false;
-  for (const step of steps.slice(first + 1)) {
-    if (step.status === 'RUNNING') {
+  let resumed = false, added = 0;
+  for (const step of all.slice(first + 1)) {
+    if (step.type === 'USER_INPUT') added += amount(agyRequest(step));
+    else if (step.status === 'RUNNING') {
       const id = session + '/task-' + step.step_index;
       if (step.source !== 'MODEL' || step.type !== 'GENERIC' ||
           !step.content?.split('\n').includes('Tool is running as a background task with task id: ' + id))
@@ -388,13 +420,10 @@ export function agy(raw: string, task: Task, model: string | undefined, session:
       if (sender && pending.delete(sender)) resumed = true;
     }
   }
-  const last = steps.at(-1);
-  if (pending.size || (resumed && last.type !== 'PLANNER_RESPONSE')) {
-    throw Error(next < 0 ? 'background_pending' : 'user_active');
-  }
-  requireData(last.step_index > input.step_index && (!model || last.model === model) &&
-    last.type === 'PLANNER_RESPONSE' && last.source === 'MODEL' && last.status === 'DONE' &&
-    (last.tool_calls === undefined || Array.isArray(last.tool_calls) && last.tool_calls.length === 0) &&
-    typeof last.content === 'string' && last.content.trim());
-  return { text: last.content as string, followUp: next >= 0, model: last.model as string, after: last.step_index as number };
+  const last = all.at(-1);
+  if (pending.size || (resumed && last.type !== 'PLANNER_RESPONSE' && last.type !== 'USER_INPUT')) throw Error('background_pending');
+  if (last.type !== 'PLANNER_RESPONSE' || last.source !== 'MODEL' || last.status !== 'DONE' ||
+      last.step_index <= input.step_index || (last.tool_calls ?? []).length !== 0 || !last.content?.trim()) throw unanswered();
+  requireData(!model || last.model === model);
+  return { text: last.content, added, model: last.model, after: last.step_index };
 }

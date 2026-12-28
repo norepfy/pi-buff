@@ -4,9 +4,9 @@ import { parentState } from './state.mts';
 import { wakeId } from './wake.mts';
 import { nativeTargets, parentKind } from './parent.mts';
 import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './policy.mts';
-import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running } from './pi-recovery.mts';
+import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running, steerNative } from './pi-recovery.mts';
 import { controlPi, collect, dispatch, submit } from './pi-task.mts';
-import { herdr, herdrParent, herdrTerminal, resources as herdrResources, type Pane } from './herdr.mts';
+import { herdr, herdrParent, herdrWithTimeout, herdrTerminal, resources as herdrResources, type Pane } from './herdr.mts';
 import { ternParent, ternTerminal, resources as ternResources } from './tern.mts';
 
 const nativeReceipt = /^native\.[a-z]+\.[0-9a-f]{32}$/;
@@ -16,7 +16,7 @@ const terminal = inTern ? ternTerminal : herdrTerminal;
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const help = `submitted ≠ done. Verify replies; never resend uncertain work or approve prompts.
 Same parent + directory. delegate status | delegate cancel RECEIPT.
-Running Pi: delegate steer RECEIPT --task "Correction" (same receipt; queued ≠ done). Don't type into its tab.
+Still running: delegate steer RECEIPT --task "Correction" (same receipt; queued ≠ done). Don't type into its tab.
 --keep only on request; delegate close RECEIPT for kept Pi.
 run/batch: --label TITLE (public; all or none), --model ID (Pi: exact provider/id from pi --no-extensions --list-models).
 Pi run/batch: --thinking ${thinkingLevels.join('|')} or omit for default.`;
@@ -138,8 +138,22 @@ async function main() {
     } catch (error) { return failure(error, { receipt }); }
   }
   if (command === 'steer') {
-    check(receiptPattern.test(token) && values.task?.trim() && Object.keys(values).length === 1 &&
-      !extra.length && !native.length, 'invalid_receipt');
+    const other = nativeReceipt.test(token);
+    check((other || receiptPattern.test(token)) && values.task?.trim() && !extra.length && !native.length &&
+      Object.keys(values).every(k => k === 'task' || (other && k === 'authorized')), 'invalid_receipt');
+    if (other) {
+      check(!inTern, 'not_wrapped');
+      const kind = token.split('.')[1];
+      check(nativeTargets.has(kind), 'invalid_receipt');
+      const task = promptFor(values.task!.trim());
+      check(Buffer.byteLength(task) <= 65536, 'invalid_task');
+      const { model } = running(token, parent.workspace_id);
+      const { grant } = authorize(kind, model, parent, scope);
+      try {
+        return await steerNative(token, parent.workspace_id, task, () => confirmGrant({ kind, model, task, grant }, herdr, true),
+          pane => herdrWithTimeout(['agent', 'prompt', pane, task], 10_000));
+      } catch (error) { return failure(error, { receipt: token }); }
+    }
     const saved = running(token, parent.workspace_id);
     const task = promptFor(values.task!);
     const { grant } = authorize('pi', saved.target.model, parent);

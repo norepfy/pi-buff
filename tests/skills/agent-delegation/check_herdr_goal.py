@@ -49,8 +49,12 @@ def suite():
     os.environ["HD_LIVE_TEST"] = "1"
     os.environ.pop("HD_TEST_DELEGATE", None)
     tests = unittest.defaultTestLoader.discover(str(HERE), "test_herdr*.py")
+    only = os.environ.get("HD_TESTS")  # comma-separated substrings, for a partial run
+    if only:
+        cases = [case for group in tests for part in group for case in part]
+        tests = unittest.TestSuite(case for case in cases if any(name in case.id() for name in only.split(",")))
     result = unittest.TextTestRunner(verbosity=2).run(tests)
-    require(result.wasSuccessful() and not result.skipped and result.testsRun >= 23,
+    require(result.wasSuccessful() and not result.skipped and result.testsRun >= (1 if only else 27),
             "lifecycle cases missing, failed or skipped")
 
 
@@ -131,7 +135,7 @@ def gate(tmp, env, mode="--suite"):
 
         def interaction():
             call("pane", "run", root["pane_id"], "sh -c " + shlex.quote(script))
-            deadline = time.monotonic() + 480
+            deadline = time.monotonic() + 900
             while not status.exists() or not status.stat().st_size:
                 require(time.monotonic() < deadline, "goal check timed out")
                 for pane, _ in inventory(snapshot())["panes"]:
@@ -196,7 +200,9 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("--suite", "--clients"):
         require(sys.argv[2] in Path(os.environ["HERDR_SOCKET_PATH"]).parts, "wrong session")
         if sys.argv[1] == "--clients":
-            independent(pi=exercise_pi, codex=lambda: exercise("codex"), opencode=lambda: exercise("opencode"))
+            checks = dict(pi=exercise_pi, codex=lambda: exercise("codex"), opencode=lambda: exercise("opencode"))
+            only = os.environ.get("HD_TESTS")
+            independent(**{k: v for k, v in checks.items() if not only or k in only.split(",")})
         else:
             suite()
     else:

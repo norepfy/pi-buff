@@ -84,6 +84,41 @@ out-of-band correction. Do not infer that old tabs can safely be closed.
 
 Regression checks: `node --test tests/skills/agent-delegation/herdr-{models,dispatch,authorization}.test.mts`.
 
+These rows predate steering after user input. The section below replaces the
+direct-input and draft rows.
+
+### Steering after the user joins in
+
+One rule for every client: each message in the tab extends the task, and the
+reply is the last complete answer once the worker has rested for three seconds.
+An earlier draft classified each message (queued, absorbed, interrupted, late)
+per client and needed five timers. The rule replaced it with the same results.
+
+Each case: the user types in the worker's tab, then the dispatcher steers the
+same receipt while the turn runs. Require both inputs in the final answer, one
+`result` wake, the original receipt and a kept tab.
+
+| Worker | Real client, scripted local model | Real model |
+| --- | --- | --- |
+| Claude Code 2.1.358 | Pass; also after Esc and after a question answered 30 s late | Pass |
+| Pi 1.12.0 | Pass in Herdr and Tern; two steers back to back | Pass (Herdr) |
+| OpenCode 1.19.6 | Pass, three runs | Pass |
+| Codex CLI 0.178.0 | Pass | **Not verified:** the checkout was not trusted in Codex |
+| agy 1.6.4 | No local endpoint | Pass |
+
+The real-model task ran a 25 s shell command. The user gave one code word; the
+dispatcher then gave a second and corrected the reply format. Each reply had to
+match exactly. One small task per model; not evidence about complex corrections.
+
+What the live runs ruled out:
+
+- Counting messages to tell the user's input from the dispatcher's. agy merges
+  queued messages into one record, so the amount of text is compared instead.
+- Trusting a successful send. OpenCode dropped a message typed as its session
+  opened. An update missing from the native log is `steer_unconfirmed`.
+
+Steering is refused after revocation, at an open question and after Esc.
+
 ## Native quota and API refusals
 
 Decision: check the current CLI after authorization, before opening a tab or

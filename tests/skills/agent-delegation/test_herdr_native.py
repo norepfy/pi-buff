@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -25,6 +26,19 @@ def reject_request(handler, status, code):
     handler.wfile.write(json.dumps(dict(type="error", error=error)).encode())
 
 
+def hold_additions(fixture, body):
+    """Hold the first model reply, then answer only with additions the model really received."""
+    probe = re.search(r"SteerProbe-[0-9a-f]{32}", body)
+    if not probe:
+        return None
+    (fixture / ("ready-" + probe[0])).touch()
+    for _ in range(250):
+        if (fixture / ("release-" + probe[0])).exists():
+            break
+        time.sleep(.1)
+    return "saw:" + ",".join(dict.fromkeys(re.findall(r"Add-\w+", body)))
+
+
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -40,6 +54,16 @@ class Provider(http.server.BaseHTTPRequestHandler):
         background = "KeptBash-" in messages
         if background:
             reply = "resumed-ok" if "<task-notification>" in messages else "waiting"
+        # A large reported context makes the real client compact mid-turn.
+        compact = "CompactProbe-" in messages and "compacted-summary" not in messages
+        tools = any(t.get("name") == "Bash" for t in body.get("tools", []))
+        if compact and "toolu_compact" in messages:
+            reply = "<summary>compacted-summary of CompactProbe-</summary>"
+        elif "compacted-summary" in messages:
+            reply = f"follow-{messages.count('CompactFollow-')}" if "CompactFollow-" in messages else "compacted-ok"
+        steered = "SteerProbe-" in messages and tools
+        if steered:
+            reply = hold_additions(self.server.fixture, messages)
         msg = dict(id="msg_" + uuid4().hex, role="assistant", type="message",
                    content=[dict(type="text", text=reply)], model=body.get("model"),
                    stop_reason="end_turn", usage=dict(input_tokens=30, output_tokens=4))
@@ -55,6 +79,21 @@ class Provider(http.server.BaseHTTPRequestHandler):
             block = dict(type="tool_use", id="toolu_sleep", name="Bash", input={})
             args = dict(command="sleep 6", run_in_background=True) if background else dict(command="sleep 30", timeout=1000)
             delta = dict(type="input_json_delta", partial_json=json.dumps(args))
+            reason = "tool_use"
+        elif steered and "WithTool" in messages and "toolu_steer" not in messages:
+            block = dict(type="tool_use", id="toolu_steer", name="Bash", input={})
+            delta = dict(type="input_json_delta", partial_json=json.dumps(dict(command="sleep 3")))
+            reason = "tool_use"
+        elif steered and "AskUser" in messages and "toolu_ask" not in messages:
+            block = dict(type="tool_use", id="toolu_ask", name="AskUserQuestion", input={})
+            options = [dict(label=c, description=c) for c in ("Red", "Blue")]
+            delta = dict(type="input_json_delta", partial_json=json.dumps(dict(questions=[
+                dict(question="Which color?", header="Color", multiSelect=False, options=options)])))
+            reason = "tool_use"
+        elif compact and tools and "toolu_compact" not in messages:
+            block = dict(type="tool_use", id="toolu_compact", name="Read", input={})
+            delta = dict(type="input_json_delta", partial_json=json.dumps(dict(file_path=str(self.server.fixture / "empty/CLAUDE.md"))))
+            msg["usage"] = dict(input_tokens=990_000, output_tokens=4)
             reason = "tool_use"
         else:
             block = dict(type="text", text="")
@@ -345,6 +384,156 @@ class NativeTests(unittest.TestCase):
         self.closed(job["pane"])
         self.assertEqual(self.call("collect", job["receipt"])["result"], "interactive-ok")
 
+    def test_claude_compacting_mid_turn_is_collected_and_resumable(self):
+        (self.options["cwd"] / "CLAUDE.md").write_text("Fixture instructions.\n")
+        first = self.call("run", "--kind", "claude", "--task", "CompactProbe-" + uuid4().hex)
+        self.assertEqual((first["status"], first["result"], first["cleanup"]),
+                         ("result_candidate", "compacted-ok", "closed"))
+        [log] = (self.root / "projects").glob("*/" + first["session"] + ".jsonl")
+        rows = [r for r in map(json.loads, log.read_text().splitlines()) if r.get("uuid")]
+        [start] = [i for i, r in enumerate(rows) if r.get("subtype") == "compact_boundary"]
+        [end] = [i for i, r in enumerate(rows) if r.get("isCompactSummary")]
+        between = rows[start + 1:end]
+        self.assertTrue(all(r["type"] == "attachment" for r in between))
+        second = self.call("ask", first["receipt"], "--task", "CompactFollow-" + uuid4().hex)
+        self.assertEqual((second["result"], second["session"], second["cleanup"]),
+                         ("follow-1", first["session"], "closed"))
+        self.closed(first["pane"], second["pane"])
+
+    def steering(self, *extra, kind="claude", wake=False):
+        """Start a worker and return once its first model request is in flight."""
+        probe = "SteerProbe-" + uuid4().hex
+        if wake:
+            self.options["env"].update(PI_SESSION_ID="steer", PI_WAKE_ACTIVE_SESSION="steer",
+                                       PI_WAKE_ROOT=str(self.root / ("wake-" + probe)))
+        job = self.call("run", "--async", "--kind", kind, "--task", " ".join([probe, *extra]))
+        self.wait((self.root / ("ready-" + probe)).exists)
+        return job, self.root / ("release-" + probe)
+
+    def events(self):
+        return list(Path(self.options["env"]["PI_WAKE_ROOT"]).glob("inbox/*/*.json"))
+
+    def claude_rows(self, session):
+        [log] = (self.root / "projects").glob("*/" + session + ".jsonl")
+        return list(map(json.loads, log.read_text().splitlines()))
+
+    def test_claude_steer_after_and_during_a_step(self):
+        for extra in ((), ("WithTool",)):
+            with self.subTest(extra=extra):
+                job, release = self.steering(*extra, wake=True)
+                first = 'Add-one: keep "quotes",\n  a second line and 中文'
+                for update in (first, "Add-two"):
+                    queued = self.call("steer", job["receipt"], "--task", update)
+                    self.assertEqual(queued, dict(status="queued", receipt=job["receipt"], pane=job["pane"]))
+                self.assertEqual(self.call("collect", "--async", job["receipt"])["status"], "submitted")
+                release.touch()
+                self.wait(self.events)
+                self.assertEqual([json.loads(e.read_text())["kind"] for e in self.events()], ["result"])
+                self.assertEqual(self.call("steer", job["receipt"], "--task", "late", code=1)["reason"], "not_running")
+                result = self.call("collect", job["receipt"])
+                self.assertEqual((result["result"], result.get("reason"), result["cleanup"]),
+                                 ("saw:Add-one,Add-two", None, "closed"))
+                raw = json.dumps(self.claude_rows(result["session"]), ensure_ascii=False)
+                self.assertIn(json.dumps(first, ensure_ascii=False)[1:-1], raw)
+                follow = self.call("ask", job["receipt"], "--task", "Add-three")
+                self.assertEqual((follow["result"], follow["session"]), ("saw:Add-one,Add-two,Add-three", result["session"]))
+                self.closed(job["pane"], follow["pane"])
+
+    def test_claude_user_input_is_delivered_once_and_keeps_the_tab(self):
+        def interrupt(pane):
+            # A real user focuses the pane first. Before any output, Claude
+            # returns the prompt to the editor instead of logging an interrupt.
+            parent = os.environ["HERDR_TAB_ID"]
+            herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
+            herdr("agent", "send-keys", pane, "esc")
+            time.sleep(7)  # longer than the ordinary idle verification window
+            herdr("tab", "focus", parent)
+
+        def stop_tool(pane):
+            [release] = [p for p in self.root.glob("ready-*") if not (self.root / p.name.replace("ready", "release")).exists()]
+            (self.root / release.name.replace("ready", "release")).touch()
+            time.sleep(3.5)  # the shell command is running
+            interrupt(pane)
+
+        for name, extra, before in (("queued", (), None), ("absorbed", ("WithTool",), None),
+                                    ("interrupted", (), interrupt), ("stopped", ("WithTool",), stop_tool)):
+            with self.subTest(name):
+                job, release = self.steering(*extra, wake=True)
+                pane = job["pane"]
+                try:
+                    if before:
+                        before(pane)
+                        self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-no", code=1)["reason"], "not_running")
+                    herdr("agent", "prompt", pane, "Add-user")
+                    if name == "queued":
+                        herdr("agent", "prompt", pane, "Add-more")
+                    self.assertEqual(self.call("collect", "--async", job["receipt"])["status"], "submitted")
+                    release.touch()
+                    self.wait(self.events)
+                    expected = "saw:Add-user" + (",Add-more" if name == "queued" else "")
+                    result = self.call("collect", job["receipt"])
+                    self.assertEqual((result["result"], result["reason"], result["cleanup"]),
+                                     (expected, "user_active", "kept"))
+                    self.assertEqual(self.events(), [])
+                    # The task is over. Unrelated conversation is not delivered.
+                    herdr("agent", "prompt", pane, "Add-unrelated", "--wait", "--until", "working", "--timeout", "5000")
+                    self.wait(lambda: "saw:Add-user" in json.dumps(self.claude_rows(result["session"])[-12:])
+                              and "Add-unrelated" in json.dumps(self.claude_rows(result["session"])))
+                    time.sleep(6)
+                    self.assertEqual(self.events(), [])
+                    self.assertEqual(self.call("pending"), [])
+                finally:
+                    herdr("pane", "close", pane)
+                    self.closed(pane)
+
+    def test_claude_steer_after_user_input_but_not_after_revocation(self):
+        job, release = self.steering()
+        pane, parent = job["pane"], os.environ["HERDR_TAB_ID"]
+        self.call("revoke", "--kind", "claude")
+        self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-no", code=1)["reason"], "authorization_required")
+        self.call("grant", "--kind", "claude")
+        try:
+            herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
+            herdr("agent", "prompt", pane, "Add-user")
+            # The user is still looking at the tab, then leaves.
+            self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-one")["status"], "queued")
+            herdr("tab", "focus", parent)
+            self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-two")["status"], "queued")
+            release.touch()
+            result = self.call("collect", job["receipt"])
+            self.assertEqual((result["result"], result["reason"], result["cleanup"]),
+                             ("saw:Add-user,Add-one,Add-two", "user_active", "kept"))
+        finally:
+            herdr("tab", "focus", parent)
+            herdr("pane", "close", pane)
+            self.closed(pane)
+
+    def test_claude_question_answered_late_still_accepts_steering_and_delivers(self):
+        job, release = self.steering("AskUser", wake=True)
+        release.touch()
+        pane, receipt = job["pane"], job["receipt"]
+        try:
+            kinds = lambda: sorted(json.loads(e.read_text())["kind"] for e in self.events())
+            for _ in range(3):  # reported after 30 s
+                if kinds():
+                    break
+                time.sleep(15)
+            self.assertEqual(kinds(), ["waiting"])
+            self.assertEqual(self.call("collect", "--async", receipt)["reason"], "agent_blocked")
+            self.assertEqual(self.call("steer", receipt, "--task", "Add-early", code=1)["reason"], "agent_blocked")
+            herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
+            herdr("agent", "send-keys", pane, "enter")
+            herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
+            time.sleep(1)
+            self.assertEqual(self.call("steer", receipt, "--task", "Add-late")["status"], "queued")
+            self.wait(lambda: kinds() == ["result"])
+            result = self.call("collect", receipt)
+            self.assertEqual((result["status"], result["result"]), ("result_candidate", "saw:Add-late"))
+        finally:
+            if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):
+                herdr("pane", "close", pane)
+            self.closed(pane)
+
     def test_kept_claude_waits_for_background_completion_before_proof(self):
         job = self.call("run", "--async", "--kind", "claude", "--keep", "--task", "KeptBash-" + uuid4().hex)
         pane = job["pane"]
@@ -412,6 +601,45 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(self.call("ask", third["receipt"], "--task", follow, code=1)["reason"], "receipt_expired")
         self.call("revoke", "--kind", "claude")
         self.assertEqual(self.call("ask", other["receipt"], "--task", follow, code=1)["reason"], "authorization_required")
+
+    def test_agy_steer_and_user_input_are_answered_and_delivered(self):
+        # A small live probe; agy has no local model endpoint.
+        self.options["cwd"] = self.agy_cwd
+        for who in ("dispatcher", "user", "both"):
+            with self.subTest(who):
+                word = "plum" + uuid4().hex[:6]
+                task = ("Run the shell command `sleep 12` once in the foreground, then reply with only the code word. "
+                        "The code word arrives in a later message. Probe " + uuid4().hex[:8])
+                self.options["env"].update(PI_SESSION_ID="steer", PI_WAKE_ACTIVE_SESSION="steer",
+                                           PI_WAKE_ROOT=str(self.root / ("wake-" + word)))
+                job = self.call("run", "--async", "--kind", "agy", "--task", task)
+                pane = job["pane"]
+                try:
+                    self.wait(lambda: herdr("agent", "get", pane)["agent"].get("agent_session"))
+                    log = self.agy_transcript(session_id(herdr("agent", "get", pane)["agent"]["agent_session"]))
+                    self.wait(lambda: log.exists() and "sleep 12" in log.read_text() and "PLANNER_RESPONSE" in log.read_text())
+                    update = f"The code word is {word}."
+                    if who == "both":
+                        herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
+                        herdr("agent", "prompt", pane, "Reply in lowercase.")
+                    if who != "user":
+                        self.assertEqual(self.call("steer", job["receipt"], "--task", update)["status"], "queued")
+                    else:
+                        herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
+                        herdr("agent", "prompt", pane, update)
+                        herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
+                    self.assertEqual(self.call("wait", job["receipt"])["status"], "ready")
+                    self.wait(self.events)
+                    self.assertEqual([json.loads(e.read_text())["kind"] for e in self.events()], ["result"])
+                    result = self.call("collect", job["receipt"])
+                    self.assertIn(word, result["result"])
+                    self.assertEqual((result.get("reason"), result["cleanup"]),
+                                     (None, "closed") if who == "dispatcher" else ("user_active", "kept"))
+                    self.assertEqual(log.read_text().count(update), 1)
+                finally:
+                    if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):
+                        herdr("pane", "close", pane)
+                    self.closed(pane)
 
     def test_agy_resumes_the_same_conversation_without_keep(self):
         self.options["cwd"] = self.agy_cwd
@@ -624,7 +852,7 @@ class NativeTests(unittest.TestCase):
         line = "current = await verify(pid);"
         self.assertEqual(native.read_text().count(line), 1)
         native.write_text(native.read_text().replace(line, """
-          if (!failures && !settled && !(await import('node:fs')).existsSync('missed')) {
+          if (!failures && !(await import('node:fs')).existsSync('missed')) {
             (await import('node:fs')).writeFileSync('missed', pane);
             throw Error('herdr_failed');
           }
@@ -638,12 +866,12 @@ class NativeTests(unittest.TestCase):
     def test_client_exits_after_proof(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "after-proof")
         native = scripts / "native.mts"
-        line = "saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);"
+        line = "saveProof(ref, turn);\n                break;"
         self.assertIn(line, native.read_text())
-        native.write_text(native.read_text().replace(line, line + """
+        native.write_text(native.read_text().replace(line, line.replace("break;", """
           (await import('node:fs')).writeFileSync('verified', pane);
           await sleep(2000);
-        """))
+          break;""")))
         self.hd = scripts / "delegate"
         job = self.call("run", "--async", "--kind", "claude", "--task", "Exit after answer")
         verified = self.options["cwd"] / "verified"

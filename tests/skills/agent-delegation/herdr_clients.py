@@ -13,7 +13,7 @@ import time
 import tomllib
 from uuid import uuid4
 
-from test_herdr_native import herdr, native_caller, reject_request, request_fixture, session_id
+from test_herdr_native import herdr, hold_additions, native_caller, reject_request, request_fixture, session_id
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
@@ -28,6 +28,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
             # OpenCode retries 429; 402 is terminal.
             return reject_request(self, 402, "insufficient_balance")
         answer = "second-ok" if b"Followup-" in body else "first-ok"
+        held = hold_additions(self.server.fixture, body.decode())
+        if held is not None:
+            answer = held
         time.sleep(2)  # allow the working state to be observed
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -75,10 +78,11 @@ def clients(root):
     shutil.copytree(packages / "node_modules", op / "node_modules")
     for filename in ["package.json", "package-lock.json"]:
         shutil.copyfile(packages / filename, op / filename)
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "TERM", "LANG", "SHELL")}
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "TERM", "LANG", "SHELL") or k.startswith(("__", "HD_TESTS"))}
     (config / "fish").mkdir()
     (config / "fish/config.fish").write_text("set -gx PATH " + shlex.join(env["PATH"].split(":")) + " $PATH\n")
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+        server.fixture = root
         url = f"http://127.0.0.1:{server.server_port}/v1"
         (codex / "config.toml").write_text(f'''model = "gpt-5.4"
 model_provider = "local"
@@ -114,7 +118,7 @@ trust_level = "trusted"
 
 def exercise_pi():
     """Use the same controlled Pi turns as Tern, under real Herdr identity hooks."""
-    from check_tern_delegation import CLI, Model, check_recursive, check_steer, configure_pi, wait
+    from check_tern_delegation import CLI, Model, check_recursive, check_steer, check_user_input, configure_pi, wait
 
     root = Path.home()
     cwd = root / "empty"
@@ -140,8 +144,13 @@ def exercise_pi():
                   pi.appendEntry('padding', { data: 'x'.repeat(1024 * 1024) });
               });
             }""")
-            check_steer(call, panes, panes())
+            check_steer(call, panes, panes(), wake_probe(env, root / "wake-steer"))
             large.unlink()
+            check_user_input(call, panes, panes(), lambda task: wake_probe(env, root / ("wake-" + task)),
+                             lambda pane, text: herdr("agent", "prompt", pane, text),
+                             lambda pane: herdr("agent", "send-keys", pane, "esc"))
+            for key in ("PI_SESSION_ID", "PI_WAKE_ACTIVE_SESSION", "PI_WAKE_ROOT"):
+                env.pop(key)
             assert any(file.stat().st_size > 8 * 1024 * 1024 for file in agent.glob("sessions/*/*.jsonl"))
             before = panes()
             kept = call("run", "--keep", "--task", "exit-after-collection")
@@ -188,6 +197,37 @@ def exercise_pi():
             server.shutdown()
 
 
+def wake_probe(env, root):
+    """Advertise a pi-wake inbox; require exactly one result event before collection."""
+    env.update(PI_SESSION_ID="steer", PI_WAKE_ACTIVE_SESSION="steer", PI_WAKE_ROOT=str(root))
+
+    def woken():
+        deadline = time.monotonic() + 40
+        while not (events := list(root.glob("inbox/*/*.json"))):
+            if time.monotonic() > deadline:
+                raise RuntimeError("dispatcher was not woken")
+            time.sleep(.2)
+        if [json.loads(e.read_text())["kind"] for e in events] != ["result"]:
+            raise RuntimeError("wrong or duplicate wake")
+    return woken
+
+
+def dump(kind, root, result):
+    """Fixture-only record shapes for a failed probe."""
+    if kind == "codex":
+        for path in (root / ".codex/sessions").glob("*/*/*/*.jsonl"):
+            if "SteerProbe-" in path.read_text():
+                for row in map(json.loads, path.read_text().splitlines()):
+                    if row["type"] != "response_item":
+                        print(row["type"], json.dumps(row["payload"])[:300], flush=True)
+                print("--", flush=True)
+    else:
+        listing = json.loads(subprocess.check_output(["opencode", "session", "list", "--format", "json"], cwd=root / "empty"))
+        raw = subprocess.check_output(["opencode", "export", listing[0]["id"], "--pure"], text=True, cwd=root / "empty")
+        for m in json.loads(raw)["messages"]:
+            print(json.dumps(m["info"])[:500], json.dumps(m["parts"])[:400], flush=True)
+
+
 def exercise(kind):
     hd = Path(__file__).resolve().parents[3] / "skills/agent-delegation/scripts/delegate"
     root = Path.home()
@@ -196,6 +236,8 @@ def exercise(kind):
 
     def run(*args, code=0):
         p = subprocess.run([hd, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=70)
+        if p.returncode != code and not p.stdout.strip():
+            raise RuntimeError(f"{kind}: {args[0]} crashed: {p.stderr[-600:]}")
         if p.returncode != code:
             raise RuntimeError(f"{kind}: {args[0]} failed: {json.loads(p.stdout).get('reason')}")
         return json.loads(p.stdout)
@@ -212,6 +254,41 @@ def exercise(kind):
     job = run("run", "--authorized", "session", "--kind", kind, "--task", "Verify-" + uuid4().hex)
     check(job["cleanup"] == "closed" and job["result"] == "first-ok", "first turn or cleanup failed")
     check(all(p["pane_id"] != job["pane"] for p in herdr("pane", "list")["panes"]), "pane left after return")
+    for who in ("dispatcher", "user", "both"):
+        probe = "SteerProbe-" + uuid4().hex
+        woken = wake_probe(env, root / ("wake-" + probe))
+        job = run("run", "--authorized", "session", "--kind", kind, "--async", "--task", probe)
+        pane = job["pane"]
+        try:
+            deadline = time.monotonic() + 30
+            while not (root / ("ready-" + probe)).exists():
+                check(time.monotonic() < deadline, "worker did not start")
+                time.sleep(.2)
+            if who != "dispatcher":
+                time.sleep(1)  # a person first sees the session; OpenCode drops keys while opening it
+            for update in ("Add-one: first\n  second line", "Add-two"):
+                if who == "dispatcher" or (who == "both" and update == "Add-two"):
+                    if who == "both":
+                        herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
+                    check(run("steer", job["receipt"], "--task", update)["status"] == "queued", "not queued")
+                    herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
+                else:
+                    herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
+                    herdr("agent", "prompt", pane, update)
+                    herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
+            (root / ("release-" + probe)).touch()
+            woken()
+            result = run("collect", job["receipt"])
+            expected = (None, "closed") if who == "dispatcher" else ("user_active", "kept")
+            if (result.get("result"), result.get("reason"), result["cleanup"]) != ("saw:Add-one,Add-two", *expected):
+                dump(kind, root, result)
+                check(False, f"{who} input: {result}")
+            print(f"PASS: {kind} {who} input received, answered and delivered", flush=True)
+        finally:
+            if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):
+                herdr("pane", "close", pane)
+    for key in ("PI_SESSION_ID", "PI_WAKE_ACTIVE_SESSION", "PI_WAKE_ROOT"):
+        env.pop(key)
     job = run("run", "--authorized", "session", "--kind", kind, "--keep", "--async", "--task", "First-" + uuid4().hex)
     pane = job["pane"]
     try:

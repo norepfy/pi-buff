@@ -25,7 +25,7 @@ class Model(BaseHTTPRequestHandler):
     cancel_release = threading.Event()
     leaves = {}
     writers = threading.Barrier(2)
-    steering = {name: (threading.Event(), threading.Event()) for name in ("steer-start", "steer-middle")}
+    steering = {name: (threading.Event(), threading.Event()) for name in ("steer-start", "steer-middle", "user-start", "stop-start")}
 
     def log_message(self, *_):
         pass
@@ -119,7 +119,7 @@ def wait(test, seconds=15):
     raise RuntimeError("timeout")
 
 
-def check_steer(call, tabs, before):
+def check_steer(call, tabs, before, woken=lambda: None):
     """Two updates spanning provisional stops, then automatic cleanup and continuation."""
     job = call("run", "--async", "--task", "steer-start")
     receipt, pane = job["receipt"], job["pane"]
@@ -133,6 +133,7 @@ def check_steer(call, tabs, before):
             release.set()
         assert call("wait", receipt)["status"] == "ready"
         assert call("steer", receipt, "--task", "late", code=1)["reason"] == "not_running"
+        woken()
         state, = (s for s in call("status") if s["receipt"] == receipt)
         assert state["status"] == "done" and state["resource"] == "gone", state
         result = call("collect", receipt)
@@ -143,6 +144,39 @@ def check_steer(call, tabs, before):
     finally:
         for _, release in Model.steering.values():
             release.set()
+
+
+def check_user_input(call, tabs, before, wake, say, esc):
+    """Direct typing extends the delivery and never locks out the dispatcher; the tab stays."""
+    for task, interrupt in (("user-start", False), ("stop-start", True)):
+        ready, release = Model.steering[task]
+        release.clear()  # an earlier check releases every held request
+        woken = wake(task)
+        job = call("run", "--async", "--task", task)
+        try:
+            assert ready.wait(15), task
+            if interrupt:
+                esc(job["pane"])
+                time.sleep(2)
+                assert call("steer", job["receipt"], "--task", "no", code=1)["reason"] == "not_running"
+            for text in ("added-two",) if interrupt else ("added-one", "added-two"):
+                say(job["pane"], text)
+                time.sleep(.3)
+            if not interrupt:
+                # Back to back, with the user's own messages still queued.
+                for text in ("steer-three", "steer-four"):
+                    assert call("steer", job["receipt"], "--task", text)["status"] == "queued"
+            release.set()
+            woken()
+            result = call("collect", job["receipt"])
+            assert (result["result"], result["reason"], result["cleanup"]) == (
+                "answer: added-two!" if interrupt else "answer: steer-four!", "user_active", "kept"), result
+            assert set(tabs()) == set(before) | {job["pane"]} and not any(row["recovered"] for row in call("pending"))
+        finally:
+            release.set()
+            call("close", job["receipt"])
+        wait(lambda: tabs() == before)
+    print("PASS: Pi user input, Esc and later steers, answered and delivered once", flush=True)
 
 
 def check_recursive(call, tabs, before):
@@ -254,20 +288,18 @@ def exercise(root, url):
             caller["PI_SESSION_ID"] = sid
             assert tabs() == before
             check_steer(call, tabs, before)
-            # Cancel exactly one live turn, not a sibling or a user's draft.
+            def say(pane, text):
+                tern("send", pane, "text", text)
+                tern("send", pane, "keys", "enter")
+            check_user_input(call, tabs, before, lambda task: lambda: call("wait", call("pending")[0]["receipt"]),
+                             say, lambda pane: tern("send", pane, "keys", "escape"))
+            # Cancel exactly one live turn, not a sibling.
             stop, sibling = call("batch", "--async", "cancel-by-receipt", "not-cancelled")
             receipt, pane = stop["receipt"], stop["pane"]
             try:
                 pid = json.loads(tern("process", pane, "--json"))["foreground"]["pid"]
                 assert call("cancel", receipt, sibling["receipt"], code=1)["reason"] == "invalid_receipt"
                 assert call("cancel", receipt, cwd=agent, code=1)["status"] == "unconfirmed"
-                tern("send", pane, "text", "KEEP_DRAFT")
-                wait(lambda: "KEEP_DRAFT" in tern("capture", pane))
-                assert call("steer", receipt, "--task", "do not send", code=1)["reason"] == "draft_present"
-                assert call("cancel", receipt, code=1)["reason"] == "draft_present"
-                assert "KEEP_DRAFT" in tern("capture", pane)
-                tern("send", pane, "keys", "ctrl+u")
-                wait(lambda: "KEEP_DRAFT" not in tern("capture", pane))
                 with ThreadPoolExecutor(1) as workers:
                     waiting = workers.submit(call, "wait", receipt)
                     result = call("cancel", receipt)
@@ -281,7 +313,7 @@ def exercise(root, url):
                 assert call("cancel", sibling["receipt"], code=1)["reason"] == "not_running"
                 assert call("collect", sibling["receipt"])["result"] == "answer: not-cancelled!"
                 assert not call("pending") and tabs() == before
-                print("PASS: cancel one Pi receipt, preserving draft and sibling", flush=True)
+                print("PASS: cancel one Pi receipt, preserving its sibling", flush=True)
             finally:
                 Model.cancel_release.set()
             single = call("run", "--task", "one\n'$(echo never)'")
@@ -392,9 +424,6 @@ def exercise(root, url):
             follow = call("ask", kept["receipt"], "--keep", "--task", "two")
             assert follow["pane"] == pane and follow["result"] == "answer: two!"
             assert "DRAFT_SENTINEL" in tern("capture", pane)
-            assert call("close", follow["receipt"], code=1)["reason"] == "draft_present"
-            tern("send", pane, "keys", "ctrl+u")
-            wait(lambda: "DRAFT_SENTINEL" not in tern("capture", pane))
             assert call("close", follow["receipt"])["status"] == "closed"
             if Path("/proc/self").exists():
                 wait(lambda: not Path(f"/proc/{process['pid']}").exists())
@@ -412,10 +441,13 @@ def exercise(root, url):
             assert call("collect", recovered["receipt"])["result"] == "answer: slow!"
             cancelled = call("run", "--async", "--task", "cancel")
             tern("send", cancelled["pane"], "keys", "escape")
+            # The user may be about to type a correction. The dispatcher can end the wait.
+            time.sleep(2)
+            assert call("collect", "--async", cancelled["receipt"])["status"] == "submitted"
+            assert cancelled["pane"] in tabs()
+            assert call("cancel", cancelled["receipt"])["status"] == "cancelled"
             wait(lambda: tabs() == before)
-            failed = call("collect", cancelled["receipt"], code=1)
-            assert failed["status"] == "unconfirmed" and failed["cleanup"] == "recovered"
-            assert "result" not in failed and call("pending") == []
+            assert call("pending") == []
 
             assert "answer: parent!" in tern("capture", parent)
             # Interrupt the real parent's bash tool, not the child or the detached owner.

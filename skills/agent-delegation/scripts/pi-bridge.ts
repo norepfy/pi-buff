@@ -4,14 +4,16 @@ import { rmdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createServer, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
-import { promptHash } from './pi-reply.mts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 export default function delegation(pi: ExtensionAPI) {
   pi.registerFlag('delegation-socket', { type: 'string', description: 'Private delegation channel' });
-  let turn: { client: Socket; receipt: string; steers: number; cancelling?: boolean; userActive?: boolean } | undefined;
+  let turn: { client: Socket; receipt: string; cancelling?: boolean; userActive?: boolean; idle?: NodeJS.Timeout } | undefined;
   pi.on('input', event => {
-    if (turn && event.source !== 'extension') turn.userActive = true;
+    if (!turn || event.source === 'extension') return;
+    // More input extends this delivery and keeps the tab.
+    turn.userActive = true;
+    turn.client.write('input\n');
   });
   pi.on('session_start', (event, ctx) => {
     const socket = pi.getFlag('delegation-socket');
@@ -29,30 +31,31 @@ export default function delegation(pi: ExtensionAPI) {
           const { size, task, model, thinking, close, receipt, cancel, steer } = JSON.parse(line);
           if (cancel || steer) {
             // Commands are scoped to the exact live dispatch, never just a tab.
-            if (!turn || turn.receipt !== (cancel || steer) || ctx.isIdle()) return client.end('not_running\n');
-            if (turn.userActive || ctx.hasPendingMessages()) return client.end('user_active\n');
-            if (ctx.ui.getEditorText()) return client.end('draft_present\n');
+            if (!turn || turn.receipt !== (cancel || steer) || (ctx.isIdle() && !(cancel && turn.idle))) return client.end('not_running\n');
             if (steer) {
               if (turn.cancelling || turn.client.destroyed) return client.end('not_running\n');
               if (typeof task !== 'string' || !task.trim()) return client.end('invalid_task\n');
-              if (turn.steers >= 64) return client.end('steer_limit\n');
-              // The owner observes these digests in queue order, before settlement.
-              // Only the matching sequence in the native log proves delivery.
-              turn.steers++;
-              turn.client.write('steer:' + promptHash(task) + '\n');
+              // The owner counts these against the native log before accepting a reply.
+              turn.client.write('steer\n');
               pi.sendUserMessage(task, { deliverAs: 'steer' });
               return client.end('queued\n');
             }
+            if (turn.userActive || ctx.hasPendingMessages()) return client.end('user_active\n');
             if (!turn.cancelling) {
               turn.cancelling = true;
-              ctx.abort();
+              if (turn.idle) {
+                // Already stopped with Esc, and no correction followed.
+                const { client: owner, idle } = turn;
+                clearTimeout(idle);
+                turn = undefined;
+                owner.write('cancelled\n');
+              } else ctx.abort();
             }
             return client.end('cancelling\n');
           }
           if (turn || !ctx.isIdle() || ctx.hasPendingMessages() ||
               (statSync(path, { throwIfNoEntry: false })?.size ?? 0) !== size) throw Error();
           if (close) {
-            if (ctx.ui.getEditorText()) return client.end('draft_present\n');
             client.end('closing\n');
             // Tern owns the process; Herdr owns the shell and its pane.
             if (close === 'exit') ctx.shutdown();
@@ -62,7 +65,7 @@ export default function delegation(pi: ExtensionAPI) {
               (thinking && pi.getThinkingLevel() !== thinking) ||
               (model && ctx.model?.provider + '/' + ctx.model?.id !== model)) throw Error();
           if (!receipt) throw Error();
-          turn = { client, receipt, steers: 0 };
+          turn = { client, receipt };
           pi.sendUserMessage(task);
         } catch {
           if (turn?.client === client) turn = undefined;
@@ -81,12 +84,26 @@ export default function delegation(pi: ExtensionAPI) {
       }
     });
   });
-  pi.on('agent_start', () => { turn?.client.write('started\n'); });
+  pi.on('agent_start', () => {
+    if (turn) {
+      clearTimeout(turn.idle);
+      turn.idle = undefined;
+    }
+    turn?.client.write('started\n');
+  });
   pi.on('agent_settled', event => {
     if (!turn) return;
-    let outcome = 'settled';
-    if (turn.userActive) outcome = 'user_active';
-    else if (turn.cancelling && event.aborted) outcome = 'cancelled';
+    if (event.aborted && !turn.cancelling) {
+      // Esc usually precedes a correction. Wait a bounded time for the next input.
+      const stopped = turn;
+      stopped.idle = setTimeout(() => {
+        stopped.client.write('user_active\n');
+        if (turn === stopped) turn = undefined;
+      }, 30 * 60_000);
+      stopped.idle.unref();
+      return;
+    }
+    const outcome = !event.aborted ? 'settled' : turn.userActive ? 'user_active' : 'cancelled';
     turn.client.write(outcome + '\n');
     turn = undefined;
   });

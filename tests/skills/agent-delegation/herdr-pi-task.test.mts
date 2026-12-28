@@ -86,7 +86,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
   const { controlPi, submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
   const { default: bridge } = await import('../../../skills/agent-delegation/scripts/pi-bridge.ts');
 
-  for (const outcome of ['cancelled', 'user_active', 'draft_present', 'close_unconfirmed', 'completed', 'steer', 'takeover']) {
+  for (const outcome of ['cancelled', 'user_active', 'close_unconfirmed', 'completed', 'steer', 'takeover']) {
     await t.test('Pi control: ' + outcome, async t => {
       bindParent(outcome, 'parent');
       const path = join(home, outcome + '.jsonl');
@@ -126,7 +126,6 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
             ui: { getEditorText: () => draft },
             abort() {
               if (outcome === 'user_active') events.input({ source: 'interactive' });
-              if (outcome === 'draft_present') draft = 'unsent';
               idle = true;
               events.agent_settled({ aborted: true });
             },
@@ -150,31 +149,39 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       await assert.rejects(abort({ ...pointer(receipt), receipt: 'stale' }), /not_running/);
       if (outcome === 'steer' || outcome === 'takeover') {
         const steer = (task: string, confirm = async () => {}) => controlPi(host, pointer(receipt), { task, confirm });
-        draft = 'human draft';
-        await assert.rejects(steer('ignore'), /draft_present/);
-        draft = '';
-        thinking = 'high';
-        await assert.rejects(steer('ignore'), /settings_changed/);
-        thinking = 'off';
         await assert.rejects(steer('ignore', async () => { throw Error('authorization_changed'); }), /authorization_changed/);
         if (outcome === 'takeover') {
           events.input({ source: 'interactive' });
-          await assert.rejects(steer('ignore'), /user_active/);
+          // Neither the user's input, a draft nor a new thinking level blocks the dispatcher.
+          draft = 'human draft';
+          thinking = 'high';
+          await steer('dispatcher update');
+          draft = '';
+          // Esc, then a correction: only the answer to the correction is final.
           idle = true;
+          events.agent_settled({ aborted: true });
+          await assert.rejects(steer('ignore'), /not_running/); // The user's stop stands.
+          assert.equal((pointer(receipt) as any).cleanup, 'pending');
+          rows.push(message({ ...stop, stopReason: 'aborted', content: [] }), message({ role: 'user', content: 'correction' }),
+            message({ ...stop, content: [{ type: 'text', text: 'corrected' }] }));
+          writeFileSync(path, rows.map((row, i) =>
+            JSON.stringify({ ...row, id: String(i), parentId: String(i - 1) }) + '\n').join(''));
+          events.agent_start();
           events.agent_settled({ aborted: false });
           const answer = await collect(host, receipt);
-          assert.equal(answer.status, 'unconfirmed');
-          assert.equal(answer.reason, 'user_active');
-          assert.equal(answer.cleanup, 'kept');
-          assert.ok(answer.message?.trim());
-          assert.ok(!('result' in answer));
+          assert.deepEqual([answer.status, answer.result, answer.reason, answer.cleanup],
+            ['result_candidate', 'corrected', 'user_active', 'kept']);
+          // The user can keep talking in the kept tab without changing the delivery.
+          writeFileSync(path, JSON.stringify({ ...message({ role: 'user', content: 'unrelated' }),
+            id: String(rows.length), parentId: String(rows.length - 1) }) + '\n', { flag: 'a' });
+          assert.equal((await collect(host, receipt)).result, 'corrected');
           const [row] = recovered(assert.fail, { workspace: 'workspace', resources: new Map() });
-          assert.equal(row.message, answer.message);
+          assert.equal(row.status, 'done');
+          assert.ok(row.message?.trim());
           assert.equal(closes, 0);
           return;
         }
         for (let i = 0; i < 64; i++) await steer('correction-' + i);
-        await assert.rejects(steer('limit'), /steer_limit/);
         idle = true;
         events.agent_settled({ aborted: false });
         const final = await replay(receipt, true);

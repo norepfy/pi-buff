@@ -5,7 +5,7 @@ import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { digest } from './state.mts';
 
-const outcomes = ['result', 'failed', 'unconfirmed'] as const;
+const outcomes = ['result', 'failed', 'unconfirmed', 'waiting'] as const;
 type Outcome = typeof outcomes[number];
 const sessionPattern = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -20,6 +20,9 @@ export function wakeSession(env: NodeJS.ProcessEnv = process.env, parentIsPi = t
 export function wakeEnabled(env: NodeJS.ProcessEnv = process.env, parentIsPi = true): boolean {
   return wakeSession(env, parentIsPi) !== undefined;
 }
+
+// pi-wake delivers each event name once. A question must not use up the result's.
+export const question = (receipt: string) => receipt + ':waiting';
 
 export const wakeId = (receipt: string) => digest(receipt).slice(0, 32);
 

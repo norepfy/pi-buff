@@ -53,8 +53,9 @@ test('OpenCode: preserve retries, check completion, parent and provider, never u
   assert.throws(() => read({ ...error, statusCode: 402 }), /insufficient_balance/);
   assert.throws(() => read({ ...error, responseBody: JSON.stringify({ error: { code: quota } }) }), /quota_exhausted/);
   assert.throws(() => read({ ...error, isRetryable: true }), /session_unconfirmed/);
-  for (const invalid of [{ parentID: 'other' }, { providerID: 'other' }, { time: {} }])
+  for (const invalid of [{ parentID: 'other' }, { providerID: 'other' }])
     assert.throws(() => read(error, invalid), /session_unconfirmed/);
+  assert.throws(() => read(error, { time: {} }), /unanswered/);
 });
 
 test('agy: no quota attribution to stale, partial, unrelated or already answered turns', () => {
@@ -63,7 +64,7 @@ test('agy: no quota attribution to stale, partial, unrelated or already answered
   const call = (...steps: object[]) => agy(rows(input, ...steps), 'review', undefined, id, undefined,
     () => ({ reason: 'quota_exhausted' }));
   assert.throws(() => call(), /quota_exhausted/);
-  assert.throws(() => call({ ...input, step_index: 2 }), /session_unconfirmed/);
+  assert.throws(() => call({ ...input, step_index: 2 }), /unanswered/);
   assert.equal(call({ type: 'PLANNER_RESPONSE', source: 'MODEL', step_index: 2, status: 'DONE', content: quota }).text, quota);
   assert.equal(agyFailure('RESOURCE_EXHAUSTED (code 429): Individual quota reached.', Date.now()), undefined);
   assert.equal(agyFailure('E0101 00:00:00.0 1 errorreport.go:271] agent executor error: generating and executing: ' +

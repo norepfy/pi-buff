@@ -97,6 +97,23 @@ echo '{"packages":["'"$4"'"]}' > .pi/settings.json
   assert.ok(!existsSync(global));
 });
 
+test("a named extension install leaves same-name source conflicts to Pi", t => {
+  const { cwd, project, run } = fixture(t);
+  mkdirSync(project);
+  const settings = join(project, "settings.json");
+  const original = '{"packages":["npm:demo"]}';
+  writeFileSync(settings, original);
+  writeFileSync(join(cwd, "pi"), `#!/bin/sh
+[ "$*" = "install --local --approve git:github.com/example/demo" ] || exit 99
+echo "Pi rejected the install" >&2
+exit 7
+`, { mode: 0o755 });
+  const result = run("--package", "demo", "--project", "-y");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Pi rejected the install/);
+  assert.equal(readFileSync(settings, "utf8"), original);
+});
+
 test("explicit repeat installs use skills for existing and new items", t => {
   const { run, cwd } = fixture(t);
   const args = ["--skill", "beta", "gamma", "--project", "-y"];

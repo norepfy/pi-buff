@@ -87,11 +87,11 @@ for (const order of [[browse,codex], [codex,browse]]) {
     for (const ext of extensions) await ext.session_start({},ctx);
     const shutdown = ext => ext.session_shutdown({reason:"reload"},ctx);
     t.after(() => shutdown(extensions[order.indexOf(codex)]));
-    const channel = "openai:platform-grants:v1";
+    const channel = "openai:platform-grants:v2";
     await commands.get("codex").handler("credits",ctx);
     const {id,payload} = await host.next();
     assert.deepEqual(payload,{op:"platformCredits",org:"org-demo"});
-    host.reply({id,value:{org:"org-demo",table:"Received State Balance Expires\nDec 1, 2026 Available $38.40 / $100.00 -"}});
+    host.reply({id,value:{org:"org-demo",tables:[[["Received","State","Balance","Expires"],["Dec 1, 2026","Available","$38.40 / $100.00","-"]]]}});
     await t.waitFor(() => assert.ok(messages.some(msg=>msg.includes("38.40"))));
     assert.equal(emitted.mock.callCount(),1);
     const [name,offer] = emitted.mock.calls[0].arguments;

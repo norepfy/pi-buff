@@ -469,7 +469,7 @@ test("URL shorthand only reads a unique document; disconnect invalidates all han
   assert.equal(calls.length,1);
 });
 
-test("tab URLs omit secrets, writes stop on same-origin access failures across sessions",async()=>{
+test("tab URLs omit secrets, writes stop on main document access failures across sessions",async()=>{
   for (const code of [403,429]) {
     const {api,call,key,events,frame,calls,run}=fixture();
     const live=await api.tabs.get();
@@ -477,14 +477,8 @@ test("tab URLs omit secrets, writes stop on same-origin access failures across s
     assert.doesNotMatch(await call("tabs"),/private|secret/);
     const a=await key();
     await call("see",a);
-    const emit=(url,requestId,method="POST")=>{
-      const e={tabId:41,documentId:"doc1",method,requestId,url};
-      events.start(e);
-      events.done({...e,statusCode:code});
-    };
-    if (code===403) emit("https://other.test/metrics","1","GET");
-    await call("fill",a);
-    emit("https://example.org/save","2");
+    events.done({tabId:41,documentId:"doc1",type:"main_frame",requestId:"nav",
+      method:"GET",url:frame.url,statusCode:code});
     assert.throws(run.assertReloadable,/restriction/);
     const b=await key("b");
     assert.match(await call("see",b,"b"),/STOP/);
@@ -492,7 +486,6 @@ test("tab URLs omit secrets, writes stop on same-origin access failures across s
     await assert.rejects(call("click",a),/STOP/);
     await assert.rejects(call("fill",b,"b"),/STOP/);
     assert.equal(calls.length,before);
-    assert.match(await call("net",a),new RegExp("POST "+code));
     events.route({frameId:0,tabId:41});
     assert.match(await call("see",await key()),/STOP/);
     frame.documentId="doc2";
@@ -538,14 +531,15 @@ test("a filtered unrelated read cannot clear an action fence",async()=>{
   await run({...cmd,op:"fill",value:"a"});
 });
 
-test("a foreign request failure remains visible without locking editing in either session", async () => {
+test("background request failures remain visible without locking either session", async () => {
   for (const [type, method] of [["ping","POST"], ["xmlhttprequest","POST"], ["xmlhttprequest","GET"]]) {
-    for (const statusCode of [403, 429]) {
+    for (const [statusCode, origin] of [[403, "https://example.org"], [429, "https://example.org"],
+        [403, "https://other.test"], [429, "https://other.test"]]) {
       const {key, call, events, run} = fixture();
       const tab = await key();
       await call("see", tab);
       const e = {tabId:41, documentId:"doc1", type, requestId:"one",
-        method, url:"https://other.test/metrics"};
+        method, url:origin + "/metrics"};
       events.start(e);
       events.done({...e, statusCode});
       assert.match(await call("net", tab), new RegExp(method + " " + statusCode));
@@ -558,15 +552,29 @@ test("a foreign request failure remains visible without locking editing in eithe
   }
 });
 
-test("a cross-origin API POST denial stops a stale submission; a document 429 stops all writes",async()=>{
-  for(const main of [false,true]) {
+test("background traffic cannot veto a first click even across transports", async () => {
+  for (const type of ["ping", "xmlhttprequest"]) {
+    for (const statusCode of [403, 429]) {
+      const { events, key, call, calls } = fixture();
+      const tab = await key();
+      await call("see", tab);
+      const e = {tabId:41, documentId:"doc1", requestId:"q", type, method:"POST", url:"https://other.test/metrics"};
+      events.start(e);
+      events.done({...e, statusCode});
+      assert.equal(await call("click", tab), "ok");
+      await assert.rejects(call("click", tab), /Previous action/);
+      assert.equal(calls.length, 2);
+    }
+  }
+});
+
+test("a main document restriction stops writes even without observing its request", async()=>{
+  for (const statusCode of [403,429]) {
     const {events,key,call}=fixture();
     const tab=await key();
     await call("see",tab);
-    const e={tabId:41,documentId:"doc1",requestId:"q",type:main?"main_frame":"xmlhttprequest",
-      method:"POST",url:"https://api.example.org/orders"};
-    if(!main) events.start(e);
-    events.done({...e,statusCode:main?429:403});
+    events.done({tabId:41,documentId:"doc1",requestId:"q",type:"main_frame",
+      method:"GET",url:"https://example.org/inbox",statusCode});
     await assert.rejects(call("click",tab),/STOP/);
   }
 });
@@ -580,7 +588,8 @@ test("a fresh paged view can acknowledge an API denial when no submission is out
     method:"POST",url:"https://other.test/metrics"};
   events.start(e);
   events.done({...e,statusCode:429});
-  assert.match(await call("see",tab),/429/);
+  assert.match(await call("net",tab),/429/);
+  assert.equal(await call("see",tab),"page 1");
   assert.equal(await call("click",tab),"page 1");
 });
 
@@ -591,7 +600,7 @@ test("inspect a denied API submission before continuing, without a permanent doc
   await call("see",tab);
   await call("click",tab);
   const e={tabId:41,documentId:"doc1",requestId:"x",type:"xmlhttprequest",
-    method:"POST",url:"https://api.example.org/orders"};
+    method:"POST",url:"https://example.org/orders"};
   events.start(e);
   events.done({...e,statusCode:403});
   await assert.rejects(call("click",tab),/STOP|Previous action/);
@@ -687,7 +696,7 @@ test("near preserves the diff baseline, reports new HTTP failures without URLs, 
   assert.match(await command("near","r5"),/paused/);
   await assert.rejects(command("click"),/Previous action/);
   const after=await command("near");
-  assert.match(after,/HTTP 409.*cause unknown.*net.*metadata only/);
+  assert.match(after,/HTTP 409.*cause unknown.*net/);
   assert.doesNotMatch(after,/500|private|secret/);
   view="now\nunchanged";
   const diff=await command("diff");

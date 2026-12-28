@@ -19,24 +19,27 @@ test("one literal preserves symbol selection; batches reuse the full HTML or exp
     html: '<main><dl><dt id="api.open">open(file)</dt><dd>first</dd></dl>' +
       '<dl><dt id="api.close">close(fd)</dt><dd>second</dd></dl></main>',
   });
-  const one = await read("open()");
+  const one = await read("open(file)");
+  assert.match(one, /first/);
   assert.doesNotMatch(one, /second/);
-  assert.equal(await read(["open()"]), one);
-  const both = ["open()", "close()"];
+  assert.equal(await read(["open(file)"]), one);
+  const both = ["open(file)", "close(fd)"];
   assert.match(await read(both), /first[^]*second/);
   const fragment = await read(both, 0, "#api.close");
   assert.match(fragment, /second/);
   assert.doesNotMatch(fragment, /first/);
-  assert.equal(await read(["open()"]), one);
+  assert.match(fragment, /No match in extracted text for: "open\(file\)"/);
+  assert.equal(await read(["open(file)"]), one);
 });
 
 test("overlapping literal windows merge once; missing terms do not cause new reads", async () => {
   const read = fixture("aXb " + "z".repeat(600) + "A.B evidence [x] trailing");
   const result = await read(["[x]", " a.b ", "A.B", "absent"]);
-  assert.match(result, /A\.B evidence \[x\] trailing$/);
+  assert.match(result, /A\.B evidence \[x\] trailing\nNo match in extracted text for: "absent"$/);
   assert.equal(result.split("evidence").length, 2);
   assert.doesNotMatch(result, /aXb|…/);
   assert.match(await read(["missing", "unknown"]), /No match in extracted text/);
+  assert.doesNotMatch(await read(["A.B", "a.b"]), /No match/);
 });
 
 test("first hits share the budget before repeated windows, with a stable offset", async () => {
@@ -55,7 +58,9 @@ test("PDF hits and continuations retain physical pages, including after blank pa
   const terms = ["alpha", "beta"];
   assert.match(await read(terms), /p\. 1\]\nalpha[^]*p\. 4\]\nbeta[^]*p\. 3\]\nalpha[^]*offset=500/);
   assert.match(await read(terms, 500), /p\. 3\]/);
-  assert.doesNotMatch(await read(terms, 0, "#page=4"), /alpha/);
+  const fourth = await read(terms, 0, "#page=4");
+  assert.match(fourth, /p\. 4\]\nbeta\nNo match in extracted text for: "alpha"/);
+  assert.doesNotMatch(fourth, /p\. 1\]|p\. 3\]/);
 });
 
 test("overlapping repeated words cannot push a distant target off screen", async () => {
@@ -160,7 +165,7 @@ test("a small budget pages large batches instead of returning just the labels", 
 
 test("touching repeat windows keep their separators", async () => {
   const result = await fixture("x".repeat(480))(["x", "other"]);
-  assert.match(result, /x+\n…\nx+\n…\nx+$/);
+  assert.match(result, /x+\n…\nx+\n…\nx+\nNo match/);
 });
 
 test("paging a large batch of CJK headings recovers later evidence without another download", async () => {

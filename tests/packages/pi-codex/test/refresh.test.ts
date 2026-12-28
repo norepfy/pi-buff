@@ -242,7 +242,8 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 		if (url.endsWith("/wham/usage")) return Response.json({ account_id: "acct", credits: { balance: "0" } });
 		return Response.json({ credits: [] });
 	});
-	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
+	const paste = "Balance\tExpires\tReceived\tState\n$73.25 / $100.00\tNov 24, 2026\tOct 24, 2026\tAvailable\ntruncated";
+	const s = app.session(paste);
 	await s.start();
 	assert.doesNotMatch(s.widget()![0], /Credit/);
 	const menu = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options[0]);
@@ -261,7 +262,7 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	await s.command("credits");
 	assert.equal(editor.mock.callCount(), 1);
 	assert.doesNotMatch(s.widget()![0], /Credit|73\.25/);
-	assert.match(s.notifications.at(-1)!, /API credits \$73\.25 as of/);
+	assert.match(s.notifications.at(-1)!, /API credits ≥\$73\.25 as of/);
 	const count = links;
 	const second = app.session();
 	await second.start();
@@ -270,6 +271,16 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	const saved = await readFile(join(app.dir, "codex", "api-credits.json"), "utf8");
 	assert.doesNotMatch(saved, /acct|org-1|test-token|Received/);
 	assert.equal(JSON.parse(saved).grants[0].issuedCents, 10000);
+	assert.equal(JSON.parse(saved).incomplete, true);
+	const switched = app.session(paste);
+	await switched.start();
+	t.mock.method(switched.ui, "editor", async () => {
+		await writeFile(join(app.dir, "auth.json"), JSON.stringify({ "openai-codex": { access: "other", accountId: "other" } }));
+		return paste.replace("73.25", "99.99");
+	});
+	await switched.command("credits");
+	assert.equal(await readFile(join(app.dir, "codex", "api-credits.json"), "utf8"), saved);
+	await writeFile(join(app.dir, "auth.json"), JSON.stringify({ "openai-codex": { access: "test-token", accountId: "acct" } }));
 	await second.command();
 	assert.equal(second.widget()![0], s.widget()![0]);
 	assert.doesNotMatch(second.notifications.at(-1)!, /credits|73\.25/i);
@@ -299,13 +310,13 @@ async function spentSession(t: TestContext) {
 			return { started: read.promise, release: gate.resolve };
 		},
 	};
-	app.events.on("openai:platform-grants:v1", (offer: any) => offer(async (org: string, signal: AbortSignal) => {
+	app.events.on("openai:platform-grants:v2", (offer: any) => offer(async (org: string, signal: AbortSignal) => {
 		chrome.calls++;
 		await pause?.(signal);
-		return { org, table };
+		return { org, tables: [table.split("\n").map(row => row.split("\t"))] };
 	}));
-	const header = "Received State Balance Expires\n";
-	const spent = header + "Oct 24, 2026 Inactive $0.00 / $100.00 Nov 24, 2026";
+	const header = "Received\tState\tBalance\tExpires\n";
+	const spent = header + "Oct 24, 2026\tInactive\t$0.00 / $100.00\tNov 24, 2026";
 	chrome.set(spent);
 	let expires = "2026-11-24T12:00:00Z";
 	let usage = 0;
@@ -471,7 +482,7 @@ test("a confirmed redemption and a failed follow-up check are reported separatel
 
 test("/codex detects a top-up and resumes automatic balance checks", async t => {
 	const { app, first, chrome, spent } = await spentSession(t);
-	chrome.set(spent + "\nNov 10, 2026 Available $5.00 / $5.00 -");
+	chrome.set(spent + "\nNov 10, 2026\tAvailable\t$5.00 / $5.00\t-");
 	await first.command();
 	await t.waitFor(() => assert.match(first.widget()![0], /\$5\/\$105/));
 	assert.equal(chrome.calls, 2);
@@ -488,7 +499,7 @@ test("renewal resumes checks even if the new grant hasn't posted yet", async t =
 	app.advance(60_000);
 	await first.turn();
 	assert.equal(chrome.calls, 2);
-	chrome.set(header + "Nov 24, 2026 Available $100.00 / $100.00 Dec 24, 2026");
+	chrome.set(header + "Nov 24, 2026\tAvailable\t$100.00 / $100.00\tDec 24, 2026");
 	app.advance(60_000);
 	await first.turn();
 	assert.match(first.widget()![0], /\$100\/\$100/);
@@ -497,7 +508,7 @@ test("renewal resumes checks even if the new grant hasn't posted yet", async t =
 
 test("another provider's credential update leaves the authorized balance check running", async t => {
 	const {app, first, chrome, header} = await spentSession(t);
-	chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+	chrome.set(header + "Oct 24, 2026\tAvailable\t$75.00 / $100.00\tNov 24, 2026");
 	const read = chrome.pause();
 	await first.command();
 	const signal = await read.started;
@@ -516,7 +527,7 @@ for (const action of ["disconnect here", "disconnect elsewhere", "logout", "relo
 		const { app, first, chrome, header } = await spentSession(t);
 		const other = app.session();
 		await other.start();
-		chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+		chrome.set(header + "Oct 24, 2026\tAvailable\t$75.00 / $100.00\tNov 24, 2026");
 		const read = chrome.pause();
 		await first.command();
 		const signal = await read.started;
@@ -544,7 +555,7 @@ for (const otherSession of [false, true]) {
 		const { app, first, chrome, header } = await spentSession(t);
 		const live = otherSession ? app.session() : first;
 		if (otherSession) await live.start();
-		chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+		chrome.set(header + "Oct 24, 2026\tAvailable\t$75.00 / $100.00\tNov 24, 2026");
 		const read = chrome.pause();
 		first.choose("Check balance");
 		await first.command("credits");
@@ -610,7 +621,7 @@ test("the connected default checks balance, hides stale data on failure and retr
 	assert.equal(chrome.calls, 2);
 	assert.deepEqual(await creditConnection(), connection);
 	assert.doesNotMatch(first.widget()![0], /\$0/);
-	chrome.set(header + "Oct 24, 2026 Available $1.00 / $100.00 Nov 24, 2026");
+	chrome.set(header + "Oct 24, 2026\tAvailable\t$1.00 / $100.00\tNov 24, 2026");
 	app.advance(60_000);
 	await first.turn();
 	assert.match(first.widget()![0], /\$1\/\$100/);
@@ -912,7 +923,7 @@ test("idle readers hide a disconnected balance, never query Chrome, and ignore s
 	const { app, first, chrome, header } = await spentSession(t);
 	const idle = app.session();
 	await idle.start();
-	chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+	chrome.set(header + "Oct 24, 2026\tAvailable\t$75.00 / $100.00\tNov 24, 2026");
 	await first.command();
 	await t.waitFor(() => assert.match(idle.widget()![0], /\$75/));
 	assert.equal(chrome.calls, 2);

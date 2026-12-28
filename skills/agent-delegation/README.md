@@ -50,7 +50,7 @@ The non-blocking yield workflow applies to the **user's main session**, and resu
 
 **Native failures in Herdr.** A confirmed refusal returns `status: "failed"` (exit 1), `kind`, `reason`, `phase`, `cleanup`, and, when known, `quota` and an ISO `resetAt`. Reasons: `quota_exhausted`, `rate_limited`, `insufficient_balance`, `auth_failed`, `service_unavailable`. A bare 429 is not proof of exhausted quota. An unverified outcome stays `unconfirmed`; don't resend it.
 
-- `preflight`: For a local default configuration, agy checks its model pool and Codex checks ordinary ChatGPT usage and credits. A definite refusal opens no tab and leaves the previous `ask` receipt usable. Checks are live, not cached. Unknown accounts or pools, conflicting credit reports and timeouts allow normal dispatch.
+- `preflight`: For a local default configuration, Codex checks ordinary ChatGPT usage and credits. A definite refusal opens no tab and leaves the previous `ask` receipt usable. Checks are live, not cached. Unknown accounts or pools, conflicting credit reports and timeouts allow normal dispatch. agy reports refusals from the native turn; its usage report does not identify the selected model's pool.
 - `turn`: agy checks a private per-launch executor log against the submitted turn. Codex, Claude and OpenCode use native terminal errors. A submitted `ask` has already spent its previous receipt, even if the turn failed. The skill never retries or switches models. A failed tab is kept if visited, explicitly kept, still busy, or unsafe to close. A wake carries only metadata; collect the receipt for details.
 
 <details>

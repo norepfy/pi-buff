@@ -6,7 +6,7 @@ import { pageCache, readPage } from "../../../../packages/pi-search/src/page.mjs
 
 const url = "https://93.184.216.34/";
 const config = { read: ["http", "jina", "keenable"], maxChars: 6000 };
-const shell = async () => ({ html: '<html><body><a href="/">Title</a><script>render()</script></body></html>' });
+const shell = async () => ({ html: '<html><body><nav><a href="/">Title</a></nav><script>render()</script></body></html>' });
 
 test("an empty JS shell falls through in order; a short static page does not", async (t) => {
   const calls = [];
@@ -22,8 +22,24 @@ test("an empty JS shell falls through in order; a short static page does not", a
   assert.equal(calls.length, 0);
   assert.match(await readPage({ url }, config, null, shell), /Rendered page/);
   assert.deepEqual(calls, ["https://r.jina.ai/" + url, "https://api.keenable.ai/v1/fetch/public"]);
-  assert.match(await readPage({ url }, { ...config, read: ["http"] }, null, shell), /Title/);
+  await assert.rejects(readPage({ url }, { ...config, read: ["http"] }, null, shell), /no readable content/);
   assert.equal(calls.length, 2);
+});
+
+test("link text is readable locally regardless of length, scripts, and main markup", async (t) => {
+  const remote = t.mock.method(globalThis, "fetch", async () => new Response("Unrelated remote copy"));
+  for (const n of [1, 199, 200, 201, 2048]) {
+    const label = "x".repeat(n);
+    for (const tag of ["main", "section"]) {
+      const html = `<html><body><${tag}><a href="/index">${label}</a></${tag}><script src="/app"></script></body></html>`;
+      const read = pageCache(async () => ({ html }));
+      for (let i = 0; i < 2; i++) {
+        const text = await readPage({ url }, config, null, read);
+        assert.ok(text.startsWith("[http]") && text.includes(label), text.slice(0, 80));
+      }
+    }
+  }
+  assert.equal(remote.mock.callCount(), 0);
 });
 
 test("GitHub, query strings and disabled readers cannot reach hosted extractors", async (t) => {

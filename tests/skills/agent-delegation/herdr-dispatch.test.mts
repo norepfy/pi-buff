@@ -243,7 +243,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   assert.equal(readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length, tabs);
 });
 
-test('agy: live pool check precedes tab and ask spend; private runtime diagnostic binds the new turn', async t => {
+test('agy: model names do not prove pool membership; private runtime diagnostic binds the new turn', async t => {
   const { home, cwd, call, run } = await fixture(t);
   const root = join(home, '.gemini/antigravity-cli');
   const session = '12345678-1234-4234-8234-123456789012';
@@ -270,7 +270,7 @@ fs.writeFileSync('kind', 'agy');
 fs.writeFileSync('agent', JSON.stringify({agent:{agent:'agy',pane_id:'child',cwd:process.cwd(),agent_status:'idle',
   agent_session:{kind:'id',agent:'agy',source:'herdr:antigravity_cli',value:id}}}));
 const resumed = args.includes('--conversation');
-const model = args[0] === '--model' ? args[1] : 'claude-sonnet-5-5-low';
+const model = args[0] === '--model' ? args[1] : 'gemini-helium-medium';
 const index = resumed ? fs.readFileSync(path,'utf8').trim().split('\\n').length + 1 : 1;
 const row = step => fs.appendFileSync(path, JSON.stringify({...step,status:'DONE'})+'\\n');
 row({type:'USER_INPUT',source:'USER_EXPLICIT',step_index:index,content:'<USER_REQUEST>\\n'+args.at(-1)+'\\n</USER_REQUEST>'});
@@ -287,30 +287,19 @@ if (!resumed || remaining > 0) {
 `, { mode: 0o700 });
   usage(0);
   assert.equal((await run('agy')).reason, 'user_request_required');
-  const denied = await run('agy', '--async', '--user-requested');
-  assert.equal(denied.status, 'failed');
-  assert.equal(denied.phase, 'preflight');
-  assert.equal(denied.reason, 'quota_exhausted');
-  assert.equal(denied.quota, 'gemini-5h');
-  assert.equal(denied.resetAt, resetAt);
   assert.equal(tabs(), 0);
-  const first = JSON.parse(await call(0, 'run', '--user-requested', '--kind', 'agy', '--task', 'first', '--model', 'claude-sonnet-5-5-low'));
-  assert.equal(first.result, 'ready'); // other pool allowed
+  const first = JSON.parse(await call(0, 'run', '--user-requested', '--kind', 'agy', '--task', 'first', '--model', model));
+  assert.equal(first.result, 'ready'); // the selected Gemini-named model is served despite the empty reported pool
   rmSync(join(logDir, 'transcript_full.jsonl'));
   usage(0.002);
   const second = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'second', '--model', model));
   assert.equal(second.cleanup, 'closed');
-  usage(0);
-  const ask = (code: number) => call(code, 'ask', second.receipt, '--task', 'followup');
-  assert.equal(JSON.parse(await ask(1)).phase, 'preflight');
-  assert.equal(tabs(), 2);
-  usage(0.5); // top-up before reset: the same receipt can still submit exactly once
-  const next = JSON.parse(await ask(0));
+  const next = JSON.parse(await call(0, 'ask', second.receipt, '--task', 'followup'));
   assert.equal(next.result, 'updated');
   assert.equal(next.session, second.session);
   assert.equal(next.cleanup, 'closed'); // browsing a successful turn is not takeover
   rmSync(join(cwd, 'visited'));
-  usage(0, new Date(0).toISOString());
+  usage(0);
   const late = () => call(1, 'ask', next.receipt, '--task', 'late');
   const runtime = JSON.parse(await late());
   assert.equal(runtime.phase, 'turn');
@@ -325,10 +314,9 @@ if (!resumed || remaining > 0) {
   assert.equal(evidence.mode, 0o600);
   assert.throws(() => readFileSync(evidence.log), { code: 'ENOENT' });
 
-  // An unknown default isn't a Gemini selection, even if it coerces to that string.
+  // The saved default's display name is not authoritative either.
   rmSync(join(logDir, 'transcript_full.jsonl'));
   usage(0);
-  writeFileSync(join(root, 'settings.json'), JSON.stringify({ model: [model] }));
   const other = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'default'));
   assert.equal(other.result, 'ready');
   // A focused pane snapshot can arrive ahead of the focus event.

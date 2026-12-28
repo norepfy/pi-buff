@@ -39,10 +39,10 @@ test("a cached selection is independent of page budget and offset; TTL expires i
   assert.equal(await read("#a", 0, 3), "A20");
 });
 
-test("a reported shell still falls through even on repeated reads", async (t) => {
+test("an empty main with only navigation still falls through even on repeated reads", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response("Remote body"));
   const get = pageCache(async () => ({
-    html: '<html><body><main><a>Home</a></main><script src="app.js"></script></body></html>',
+    html: '<html><body><nav><a>Home</a></nav><main></main><script src="app.js"></script></body></html>',
   }));
   for (let i = 0; i < 2; i++) {
     const result = await readPage(

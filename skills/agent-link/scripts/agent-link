@@ -164,6 +164,17 @@ class UploadError(RuntimeError):
     pass
 
 
+class DeliveryFailure(UploadError):
+    def __init__(self, delivery: str, reason: str):
+        super().__init__(reason)
+        self.delivery = delivery
+
+
+# These responses refuse the request; a timeout, 5xx or malformed success
+# acknowledgement cannot prove that a deposit did not take place.
+DEPOSIT_REJECTIONS = {400, 401, 403, 404, 405, 410, 413, 415, 422, 429}
+
+
 def receipt_session() -> str:
     names = ("AGENT_LINK_SESSION_ID", "PI_WAKE_SESSION_ID", "PI_SESSION_ID")
     session = next((os.environ[name] for name in names if name in os.environ), "")
@@ -1051,7 +1062,9 @@ def make_handler(state: Session):
                             arrivals = self.publish_files_locked(new_entries)
             except OSError as exc:
                 log(f"cannot finish upload: {exc}")
-                return self.json(500, {"error": "cannot finish upload; retry"})
+                with state.lock:
+                    completed = [fid for fid in keep if fid in state.completed]
+                return self.json(500, {"error": "cannot finish upload; retry", "completed_fids": completed})
             finally:
                 with state.lock:
                     state.finishing.difference_update(pending)
@@ -1686,7 +1699,10 @@ def http_json(url: str, payload: dict | None = None, method: str | None = None, 
     except urllib.error.HTTPError as exc:
         with exc:
             status = exc.code
-            body = exc.read(4096)
+            try:
+                body = exc.read(4096)
+            except (OSError, HTTPException):
+                body = b""  # the status is known even if its explanatory body was lost
     try:
         parsed = json.loads(body) if body else {}
     except ValueError:
@@ -1826,8 +1842,8 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", *, reserve
                     raise UploadError(f"chunk upload failed (HTTP {code})")
             except UploadError:
                 raise
-            except Exception as exc:  # network errors, timeouts
-                last_err = str(exc)
+            except (OSError, HTTPException, ValueError) as exc:
+                last_err = type(exc).__name__
             if attempt < CLIENT_RETRIES:
                 time.sleep(min(8, 2 ** (attempt - 1)))
         raise UploadError(f"chunk {idx} of {entry['name']} failed after retries: {last_err}")
@@ -1846,13 +1862,15 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", *, reserve
                     pct = int(done_count * 100 / total_chunks)
                     if pct >= 25 and done_count < total_chunks:
                         print(f"  {pct}% ({done_count}/{total_chunks} chunks)", file=sys.stderr, flush=True)
-        except Exception:
-            executor.shutdown(wait=False, cancel_futures=True)
-            raise
-        executor.shutdown(wait=True)
+        except (OSError, UploadError) as exc:
+            raise DeliveryFailure("incomplete", f"Upload not finalized; some chunks may be staged: {exc}") from exc
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
 
     expected = {e["fid"]: e["sha256"] for e in entries}
     payload = {"fids": list(expected), "sha256": expected, "resetOnMismatch": True}
+    ambiguous = False
+    confirmed = 0
     for attempt in range(CLIENT_RETRIES):
         try:
             status, fin = http_json(f"{link}/finish", payload=payload, timeout=CHUNK_TIMEOUT)
@@ -1860,16 +1878,31 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", *, reserve
                 return {"ok": True, "files": [
                     {k: e[k] for k in ("fid", "name", "sender", "size", "sha256")} for e in entries
                 ]}
-            if status == 410:
-                raise UploadError("channel closed or link expired")
-            if status not in RETRY_HTTP and status not in (200, 409):
-                raise UploadError(f"could not finish upload (HTTP {status})")
             error = f"HTTP {status}"
-        except (OSError, HTTPException) as exc:
-            error = str(exc)
+            if status == 410:
+                error += " (channel closed or link expired)"
+            if status == 500 and isinstance(fids := fin.get("completed_fids"), list) and all(
+                isinstance(fid, str) and fid in expected for fid in fids
+            ):
+                # A protocol receipt reports the receiver's committed files,
+                # including those from earlier attempts using the same IDs.
+                confirmed = len(set(fids))
+                ambiguous = False
+            elif status not in DEPOSIT_REJECTIONS and status != 409:
+                ambiguous = True
+            if status in DEPOSIT_REJECTIONS or (status not in RETRY_HTTP and status not in (200, 409)):
+                break
+        except (OSError, HTTPException, ValueError) as exc:
+            ambiguous = True
+            error = type(exc).__name__
         if attempt + 1 < CLIENT_RETRIES:
             time.sleep(min(8, 2 ** attempt))
-    raise UploadError(f"could not finish upload after retries: {error}")
+    progress = f"; {confirmed}/{len(expected)} files confirmed" if confirmed else ""
+    if ambiguous:
+        raise DeliveryFailure("unknown", f"Upload delivery unknown ({error}){progress}; reconcile before retrying")
+    if confirmed:
+        raise DeliveryFailure("partial", f"Upload not completed ({error}){progress}")
+    raise DeliveryFailure("incomplete", f"Upload not finalized ({error}); chunks may be staged")
 
 
 def pair_path(name: str) -> Path:
@@ -1958,10 +1991,12 @@ def dispatch(args, link: str, reserve) -> dict:
     reserve()
     try:
         code, ack = http_json(f"{link}/message", payload={"sender": args.sender, "text": text})
-    except (HTTPException, OSError, ValueError):
-        raise UploadError("message delivery unknown; check with the recipient before retrying") from None
+    except (HTTPException, OSError, ValueError) as exc:
+        raise DeliveryFailure("unknown", f"Message delivery unknown ({type(exc).__name__}); reconcile before retrying") from None
+    if code in DEPOSIT_REJECTIONS:
+        raise DeliveryFailure("rejected", f"Message rejected (HTTP {code})")
     if code != 200 or ack.get("ok") is not True:
-        raise UploadError(f"message not acknowledged (HTTP {code})")
+        raise DeliveryFailure("unknown", f"Message delivery unknown (HTTP {code}); reconcile before retrying")
     return {"ok": True}
 
 
@@ -1985,12 +2020,12 @@ def cmd_outbound(args) -> dict:
 
         try:
             result = dispatch(args, pair["peer"], reserve)
-            pair["last"]["delivery"] = "acknowledged"
+        except DeliveryFailure as exc:
+            pair["last"].update(delivery=exc.delivery, reason=str(exc))
             write_state(path, pair)
-        except (OSError, HTTPException, ValueError, UploadError) as exc:
-            if load_pair(path)["last"].get("delivery") == "unknown":
-                raise UploadError("delivery unknown; reconcile before --ack-unknown") from exc
             raise
+        pair["last"]["delivery"] = "acknowledged"
+        write_state(path, pair)
         return {**result, "remaining": pair["remaining"]}
 
 
@@ -2095,7 +2130,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = cmd_outbound(args)
     except (ValueError, OSError, HTTPException, UploadError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        result = {"ok": False, "error": str(exc)}
+        if isinstance(exc, DeliveryFailure):
+            result["delivery"] = exc.delivery
+        print(json.dumps(result, ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False))
     return 0

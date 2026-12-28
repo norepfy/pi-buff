@@ -393,7 +393,7 @@ test("only the admin can grant and revoke persistent user access across DMs and 
   const { transport, workers, calls, change } = settingsHarness();
   const member = "ou_member000";
   const group: IncomingMessage = { ...msg("group", member), chatId: "oc_room", chatType: "group", mentionedBot: true };
-  const grant = { ...management("grant", "授权 @user 使用你"), mentionedUsers: [member] };
+  const grant = { ...management("grant", "on_hold_long 和 oc_example 项目有 ops@team.example.org，授权 @_user_2 使用你"), mentionedUsers: [member] };
   const bot = new BotController({ config, stateDir: dir, transport, workers });
   const restored = new BotController({ config, stateDir: dir, transport, workers });
   try {
@@ -935,7 +935,7 @@ test("unknown senders are silent; untrusted or ambiguous requests cannot grant a
     const grant = "授权 @user 使用你";
     await bot.receive({ ...msg("untrusted", "ou_admin"), text: grant, mentionedUsers: ["ou_member000"] });
     await bot.receive(management("missing", grant));
-    await bot.receive({ ...management("ambiguous", grant), mentionedUsers: ["ou_member000", "ou_member001"] });
+    await bot.receive({ ...management("invalid-mention-list", grant), mentionedUsers: ["ou_member000", "ou_member000"] });
     await bot.receive({ ...management("ignored", grant), mentionedUsers: ["ou_member000"],
       chatType: "group", chatId: "oc_room", mentionedBot: false });
     await bot.drain();
@@ -1105,7 +1105,7 @@ test("only the admin can set, replace and clear the persisted push target in cha
   const notices: string[] = [];
   const bot = new BotController({ config, stateDir: dir, transport, workers, onNotice: (text) => notices.push(text) });
   const restored = new BotController({ config, stateDir: dir, transport, workers });
-  const set = "以后把消息推送到这里", clear = "清除推送目标";
+  const set = "version_control 项目 on_hold_long 和 oc_example 通知 (@scope/pkg) 以后推送到这里", clear = "清除推送目标";
   try {
     await bot.start();
     assert.equal((await bot.push("nothing yet")).ok, false, "no target means no pushing");

@@ -33,7 +33,10 @@ test("Chrome closes private checks but leaves handed-off and pre-existing tabs a
     if (req.url === "/billing/credit-grants") {
       grants++;
       if (hold) return res.end("<input id=draft>");
-      return res.end("<table><tr><th>Received<th>State<th>Balance<th>Expires<tr><td>reading-" + checks + "</table><input id=draft>");
+      return res.end("<table hidden><tr><th>Received<th>State<th>Balance<th>Expires<tr><td>hidden</table>" +
+        "<table><thead><tr><th>Balance<th>Expires<th>Received<th>State</thead>" +
+        "<tbody><tr><td>$" + checks + ".40<br> / $100.00<td>-<td>Dec 1, 2026<td>Available" +
+        "<tr><td colspan=4>bad row</tbody></table><input id=draft>");
     }
     res.end("<title>Working tab</title>");
   }).listen(0,"127.0.0.1");
@@ -63,7 +66,8 @@ test("Chrome closes private checks but leaves handed-off and pre-existing tabs a
   function verify(result, expected) {
     assert.equal(result.org,"org-demo");
     assert.equal(checks,expected);
-    assert.match(result.table,new RegExp("reading-" + expected + "$"));
+    assert.deepEqual(result.tables, [[["Balance","Expires","Received","State"],
+      ["$" + expected + ".40\n/ $100.00","-","Dec 1, 2026","Available"], []]]);
   }
   async function check(foreground = working) {
     const before = checks;
@@ -179,7 +183,7 @@ test("Chrome closes private checks but leaves handed-off and pre-existing tabs a
     const controller = new AbortController();
     paused = Promise.withResolvers();
     let read, id;
-    events.emit("openai:platform-grants:v1", reader => read = reader);
+    events.emit("openai:platform-grants:v2", reader => read = reader);
     const cancelled = assert.rejects(read("org-demo",controller.signal),{name:"AbortError"});
     await until(async () => {
       id = (await chrome.pages()).find(t => t.url === base + "general" && !before.includes(t.targetId))?.targetId;

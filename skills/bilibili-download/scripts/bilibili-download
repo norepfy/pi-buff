@@ -162,6 +162,31 @@ def probe_size(urls: list[str], page_url: str, cookie: str | None) -> int:
     return read_response(urls, headers, read_size)
 
 
+def validate_mp4_brand(stream, payload: int) -> None:
+    if payload < 8 or payload % 4:
+        raise DownloadError("Invalid MP4 file type box")
+    major = stream.read(4)
+    # MOV and other ISO-BMFF formats share FFmpeg's mov demuxer. An explicit
+    # foreign major brand is not an MP4, even if it lists a generic ISO brand.
+    foreign = {b"qt  ", b"mjp2", b"mj2s", b"jp2 ", b"heic", b"heix", b"mif1", b"msf1", b"avif", b"avis"}
+    if major in foreign or major.startswith(b"3g"):
+        raise DownloadError("Not a supported MP4 format")
+    mp4 = re.compile(rb"isom|iso[2-9]|mp4[12]|avc1|M4V ")
+    if mp4.fullmatch(major):
+        return
+    stream.read(4)  # minor version
+    # A specialized major brand can declare MP4 compatibility in the list.
+    remaining = payload - 8
+    while remaining:
+        brands = stream.read(min(remaining, 4096))
+        if not brands:
+            break
+        if any(mp4.fullmatch(brands[i:i + 4]) for i in range(0, len(brands), 4)):
+            return
+        remaining -= len(brands)
+    raise DownloadError("Not a supported MP4 format")
+
+
 def validate_mp4(path: Path, size: int) -> None:
     """Check container boundaries and decode a frame from a non-cover video stream."""
     missing = {b"ftyp", b"moov", b"mdat"}
@@ -182,8 +207,7 @@ def validate_mp4(path: Path, size: int) -> None:
                 raise DownloadError("Incomplete MP4 file")
             payload = end - stream.tell()
             if kind == b"ftyp":
-                if payload < 8 or not re.fullmatch(rb"isom|iso[2-9]|mp4[12]|avc1|M4V ", stream.read(4)):
-                    raise DownloadError("Not a supported MP4 format")
+                validate_mp4_brand(stream, payload)
             if payload:
                 missing.discard(kind)
             stream.seek(end)

@@ -5,7 +5,7 @@ import { search } from "../../../../packages/pi-search/src/search.mjs";
 
 const url = "https://docs.example.org/reference";
 
-test("empty call notation finds a documented signature only if the literal is absent", async () => {
+test("a missing literal is not rewritten into a signature prefix", async () => {
   const read = (body) =>
     readPage(
       { url, match: "File.open()" },
@@ -14,7 +14,8 @@ test("empty call notation finds a documented signature only if the literal is ab
       pageCache(async () => body),
     );
   const signature = "File.open(path, flags) — available since 2.1";
-  assert.match(await read(signature), /since 2\.1/);
+  assert.match(await read(signature), /No match/);
+  assert.doesNotMatch(await read(signature), /since 2\.1/);
   assert.match(await read("File.opened(path)"), /No match/);
   const literal = await read(signature + " ".repeat(2) + "x".repeat(800) + "File.open() — no arguments");
   assert.match(literal, /no arguments/);
@@ -36,7 +37,10 @@ test("one public response serves multiple deep links and symbol matches without 
     return page;
   });
   const read = (hash, match) => readPage({ url: url + hash, match }, config, undefined, cache);
-  const first = await read("", "One.open()");
+  const absent = await read("", "One.open()");
+  assert.match(absent, /No match/);
+  assert.doesNotMatch(absent, /Since version 4/);
+  const first = await read("", "One.open(file)");
   assert.match(first, /One.open\(file\)[\s\S]+Since version 4/);
   assert.doesNotMatch(first, /Introduction|Two.open/);
   const second = await read("#api.Two.open");

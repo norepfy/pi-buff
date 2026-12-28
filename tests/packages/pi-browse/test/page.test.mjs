@@ -1,26 +1,34 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { join } from "node:path";
 import test from "node:test";
 import { isolated, launch, until } from "../bench/chrome.mjs";
 import { page } from "../../../../packages/pi-browse/chrome/page.js";
 
 // No extension or user profile. Recreate the function from source, as Chrome does.
+async function testChrome(t) {
+  const dir = mkdtempSync(join(tmpdir(), "pi-page-"));
+  let chrome;
+  t.after(async () => {
+    await chrome?.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  try {
+    chrome = await launch(isolated(dir));
+  } catch (error) {
+    if (!process.env.CHROME && error.message.includes("spawn google-chrome ENOENT")) return t.skip("Set CHROME to run DOM tests");
+    throw error;
+  }
+  return chrome;
+}
+
 function inPage(name, scenario) {
   test(name, async t => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-page-"));
-    let chrome;
-    t.after(async () => {
-      await chrome?.close();
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-    });
-    try {
-      chrome = await launch(isolated(dir));
-    } catch (error) {
-      if (!process.env.CHROME && error.message.includes("spawn google-chrome ENOENT")) return t.skip("Set CHROME to run DOM tests");
-      throw error;
-    }
+    const chrome = await testChrome(t);
+    if (!chrome) return;
     // During headless startup focus() can change activeElement without firing
     // onfocus. Wait for an actual focused document before exercising handlers.
     const tab = await chrome.open("about:blank");
@@ -287,7 +295,7 @@ inPage("a modal on a dense page fits in the first preview without hiding recover
   check(preview.complete && preview.text.includes("Order 184") && preview.text.split("Save").length === 2);
   const recovery = await run("see",{limit:850,recoveryPrefix:""});
   check(!recovery.complete && recovery.text.includes("Order 0") && recovery.text.includes("… more:"));
-  document.body.insertAdjacentHTML("afterbegin",'<h1>429 Too Many Requests</h1>');
+  document.body.insertAdjacentHTML("afterbegin",'<input autocomplete="one-time-code">');
   check((await see()).startsWith("STOP:"));
   check((await run("click",{ref:refOf(preview.text,"Save")})).error.startsWith("STOP:"));
 });
@@ -666,7 +674,7 @@ inPage("wait delay reports only elapsed time and rechecks page and STOP", async 
   check((await pause()).text === "Waited 40 ms." && performance.now() - start >= 40);
   setTimeout(() => location.hash = "changed", 5);
   check((await pause()).error?.includes("Page changed"));
-  setTimeout(() => document.body.innerHTML = "<h1>Access denied</h1>", 5);
+  setTimeout(() => document.body.innerHTML = "<input autocomplete=one-time-code>", 5);
   check((await pause()).error?.startsWith("STOP:"));
 });
 
@@ -781,7 +789,7 @@ inPage("page scroll needs no arbitrary control; invalid refs do not fall back to
   check(reply.text.includes("300px") && scrollY===300);
   check((await run("scroll",{value:"200",ref:"r404"})).error && scrollY===300);
   check((await run("scroll",{value:"10001"})).error && scrollY===300);
-  document.body.innerHTML="<h1>Access denied</h1>";
+  document.body.innerHTML="<input autocomplete=one-time-code>";
   check((await run("scroll",{value:"100"})).error.includes("STOP:") && scrollY===300);
 });
 
@@ -835,6 +843,34 @@ inPage("three same-origin frames, shadow controls, focus and stale drafts", asyn
   check((await run("click",{ref:save})).error);
 });
 
+test("already loaded documents with identical text respect the actual HTTP status", async t => {
+  const server = createServer((req,res) => {
+    if (!["/200", "/403", "/429"].includes(req.url)) return res.writeHead(204).end();
+    res.writeHead(Number(req.url.slice(1)), { "content-type": "text/html" });
+    res.end("<h1>403 Forbidden</h1><p>API documentation</p><button>Next</button>");
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const chrome = await testChrome(t);
+  if (!chrome) return;
+  for (const status of [200,403,429]) {
+    const tab = await chrome.open("http://127.0.0.1:" + server.address().port + "/" + status);
+    const result = await chrome.evaluate(tab, `(${page})({session:"A",op:"see"})`);
+    assert.equal(result.stopped, status !== 200, JSON.stringify(result));
+  }
+});
+
+inPage("headings and quoted alerts in error documentation do not veto a normal edit", async () => {
+  for (const text of ["403 Forbidden", "Access denied", "访问被拒绝", "429 Too Many Requests"]) {
+    document.body.innerHTML = '<article><h1>' + text + '</h1><p>API documentation</p>' +
+      '<div role="alert">' + text + '</div></article><input aria-label="Notes">';
+    const view = await see();
+    check(!view.includes("STOP:"), view);
+    await run("fill", {ref:refOf(view, "Notes"), value:"reviewed"});
+    check(document.querySelector("input").value === "reviewed");
+  }
+});
+
 inPage("error documentation stays interactive, but a real challenge stops input", async () => {
   document.title = "429 Too Many Requests: reference";
   document.body.innerHTML = "<h1>Access denied troubleshooting guide</h1><button>Next article</button>";
@@ -844,9 +880,28 @@ inPage("error documentation stays interactive, but a real challenge stops input"
   check((await run("click", {ref:await next()})).text && clicks === 1, "documentation blocked");
   document.title = "Access denied";
   check((await run("click", {ref:await next()})).text && clicks === 2, "title alone blocked input");
+  document.body.insertAdjacentHTML("beforeend",
+    '<iframe title="CAPTCHA documentation" height="220" srcdoc="<p>Widget guide</p>"></iframe>' +
+    '<input name="captcha_search"><input name="recaptcha_notes"><input name="captcha">');
+  check((await run("click", {ref:await next()})).text && clicks === 3, "ordinary fields or iframe blocked");
   const ref = await next();
-  document.querySelector("h1").textContent = "Access denied.";
-  check((await run("click", {ref})).error?.includes("STOP:") && clicks === 2, "visible restriction ignored");
+  document.body.insertAdjacentHTML("beforeend", '<input autocomplete="one-time-code">');
+  check((await run("click", {ref})).error?.includes("STOP:") && clicks === 3, "visible restriction ignored");
+});
+
+inPage("an embedded provider challenge stops writes without relying on its title", async () => {
+  document.head.insertAdjacentHTML("beforeend",
+    `<meta http-equiv="Content-Security-Policy" content="frame-src 'none'">`);
+  document.body.innerHTML = '<button>Next</button>';
+  let clicks = 0;
+  document.querySelector("button").onclick = () => clicks++;
+  const ref = refOf(await see(), "Next");
+  const frame = document.createElement("iframe");
+  frame.src = "https://www.google.com/recaptcha/api2/anchor?size=invisible";
+  document.body.append(frame);
+  check((await run("click", {ref})).text && clicks === 1, "invisible anchor blocked");
+  frame.src = "https://www.google.com/recaptcha/api2/bframe";
+  check((await run("click", {ref})).error?.includes("STOP:") && clicks === 1, "challenge frame not recognized");
 });
 
 inPage("filter a specific record, retain controls, reject recycled rows and visible challenges", async()=>{
@@ -866,9 +921,9 @@ inPage("filter a specific record, retain controls, reject recycled rows and visi
   check((await run("click",{ref})).error && actions===1);
   const next=refOf((await run("rows",{match:"Case-77"})).text,"Edit");
   const shadow=document.body.appendChild(document.createElement("div")).attachShadow({mode:"open"});
-  shadow.innerHTML='<input name="captcha" hidden>';
+  shadow.innerHTML='<button data-sitekey="example" hidden>Verify</button>';
   check(!(await see()).includes("STOP:"));
-  shadow.querySelector("input").hidden=false;
+  shadow.querySelector("button").hidden=false;
   check((await see({match:"Kim"})).includes("STOP:"));
   check((await run("click",{ref:next})).error.includes("STOP:") && actions===1);
 });
@@ -914,7 +969,7 @@ inPage("click and key dispatch preserve their receipt before the next timer task
 inPage("fill, press and click report STOP on the triggering step", async () => {
   const missed = [];
   for (const [op,event] of [["fill","input"],["press","keydown"],["click","click"]]) {
-    document.body.innerHTML = '<input aria-label="Query"><p>429 Too Many Requests</p><div role="alert" hidden>429 Too Many Requests</div>';
+    document.body.innerHTML = '<input aria-label="Query"><p>429 Too Many Requests</p><div role="alert" hidden><input autocomplete="one-time-code"></div>';
     const ref = refOf(await see(), "Query");
     const field = document.querySelector("input");
     field.addEventListener(event, () => queueMicrotask(() => document.querySelector("div").hidden = false));
@@ -970,7 +1025,7 @@ inPage("trusted upload never follows a replacement, overwrites a selection or ac
     check(/^\d+(-\d+){3}$/.test((await run("upload",args)).text));
     if(fault==="clone") el.replaceWith(el.cloneNode(true));
     if(fault==="disabled") el.disabled=true;
-    if(fault==="challenge") document.body.insertAdjacentHTML("beforeend","<h1>Access denied</h1>");
+    if(fault==="challenge") document.body.insertAdjacentHTML("beforeend","<input autocomplete=one-time-code>");
     if(["selected","synthetic"].includes(fault)){
       const data=new DataTransfer();
       data.items.add(new File(["human"],args.value));
@@ -984,7 +1039,7 @@ inPage("trusted upload never follows a replacement, overwrites a selection or ac
 });
 
 inPage("trusted fill confirmation catches newly visible verification", async () => {
-  document.body.innerHTML = '<input aria-label="Query"><input name="captcha" hidden>';
+  document.body.innerHTML = '<input aria-label="Query"><input autocomplete="one-time-code" hidden>';
   const ref = refOf(await see(), "Query");
   const args = {ref,value:"test",trusted:true};
   check((await run("fill",args)).text);
@@ -1033,7 +1088,7 @@ inPage("a replaced page button can report a changed page marker but cannot hand 
     });
     const ref = refOf(await see(fault === "form" ? {} : {match:"Next"}),"Next");
     check((await run("click",{ref})).text, fault);
-    if (fault === "challenge") document.body.insertAdjacentHTML("beforeend","<h1>Access denied</h1>");
+    if (fault === "challenge") document.body.insertAdjacentHTML("beforeend","<input autocomplete=one-time-code>");
     const result = await run("near",{ref,checkRef:fault === "other ref" ? "r0" : ref,
       session:fault === "other session" ? "B" : "A"});
     check(!result.checked && !result.text?.includes("private"),"marker alone unlocked writes");

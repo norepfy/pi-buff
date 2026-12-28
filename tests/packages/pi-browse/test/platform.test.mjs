@@ -60,7 +60,7 @@ function fixture(t) {
       assert.ok(owner.owns(tab.id));
       assert.deepEqual(opts.args,[tab.url]);
       reads.push(tab.url);
-      return [{documentId:tab.documentId,result:tab.url.endsWith("/general")?"org-demo":"table " + ++balance}];
+      return [{documentId:tab.documentId,result:tab.url.endsWith("/general")?"org-demo":[[["table " + ++balance]]]}];
     }},
   };
   const owner = createPlatformCredits(api);
@@ -85,9 +85,9 @@ test("each independent check closes its own private tab before returning", async
   };
   const listeners = () => [api.tabs.onActivated.count(),api.webNavigation.onCommitted.count()];
   const idle = listeners();
-  assert.deepEqual(await run(),{org:"org-demo",table:"table 1"});
+  assert.deepEqual(await run(),{org:"org-demo",tables:[[["table 1"]]]});
   assert.equal(pages.size,0);
-  assert.deepEqual(await run(),{org:"org-demo",table:"table 2"});
+  assert.deepEqual(await run(),{org:"org-demo",tables:[[["table 2"]]]});
   assert.deepEqual(calls,["open 7","general 7","credit-grants 7","close 7","open 8","general 8","credit-grants 8","close 8"]);
   assert.deepEqual(listeners(),idle);
 });
@@ -97,7 +97,7 @@ test("overlap shares same-org work but rechecks a different org before billing",
   const first = run();
   const second = credits("org-demo",Date.now()+3000);
   const other = assert.rejects(credits("org-other",Date.now()+3000),{code:"organization"});
-  assert.deepEqual(await Promise.all([first,second]),Array(2).fill({org:"org-demo",table:"table 1"}));
+  assert.deepEqual(await Promise.all([first,second]),Array(2).fill({org:"org-demo",tables:[[["table 1"]]]}));
   await tick(300);
   await other;
   assert.deepEqual(calls,["open 7","general 7","credit-grants 7","close 7","open 8","general 8","close 8"]);
@@ -143,7 +143,7 @@ test("only the cancelling caller loses a shared reading; a cancelled queued org 
   stop.abort();
   for (let i=0; i<3; i++) await tick(300);
   await Promise.all([first,queued]);
-  assert.equal((await live).table,"table 1");
+  assert.equal((await live).tables[0][0][0],"table 1");
   assert.deepEqual(calls,["open 7","general 7","credit-grants 7","close 7"]);
 });
 
@@ -159,7 +159,7 @@ test("a new check waits for cancelled work to clean up instead of reviving it", 
   after.catch(()=>{});
   for (let i=0; i<3; i++) await tick(300);
   await Promise.all(before);
-  assert.equal((await after).table,"table 1");
+  assert.equal((await after).tables[0][0][0],"table 1");
   assert.deepEqual(calls,["open 7","general 7","close 7","open 8","general 8","credit-grants 8","close 8"]);
 });
 
@@ -176,7 +176,7 @@ test("taking the org tab gives it to the user and moves all waiters to one new c
   const results = Promise.all([first,second]);
   results.catch(() => {});
   for (let n = 0; n < 3; n++) await tick(300);
-  assert.deepEqual(await results,Array(2).fill({org:"org-demo",table:"table 1"}));
+  assert.deepEqual(await results,Array(2).fill({org:"org-demo",tables:[[["table 1"]]]}));
   assert.deepEqual(reads.map(url=>url.split("/").pop()),["general","credit-grants"]);
   assert.deepEqual(calls,["open 7","general 7","open 8","general 8","credit-grants 8","close 8"]);
   assert.deepEqual([...pages.keys()],[7]);
@@ -189,7 +189,7 @@ test("a foreground snapshot alone is enough to leave the tab to its user", async
   const {api,run,calls,pages} = fixture(t);
   const get = api.tabs.get;
   api.tabs.get = async id => ({...await get(id),active:id === 7});
-  assert.equal((await run()).table,"table 1");
+  assert.equal((await run()).tables[0][0][0],"table 1");
   assert.deepEqual(calls,["open 7","open 8","general 8","credit-grants 8","close 8"]);
   assert.equal(pages.get(7).url,"about:blank");
 });
@@ -248,7 +248,7 @@ for (const failure of ["navigation", "removal"]) {
     };
     api.tabs.remove = async () => { throw Error("busy"); };
     if (failure === "navigation") await assert.rejects(run(3));
-    else assert.equal((await run(3)).table,"table 1");
+    else assert.equal((await run(3)).tables[0][0][0],"table 1");
     await assert.rejects(run());
     assert.deepEqual(calls.filter(call => call.startsWith("open ")),["open 7","open 8"]);
     assert.deepEqual([...pages.keys()],[7,8]);
@@ -333,7 +333,7 @@ test("activation while checking the final snapshot discards stale data and leave
     if (id === 7 && reads.length === 2) api.tabs.onActivated.send({tabId:id});
     return tab;
   };
-  assert.deepEqual(await run(4),{org:"org-demo",table:"table 2"});
+  assert.deepEqual(await run(4),{org:"org-demo",tables:[[["table 2"]]]});
   assert.deepEqual(calls,["open 7","general 7","credit-grants 7","open 8","general 8","credit-grants 8","close 8"]);
   assert.deepEqual([...pages.keys()],[7]);
 });
@@ -379,7 +379,7 @@ test("the same URL with a new document cannot authorize billing or cleanup", asy
 test("failed removal never retries or opens a duplicate while the tab remains", async t => {
   const {api,run,calls,owner,pages} = fixture(t);
   api.tabs.remove = async id => { calls.push("attempt " + id); throw Error("busy"); };
-  assert.equal((await run()).table,"table 1");
+  assert.equal((await run()).tables[0][0][0],"table 1");
   assert.ok(!owner.owns(7));
   pages.get(7).url += "?view=all#draft";
   await assert.rejects(run());

@@ -50,7 +50,7 @@ function checkScopes(options, catalog, lookup) {
     const items = options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)];
     const results = await Promise.all(items.map(async item => {
       try {
-        return { item, state: await checkUpdate(item, scope, lookup, direct) };
+        return { item, state: await checkUpdate(item, scope, lookup, direct, options.named.has(item)) };
       } catch (error) {
         return { item, error };
       }
@@ -217,7 +217,8 @@ async function main() {
     const label = `${item.kind}/${item.name}`;
     const progress = out.spinner(`${removing ? "Uninstalling" : "Installing"} ${label}`);
     try {
-      const result = await (removing ? uninstall : install)(item, scope);
+      const result = removing ? await uninstall(item, scope)
+        : await install(item, scope, options.named.has(item));
       const message = `${label} — ${result}`;
       if (progress) progress.stop(message);
       else out.write(message);

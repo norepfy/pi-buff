@@ -63,7 +63,10 @@ export async function uninstall(item, scope) {
   return "uninstalled";
 }
 
-export async function install(item, scope) {
+export async function install(item, scope, named = false) {
+  if (named && item.kind === "packages") {
+    return await runPi("install", scope, item.source) || "Pi install completed";
+  }
   const { status, path, error } = installation(item, scope);
   if (error) throw error;
   if (item.kind === "skills") return runSkills("add", item, scope);

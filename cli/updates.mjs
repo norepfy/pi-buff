@@ -3,10 +3,11 @@ import { installation } from "./install.mjs";
 import { packageStatusForUpdate, runPi } from "./packages.mjs";
 import { runSkills } from "./skills.mjs";
 
-function updateTarget(item, scope) {
+function updateTarget(item, scope, directSkill) {
   const state = installation(item, scope);
   if (state.error) throw state.error;
-  if (state.managed === false && state.status !== "managed by Global") {
+  if (state.managed === false && state.status !== "managed by Global" &&
+      !(directSkill && item.kind === "skills" && state.status === "installed")) {
     return { ...state, status: "externally managed" };
   }
   if (item.kind === "prompts" && state.status === "update available") {
@@ -15,8 +16,10 @@ function updateTarget(item, scope) {
   return state;
 }
 
-export async function checkUpdate(item, scope, lookup, direct = false) {
-  const state = updateTarget(item, scope);
+export async function checkUpdate(item, scope, lookup, direct = false, named = direct) {
+  const directSkill = Boolean(direct && named && item.kind === "skills");
+  const state = updateTarget(item, scope, directSkill);
+  if (directSkill) state.directSkill = true;
   // Keep the installation identity for the post-confirmation recheck.
   if (state.status === "registered") state.updateStatus = await packageStatusForUpdate(scope, state.registeredSource, lookup);
   if (state.status === "installed" && !direct) state.updateStatus = await runSkills("check", item, scope);
@@ -24,8 +27,8 @@ export async function checkUpdate(item, scope, lookup, direct = false) {
 }
 
 export async function update(item, scope, plan) {
-  const state = updateTarget(item, scope);
-  if (state.status !== plan.status || state.path !== plan.path ||
+  const state = updateTarget(item, scope, plan.directSkill);
+  if (state.status !== plan.status || state.path !== plan.path || state.managed !== plan.managed ||
       state.registeredSource !== plan.registeredSource || state.targetHash !== plan.targetHash) {
     return "skipped: changed since confirmation";
   }

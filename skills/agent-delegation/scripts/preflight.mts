@@ -1,7 +1,6 @@
 // A live breaker, not a second source of account state. A reset, a top-up
 // or a changed login takes effect at the next dispatch, even in another parent.
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
@@ -37,36 +36,6 @@ async function probe<T>(name: string, args: string[],
     clearTimeout(timer);
     stop();
   }
-}
-
-async function agy(model?: string): Promise<Failure | undefined> {
-  if (!model) model = JSON.parse(readFileSync(join(homedir(), '.gemini/antigravity-cli/settings.json'), 'utf8')).model;
-  if (typeof model !== 'string') return;
-  const pool = /^(gemini[ -]|orchestrator \()/i.test(model) ? 'gemini'
-    : /^(claude[ -]|gpt[ -])/i.test(model) ? '3p' : undefined;
-  if (!pool) return;
-  const stdout = await probe('agy', ['usage', '--json'], async (lines, stdin, closed) => {
-    stdin.end();
-    const output = [];
-    for await (const line of lines) output.push(line);
-    if (await closed === 0) return output.join('\n');
-  });
-  if (!stdout) return;
-  const { command, status } = JSON.parse(stdout);
-  if (status !== 'SUCCESS' || command.name !== 'usage') return;
-  const buckets = command.data.groups.flatMap((group: { buckets: unknown[] }) => group.buckets);
-  let denied: Failure | undefined;
-  for (const window of ['5h', 'weekly']) {
-    const quota = pool + '-' + window;
-    const matched = buckets.filter((b: { id: string }) => b.id === quota);
-    if (matched.length > 1) return;
-    const b = matched[0];
-    if (b?.remaining_fraction !== 0 || b.window !== window) continue;
-    const resetAt = future(Date.parse(b.reset_time));
-    if (resetAt && (!denied?.resetAt || resetAt > denied.resetAt))
-      denied = { reason: 'quota_exhausted', quota, resetAt };
-  }
-  return denied;
 }
 
 // Read-only app-server stdio. No thread, prompt or daemon.
@@ -109,8 +78,8 @@ export async function preflight(kind: string, model?: string): Promise<Failure |
   const env = process.env;
   if (!env.HERDR_SOCKET_PATH?.startsWith(join(homedir(), '.config/herdr/'))) return;
   try {
-    if (kind === 'agy' && !env.GEMINI_API_KEY && !env.GOOGLE_API_KEY && !env.GOOGLE_APPLICATION_CREDENTIALS &&
-        !env.ANTIGRAVITY_HOME && !env.AGY_HOME) return await agy(model);
+    // agy's usage reports pools, not which pool will serve the selected model.
+    // Let the native turn report a linked refusal rather than guessing from its name.
     if (kind === 'codex' && !env.OPENAI_API_KEY && !env.CODEX_API_KEY && !env.OPENAI_BASE_URL &&
         (!env.CODEX_HOME || env.CODEX_HOME === join(homedir(), '.codex'))) return await codex(model);
   } catch { /* Inconclusive is not a refusal. Preserve normal interactive delivery. */ }

@@ -6,7 +6,7 @@ const config = { search: ["keenable"], width: 1, maxChars: 4000 };
 const row = (url, snippet) => ({ url, title: "Widget documentation", snippet });
 const render = (query, ...rows) => search({ query }, config, null, undefined, async () => rows);
 
-test("a matching API section excludes unrelated version history on either side", async () => {
+test("a matching heading retains its version table without discarding other sections", async () => {
   const text = await render(
     "widget.install version added",
     row(
@@ -25,24 +25,26 @@ test("a matching API section excludes unrelated version history on either side",
     ),
   );
   assert.match(text, /widget\.install\(options\).*6\.0.*….*4\.2/);
-  assert.doesNotMatch(text, /2\.0|7\.0|---/);
+  assert.match(text, /2\.0.*widget\.install.*widget\.remove.*7\.0/);
+  assert.doesNotMatch(text, /---|x{100}/);
 });
 
-test("qualified API signatures outrank a matching runtime heading and longer names", async () => {
+test("an open/openAsync comparison retains both version bindings", async () => {
   const snippet = [
-    "# Engine.js release notes", "Version 1", "## lib.openAsync(file)", "Version 2",
+    "# Engine.js release notes", "Example output: " + "x".repeat(1200),
+    "## lib.openAsync(file)", "Version 2",
     "## `lib.open(file)`", "Version 3", "## lib.close()", "Version 4",
   ].join("\n");
-  const text = await render("engine.js lib.open version", row("https://example.org/api", snippet));
-  assert.match(text, /lib\.open\(file\).*Version 3/);
-  assert.doesNotMatch(text, /Version [124]/);
+  const text = await render("engine.js lib.open lib.openAsync version", row("https://example.org/api", snippet));
+  assert.match(text, /lib\.openAsync\(file\) Version 2.*lib\.open\(file\)` Version 3/);
+  assert.doesNotMatch(text, /x{100}/);
 });
 
-test("class headings in inline code outrank a runtime title without selecting a sibling", async () => {
+test("a short snippet keeps sibling sections intact for comparison", async () => {
   const snippet = "# Runtime.js docs\n...\n## Class: `Blob`\nVersion 1\n## Class: `Folder`\nVersion 2";
   const text = await render("Runtime.js Folder class version", row("https://example.org/classes", snippet));
   assert.match(text, /Folder.*Version 2/);
-  assert.doesNotMatch(text, /Version 1/);
+  assert.match(text, /Blob.*Version 1.*Folder.*Version 2/);
 });
 
 test("a query term near the end of a result is not lost to prefix truncation", async () => {
@@ -52,6 +54,19 @@ test("a query term near the end of a result is not lost to prefix truncation", a
   );
   assert.match(text, /最小版本是 3\.9/);
   assert.ok(text.length < 400);
+});
+
+test("under a snippet budget, two relevant headings keep their otherwise unsearchable facts", async () => {
+  const snippet = [
+    "# Release history",
+    ...Array.from({ length: 18 }, (_, i) => "Version " + i + ": general maintenance and internal build cleanup."),
+    "## Queue producer",
+    "Accepts events for 24 hours.",
+    "## Queue consumer",
+    "Retains receipts for 7 days.",
+  ].join("\n");
+  const output = await render("queue producer consumer version", row("https://example.org/queue", snippet));
+  assert.match(output, /Queue producer Accepts events for 24 hours\. Queue consumer Retains receipts for 7 days/);
 });
 
 test("identical excerpts collapse without hiding distinct source URLs", async () => {

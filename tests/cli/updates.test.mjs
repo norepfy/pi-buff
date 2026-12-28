@@ -247,13 +247,14 @@ test("speculation respects parameters, scope and failures, including non-interac
   assert.equal(run("update").status, 1);
   assert.deepEqual(probes(), []);
 
+  const piCallsBefore = readFileSync(env.PI_LOG, "utf8");
   env.BARRIER = "1";
   env.DEMO_MODE = "fail";
   const result = run("update", "-p", "-y", "--package", "demo");
   assert.equal(result.status, 1);
   assert.match(result.stderr, /demo unavailable/);
   assert.equal(probes().length, 1);
-  assert.ok(!existsSync(env.PI_LOG));
+  assert.equal(readFileSync(env.PI_LOG, "utf8"), piCallsBefore);
 });
 
 test("refresh replaces a stale extension source and cancels its hanging lookup", t => {
@@ -552,6 +553,27 @@ test("an explicit skill update goes straight to skills, even with local edits", 
   const calls = readFileSync(env.FAKE_NPX_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line));
   assert.deepEqual(calls.map(args => args[args.indexOf("skills") + 1]), ["update"]);
   assert.equal(readFileSync(skill, "utf8"), "new");
+});
+
+test("only a named update delegates an unlocked copy in the selected scope to skills", t => {
+  const { cwd, env, skill, ok, run } = fixture(t);
+  const other = join(env.HOME, ".agents/skills/demo/SKILL.md");
+  mkdirSync(dirname(other), { recursive: true });
+  writeFileSync(other, "global edit");
+  writeFileSync(skill, "project edit");
+  rmSync(join(cwd, "skills-lock.json"));
+  env.FAKE_NPX_LOG = join(env.HOME, "npx.log");
+  for (const args of [["check", "--skill", "demo"], ["update", "--all", "-y"], ["update", "--skill", "*", "-y"]]) {
+    assert.match(ok(...args, "-p"), /externally managed/);
+    assert.ok(!existsSync(env.FAKE_NPX_LOG));
+  }
+  const result = run("update", "-p", "--skill", "demo", "-y");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /No upstream lock entry/);
+  const args = JSON.parse(readFileSync(env.FAKE_NPX_LOG, "utf8"));
+  assert.deepEqual(args.slice(args.indexOf("skills") + 1), ["update", "demo", "-p", "--json", "-y"]);
+  assert.equal(readFileSync(skill, "utf8"), "project edit");
+  assert.equal(readFileSync(other, "utf8"), "global edit");
 });
 
 test("skills owns the installed version when the catalog snapshot differs", t => {

@@ -166,11 +166,11 @@ class ProviderProcessTests(unittest.TestCase):
                 for line in sys.stdin:
                     if json.loads(line)["type"] == "finish":
                         print('{"type":"final","text":"partial"}')
-                        print('{"type":"error","code":429,"message":"rate limit"}')
+                        print('{"type":"error","error":{"status_code":429,"message":"rate limit"}}')
                         break
                 """,
             )
-            with self.assertRaisesRegex(module.TranscriptionError, "429.*rate limit"):
+            with self.assertRaisesRegex(module.ProviderRejection, "429.*rate limit"):
                 module.transcribe_segment(b"pcm", provider, None, 1, 2, 1, completion_timeout=2)
 
     def test_provider_error_interrupts_live_stream_without_waiting_for_exit(self):
@@ -185,10 +185,21 @@ class ProviderProcessTests(unittest.TestCase):
                 time.sleep(10)
                 """,
             )
-            with self.assertRaisesRegex(module.TranscriptionError, "HTTP 403"):
+            with self.assertRaisesRegex(module.ProviderRejection, "HTTP 403"):
                 module.transcribe_segment(
                     b"\0" * (3 * module.PCM_BYTES_PER_SECOND), provider, None, 1, 2, 1, feed_timeout=1
                 )
+
+    def test_diagnostics_and_non_status_numbers_do_not_pause_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            provider = self.write_provider(directory, """
+                import sys
+                print('debug: status HTTP 429 from an earlier session', file=sys.stderr, flush=True)
+                print('{"type":"error","code":"transient","message":"socket closed after 403 bytes"}', flush=True)
+            """)
+            with self.assertRaisesRegex(module.TranscriptionError, "403 bytes") as caught:
+                module.transcribe_segment(b"pcm", provider, None, 1, 2, 1)
+            self.assertNotIsInstance(caught.exception, module.ProviderRejection)
 
     def test_main_writes_transcript_file_and_progress(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -486,7 +497,7 @@ class CheckpointTests(unittest.TestCase):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "video.txt"
                 result, stdout, error, calls = self.invoke_main(
-                    directory, output, ["一", module.TranscriptionError(reason)] * 3, ("--retries", "2")
+                    directory, output, ["一", module.ProviderRejection(reason)] * 3, ("--retries", "2")
                 )
                 self.assertEqual((result, calls), (1, 2))
                 self.assertIn(reason, error)
@@ -495,6 +506,17 @@ class CheckpointTests(unittest.TestCase):
                 checkpoint = Path(str(output) + ".checkpoint.json")
                 self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 1)
                 self.assertFalse(output.exists())
+
+    def test_transient_diagnostic_with_429_retries_and_finishes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "video.txt"
+            result, stdout, _, calls = self.invoke_main(
+                directory, output, [module.TranscriptionError("socket closed after 429 bytes"), "一", "二", "三"],
+                ("--retries", "1"),
+            )
+            self.assertEqual((result, calls), (0, 4))
+            self.assertIn("Retrying in", stdout)
+            self.assertTrue(output.exists())
 
     def test_reports_coverage_empty_segments_and_overlap(self):
         with tempfile.TemporaryDirectory() as directory:

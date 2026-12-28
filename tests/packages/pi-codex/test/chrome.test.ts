@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { browserWarning, creditConnection, connectCredits, disconnectCredits, refreshCredits } from "../../../../packages/pi-codex/src/chrome.ts";
 
-const channel = "openai:platform-grants:v1";
-const table = "Received State Balance Expires\nDec 1, 2026 Available US$38.40 / US$100.00 -";
+const channel = "openai:platform-grants:v2";
+const tables = [[["Received", "State", "Balance", "Expires"], ["Dec 1, 2026", "Available", "US$38.40 / US$100.00", "-"]]];
 
 async function setup(t: TestContext) {
 	const dir = await mkdtemp(join(tmpdir(), "pi-plan-"));
@@ -44,7 +44,7 @@ test("only verified opt-in uses one deferred reader; other accounts, organizatio
 			assert.equal(org, benefit.org);
 			assert.equal(signal.aborted, false);
 			if (++calls > 1) throw Error("offline");
-			return {org, table};
+			return {org, tables};
 		});
 	});
 	assert.deepEqual(await read(), benefit);
@@ -71,7 +71,7 @@ test("disconnect during the login check prevents even starting the next read", a
 	let calls = 0;
 	events.on(channel, (offer: any) => offer(async (org: string) => {
 		calls++;
-		return {org, table};
+		return {org, tables};
 	}));
 	await connect();
 	const current = async () => { await disconnectCredits(); return true; };
@@ -82,7 +82,7 @@ test("disconnect during the login check prevents even starting the next read", a
 
 test("revocation while persisting a check prevents the old opt-in from taking effect", async t => {
 	const {events, connect} = await setup(t);
-	events.on(channel, (offer: any) => offer(async (org: string) => ({org, table})));
+	events.on(channel, (offer: any) => offer(async (org: string) => ({org, tables})));
 	const write = fs.writeFile;
 	let first = true;
 	t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
@@ -97,7 +97,7 @@ test("revocation while persisting a check prevents the old opt-in from taking ef
 
 test("cancellation during a pending write cannot publish new consent", async t => {
 	const {events, connect} = await setup(t);
-	events.on(channel, (offer: any) => offer(async (org: string) => ({org, table})));
+	events.on(channel, (offer: any) => offer(async (org: string) => ({org, tables})));
 	const controller = new AbortController();
 	const write = fs.writeFile;
 	t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
@@ -111,7 +111,7 @@ test("cancellation during a pending write cannot publish new consent", async t =
 test("missing, malformed, duplicate, late or removed offers never cause a read", async t => {
 	const {events, connect} = await setup(t);
 	let calls = 0;
-	const read = async () => { calls++; return {org:"org-demo", table}; };
+	const read = async () => { calls++; return {org:"org-demo", tables}; };
 	await assert.rejects(connect());
 	const late = events.on(channel, async (offer: any) => { await Promise.resolve(); offer(read); });
 	await assert.rejects(connect());
@@ -134,7 +134,7 @@ test("logout before discovery or while reading cannot connect the previous accou
 	events.on(channel, (offer: any) => offer(async (org: string) => {
 		calls++;
 		logout();
-		return {org, table};
+		return {org, tables};
 	}));
 	await assert.rejects(connect());
 	await assert.rejects(connect());
@@ -144,7 +144,7 @@ test("logout before discovery or while reading cannot connect the previous accou
 
 test("wrong organization, invalid data and a cancelled reply cannot establish consent", async t => {
 	const {events, connect} = await setup(t);
-	for (const reply of [{org:"org-other",table}, {org:"org-demo",table:"unreadable"}, table, null]) {
+	for (const reply of [{org:"org-other",tables}, {org:"org-demo",tables:[[["unreadable"]]]}, tables, null]) {
 		const stop = events.on(channel, (offer: any) => offer(async () => reply));
 		await assert.rejects(connect());
 		stop();
@@ -152,7 +152,7 @@ test("wrong organization, invalid data and a cancelled reply cannot establish co
 	const controller = new AbortController();
 	events.on(channel, (offer: any) => offer(async () => {
 		controller.abort();
-		return {org:"org-demo",table};
+		return {org:"org-demo",tables};
 	}));
 	await assert.rejects(connect(controller.signal));
 	assert.equal((await creditConnection()).id,"");

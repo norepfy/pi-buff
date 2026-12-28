@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkedBenefit, parseGrants, verifiedSpent } from "../../../../packages/pi-codex/src/credits.ts";
+import { linkedBenefit, parseGrantTables, parseGrants, verifiedSpent } from "../../../../packages/pi-codex/src/credits.ts";
 import { apiSegment, renderQuota, type Paint } from "../../../../packages/pi-codex/src/quota.ts";
 
 const now = new Date(2026, 11, 22, 14, 0).getTime();
@@ -16,13 +16,40 @@ const tagged: Paint = { ...paint, fg: (c, s) => `<${c}>${s}` };
 
 test("uses remaining cents, not issued credit, spent amount, or historical rows; rejects incomplete data", () => {
 	assert.deepEqual(parseGrants(table, benefit, now)?.grants, [{ cents: 6105, issuedCents: 10000, expiresAt: benefit.expiresAt }]);
-	for (const invalid of ["", "US$100.00", "Received State Balance Expires", table + "\npartial",
+	for (const invalid of ["", "US$100.00", "Received State Balance Expires",
 		table.replace("61.05", "1,001.00"), table.replace("61.05", "6,1.05"), table.replace("Dec 24", "Dec 32"),
 		table.replace("Dec 24", "Nov 30"), table.replace("Available", "Unknown")]) {
 		assert.equal(parseGrants(invalid, benefit, now), undefined);
 	}
 	assert.equal(parseGrants(table, benefit, benefit.expiresAt), undefined);
 	assert.deepEqual(parseGrants(table.replace("Available", "Expired"), benefit, now)?.grants, []);
+});
+
+test("structured rows allow reordered columns and isolate malformed rows without trusting an unrelated table", () => {
+	const header = ["Balance", "Expires", "Received", "State"];
+	const good = ["US$61.05\n / US$100.00", "2026-12-24", "2026-11-24", "Available"];
+	const invalid = ["$71.00 / $90.00", "2026-12-25", "2026-11-24", "Disponible"];
+	const unrelated = [["Name", "State", "Balance", "Expires"], good];
+	const period = { ...benefit, periodCents: 10000 };
+	const complete = parseGrantTables([unrelated, [header, good]], period, now);
+	assert.deepEqual(complete?.grants, [{ cents: 6105, issuedCents: 10000, expiresAt: period.expiresAt }]);
+	assert.equal(parseGrantTables([unrelated], period, now), undefined);
+	assert.equal(parseGrantTables([[header, good], [header, good]], period, now), undefined);
+	assert.equal(parseGrantTables([[["Solde", "Expire", "Reçu", "État"], invalid]], period, now), undefined);
+
+	for (const amount of ["61.05", "0.00"]) {
+		const row = [good[0].replace("61.05", amount), ...good.slice(1)];
+		const report = (snapshot: ReturnType<typeof parseGrants>) => {
+			assert.ok(snapshot?.incomplete);
+			const credits = { ...period, verified: true, snapshot };
+			assert.equal(verifiedSpent(credits), false);
+			assert.match(apiSegment(credits, now).plain, amount === "0.00" ? /credits \?/ : /≥\$61\.05/);
+		};
+		report(parseGrantTables([[header, ["truncated"], row, invalid]], period, now));
+		report(parseGrants([header, ["truncated"], [row[0].replace("\n", ""), ...row.slice(1)], invalid]
+			.map(cells => cells.join("\t")).join("\n"), period, now));
+		report(parseGrants(table.replace("61.05", amount) + "\npartial", period, now));
+	}
 });
 
 test("date-only expiry today leaves other verified grants visible without claiming a total", () => {
@@ -43,6 +70,21 @@ test("date-only expiry today leaves other verified grants visible without claimi
 	assert.equal(verifiedSpent(credits), false);
 	assert.match(apiSegment(credits, now).plain, /\?/);
 	assert.match(renderQuota({ apiCredits: credits }, 90, paint, now)[0], /Credit \?/);
+});
+
+test("unrecognized states neither erase verified grants nor count toward the total", () => {
+	for (const state of ["Pending", "Unknown", "In review", "待生效"]) {
+		const extra = "\nNov 10, 2026 " + state + " $71.00 / $90.00 Dec 25, 2026";
+		for (const value of ["50.00", "0.00"]) {
+			const snapshot = parseGrants(table.replace("61.05", value) + extra, benefit, now);
+			assert.ok(snapshot);
+			const credits = { ...benefit, verified: true, snapshot };
+			assert.equal(verifiedSpent(credits), false);
+			assert.match(apiSegment(credits, now).plain, value === "50.00" ? /≥\$50\.00/ : /\?/);
+			assert.doesNotMatch(apiSegment(credits, now).plain, /71\.00|121\.00/);
+			assert.match(renderQuota({apiCredits: credits}, 90, paint, now)[0], value === "50.00" ? /≥\$50/ : /Credit \?/);
+		}
+	}
 });
 
 test("a contradictory grant row cannot hide verified money or certify exhaustion", () => {

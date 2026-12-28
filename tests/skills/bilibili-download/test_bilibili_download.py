@@ -127,6 +127,13 @@ class DownloadTests(unittest.TestCase):
             self.assertTrue(result["error"])
         return result
 
+    def test_specialized_major_brand_with_mp4_compatibility_is_accepted(self):
+        # FFmpeg's MP4 has ISO/MP4 compatible brands after the minor version.
+        self.media = MP4[:8] + b"MSNV" + MP4[12:]
+        result = self.cli("av12345", "--output", str(self.output), ok=True)
+        self.assertEqual(result["bytes"], len(self.media))
+        self.assertEqual(self.output.read_bytes(), self.media)
+
     def download(self, urls=None, size=len(MP4), chunk_size=len(MP4)):
         module.download_parallel(urls or self.urls, self.output, size, "referer", None, 2, chunk_size, False)
 
@@ -150,7 +157,9 @@ class DownloadTests(unittest.TestCase):
         self.output.write_bytes(b"original")
         for self.media in (
             b"FLV".ljust(len(MP4)), b"<html>".ljust(len(MP4)), MP4[:20] + bytes(len(MP4) - 20),
-            MP4.replace(b"isom", b"qt  "), MP4.replace(b"mdat", b"free"),
+            MP4[:8] + b"qt  " + MP4[12:], MP4[:8] + b"3gp6" + MP4[12:],
+            MP4.replace(b"isom", b"free").replace(b"iso2", b"free").replace(b"mp41", b"free"),
+            MP4.replace(b"mdat", b"free"),
             MP4.replace(b"trak", b"free"),  # valid top-level boxes, no video track
         ):
             with self.subTest(media=self.media):

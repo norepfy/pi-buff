@@ -101,13 +101,13 @@ test("private grants dispatch needs only the operation and organization, never a
     async check(org) {
       reads.push(org);
       if (org === "org-other") throw Object.assign(Error("private"), {code:"organization"});
-      return {org, table:"rendered"};
+      return {org, tables:[[["rendered"]]]};
     },
   });
   const payload = {op:"platformCredits",org:"org-example"};
   const send = (id,data) => port.onMessage.fire({id,payload:data,deadline:Date.now()+5000});
   await send(1,payload);
-  assert.deepEqual(replies[0],{id:1,value:{org:payload.org,table:"rendered"}});
+  assert.deepEqual(replies[0],{id:1,value:{org:payload.org,tables:[[["rendered"]]]}});
   for (const key of ["session","tab","url","script"]) {
     await send(2,{...payload,[key]:"extra"});
     assert.ok(replies.at(-1).error);
@@ -158,7 +158,7 @@ test("reload is local, conditional, idle-only and rejects new work until replace
   await send(9,reload);
   assert.match(port.replies.at(-1).error,/busy/);
   assert.equal(reloads,0);
-  cleanup.resolve({org:"org-demo",table:"data"});
+  cleanup.resolve({org:"org-demo",tables:[[["data"]]]});
   await reading;
   assert.ok(!port.replies.some(reply => reply.id === 5));
   await send(8,reload);

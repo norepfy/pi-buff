@@ -250,7 +250,7 @@ class UploadFailureTests(unittest.TestCase):
 
         with mock.patch.object(Path, "rename", fail_second), mock.patch.object(module, "notify_arrival") as notify:
             self.h.finish_upload()
-            self.assertEqual(self.h.json.call_args.args[0], 500)
+            self.assertEqual(self.h.json.call_args.args[:2], (500, {"error": "cannot finish upload; retry", "completed_fids": ["a"]}))
             notify.assert_called_once_with("file", 1)
         first, = self.state.saved
         with mock.patch.object(module, "notify_arrival") as notify:

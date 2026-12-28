@@ -15,7 +15,7 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   const posts = [];
   const server = createServer(async (req, res) => {
     if (req.url === "/slow-down") {
-      res.writeHead(429).end();
+      res.writeHead(429, {"Content-Type":"text/html"}).end("<title>Rate limited</title><button>Continue</button>");
       return;
     }
     if (req.url.startsWith("/save")) {
@@ -311,7 +311,7 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   for (const [mutation,expected] of [
     ["gate.replaceWith(gate.cloneNode(true))",/ref|stale/i],
     ["document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0\"></div>')",/covered/i],
-    ["document.body.insertAdjacentHTML('beforeend','<div role=alert>Verify you are human</div>')",/STOP:/],
+    ["document.body.insertAdjacentHTML('beforeend','<input autocomplete=one-time-code>')",/STOP:/],
     ["document.querySelector('input').value='human'",/form changed/i],
   ]) {
     await chrome.evaluate(target,`
@@ -389,7 +389,8 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   await assert.rejects(call("see", opened.split(" ")[0]));
   const fresh = await call("open", undefined, { value: base + "/four" }, "fresh");
   const last = fresh.split(" ")[0];
-  assert.match(await call("see", last, {}, "fresh"), /City/);
+  const beforeMetrics = await call("see", last, {}, "fresh");
+  assert.match(beforeMetrics, /City/);
   const fourth = (await chrome.pages()).find(p=>p.url===base+"/four").targetId;
   const metrics = createServer((req, res) => res.writeHead(req.method === "GET" ? 429 : 403).end()).listen(0, "127.0.0.1");
   t.after(() => metrics.close());
@@ -401,12 +402,22 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
     await chrome.evaluate(fourth, `fetch('${origin}/events-${method}',{method:'${method}',mode:'no-cors'}).then(()=>true)`);
     await until(async () => (await call("net",last,{},"fresh")).includes((method === "GET" ? "429 " : "403 ") + origin + "/events-" + method), "foreign " + method);
   }
+  // A stale page lock would suppress this first click. Verify the actual DOM effect.
+  await chrome.evaluate(fourth, "window.cityClicks=0;city.onclick=()=>window.cityClicks++;true");
+  await call("click", last, {ref:ref(beforeMetrics,"City")}, "fresh");
+  assert.equal(await chrome.evaluate(fourth,"window.cityClicks"), 1);
   const form = await call("see", last, {}, "fresh");
   await call("fill", last, {ref:ref(form,"City"), value:"Berlin"}, "fresh");
   assert.equal(await chrome.evaluate(fourth,"city.value"), "Berlin");
   await chrome.evaluate(fourth,"fetch('/slow-down').then(r=>r.status)");
   await until(async()=> (await call("net",last,{},"fresh")).includes("429 " + base + "/slow-down"),"real 429");
-  assert.match(await call("see",last,{},"fresh"),/STOP: HTTP 429/);
-  await assert.rejects(call("close",last,{},"fresh"),/STOP: HTTP 429/);
-  assert.ok((await chrome.pages()).some(p=>p.targetId===fourth));
+  const stillEditing = await call("see",last,{},"fresh");
+  assert.doesNotMatch(stillEditing,/STOP/);
+  await call("fill",last,{ref:ref(stillEditing,"City"),value:"Paris"},"fresh");
+  assert.equal(await chrome.evaluate(fourth,"city.value"),"Paris");
+  const denied = await chrome.open(base + "/slow-down");
+  const deniedKey = await list("/slow-down","fresh");
+  assert.match(await call("see",deniedKey,{},"fresh"),/STOP/);
+  await assert.rejects(call("click",deniedKey,{ref:"r1"},"fresh"),/STOP/);
+  assert.ok((await chrome.pages()).some(p=>p.targetId===denied));
 });

@@ -325,7 +325,7 @@ test("the documented custom command config validates", async () => {
 
 test("direct text reaches Pi; only confirmed tool changes affect delivery and admission", { timeout: 8000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-settings-")), stateDir = join(root, "lark");
-  const owner = "ou_owner", room = "oc_here", member = alice.id.open_id;
+  const owner = "ou_owner123", room = "oc_here", member = alice.id.open_id;
   const cfg = { ...config, adminId: owner, allowlist: [member] };
   await writePrivateJson(join(stateDir, "config.json"), cfg);
   const fake = fakeSdk(), transport = new LarkTransport(cfg, undefined, fake.sdk);
@@ -381,7 +381,10 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
   };
   try {
     const starting = controller.start(); await fake.ready(); await starting;
-    for (const [set, stop] of [["以后通知发到这个群", "停止推送到这里"], ["往后项目提醒就往这儿送吧", "Please stop sending notifications here"]]) {
+    for (const [set, stop] of [
+      ["on_hold / oc_ex 以后通知发到这个群", "on_hold / oc_ex 停止推送到这里"],
+      ["on_hold_long / oc_example / @scope/pkg 的提醒往这儿送吧", "Stop on_hold_long and @scope/pkg notifications here"],
+    ]) {
       assert.equal(await send(set), 1);
       await confirm("set-here", room);
       assert.equal((await current()).pushTarget?.chatId, room);
@@ -402,10 +405,10 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
       await send("把使用资格还给 @_user_10", [alice]); await confirm("allow-user", member);
       assert.equal(await send("private again", [], member, "oc_dm"), 1);
     }
-    await send("让群里的各位都能找你干活", []); await confirm("allow-group", room);
+    await send("oc_example / on_hold_long / @scope/pkg 让本群各位都能找你干活"); await confirm("allow-group", room);
     assert.equal(await send("work", [], "ou_other"), 1);
     assert.equal(await send("work", [], "ou_other", "oc_dm"), 0);
-    await send("本群的集体权限关掉吧"); await confirm("deny-group", room);
+    await send("oc_example / on_hold_long / @scope/pkg 的本群集体权限关掉吧"); await confirm("deny-group", room);
     assert.equal(await send("work", [], "ou_other"), 0);
 
     const both = [member, bob.id.open_id];
@@ -415,8 +418,8 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     assert.equal((await cancelBatch.result).ok, false);
     assert.deepEqual((await current()).allowlist, [member]);
     for (const [operation, text, expected] of [
-      ["allow-user", "请给 @_user_10 和 @_user_2 开权限", both],
-      ["deny-user", "请撤销 @_user_10 和 @_user_2 的权限", []],
+      ["allow-user", "请给 @_user_10 和 @_user_2 开权限 (on_hold_long, oc_example, @scope/pkg)", both],
+      ["deny-user", "请撤销 @_user_10 和 @_user_2 的权限 (on_hold, oc_ex, ops@team.example.org)", []],
     ] as const) {
       await send(text, [bob, alice]);
       const batch = await prompt(operation);
@@ -448,13 +451,26 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     assert.equal((await propose("allow-user")).ok, false);
     await send("请给 @_user_10 开权限", [alice]);
     assert.equal((await propose("allow-group")).ok, false);
-    await send("通知改到 oc_elsewhere");
-    assert.equal((await propose("set-here")).ok, false);
-    await send("clear oc_elsewhere");
-    assert.equal((await propose("clear-target")).ok, false);
+    await send("授权 @user 使用 @scope/pkg");
+    assert.equal((await propose("allow-user")).ok, false);
+    await send("授权 @_user_10 使用 @scope/pkg"); // reserved key without platform metadata
+    assert.equal((await propose("allow-user")).ok, false);
+    await send("授权 " + typed + " 和 https://example.org/ou_wrong123");
+    assert.equal((await propose("allow-user")).ok, false);
+    await send("授权 " + owner);
+    assert.equal((await propose("allow-user")).ok, false);
     await send("让全群都能用", [], owner, "oc_dm");
     assert.equal((await propose("allow-group")).ok, false);
     assert.equal(fake.calls.reply.length, cards);
+
+    await send("通知改到 oc_elsewhere");
+    const wrongChat = await prompt("set-here");
+    assert(JSON.stringify(wrongChat.card).includes(room));
+    assert(!JSON.stringify(wrongChat.card).includes("oc_elsewhere"));
+    await wrongChat.click(owner, room, 1); // a wrong proposal cannot override the trusted chat
+    assert.equal((await wrongChat.result).ok, false);
+    assert.deepEqual(await current(), snapshot);
+
     await send("他说‘以后通知发到这个群’，是什么意思？");
     const mistaken = await prompt("set-here"); // even a wrong model proposal cannot execute
     await mistaken.click(owner, room, 1);
@@ -478,7 +494,7 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     await stale.click();
     assert.equal((await stale.result).ok, false);
     await push(room);
-    const clear = "清除推送目标";
+    const clear = "清除项目推送目标（on_hold_long、oc_example、@scope/pkg、oc_elsewhere）";
     for (const [query, operation, mentions] of [
       ["Is the target production_alerts?", "target-status", []],
       ["Is the target oc_elsewhere?", "target-status", []],
@@ -499,6 +515,7 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     assert.equal(await send(clear, [], owner, dm), 1);
     const cancel = await prompt("clear-target");
     assert(JSON.stringify(cancel.card).includes(room));
+    assert(!JSON.stringify(cancel.card).includes("oc_elsewhere"));
     await cancel.click(owner, dm, 1);
     assert.equal((await cancel.result).ok, false);
     await push(room);
@@ -540,11 +557,18 @@ test("management mentions follow the original text in groups and DMs, independen
     await fake.emit({ ...textEvent, message: { ...textEvent.message, mentions: [bob, bot],
       content: JSON.stringify({ text: "allow @_user_2 @_user_1" }) } });
     await fake.emit({ ...textEvent, message: { ...textEvent.message, chat_type: "group", mentions: [bot],
-      content: JSON.stringify({ text: "@_user_1 授权本群" }) } });
+      content: JSON.stringify({ text: "@_user_1 on_hold ops@team.example.org 授权本群" }) } });
+    await fake.emit({ ...textEvent, message: { ...textEvent.message, mentions: [bob],
+      content: JSON.stringify({ text: "ops@team.example.org 授权 @_user_2 (@scope/pkg, @user)" }) } });
+    await fake.emit({ ...textEvent, message: { ...textEvent.message, mentions: [],
+      content: JSON.stringify({ text: "授权 @user 使用 @scope/pkg" }) } });
     assert.equal(received[0].text, "授权 @_user_10");
     assert.deepEqual(received.map(m => [m.managementText, m.mentionedUsers]), [
-      ["授权 @user", ["ou_alice"]], ["授权 @user", ["ou_bob"]], ["撤销 @user 和 @user", ["ou_alice", "ou_bob"]],
-      ["allow @user", ["ou_bob"]], ["授权本群", undefined],
+      ["授权 @_user_10", ["ou_alice"]], ["授权 @_user_2", ["ou_bob"]],
+      ["撤销 @_user_10 和 @_user_2", ["ou_alice", "ou_bob"]],
+      ["allow @_user_2", ["ou_bob"]], ["on_hold ops@team.example.org 授权本群", undefined],
+      ["ops@team.example.org 授权 @_user_2 (@scope/pkg, @user)", ["ou_bob"]],
+      ["授权 @user 使用 @scope/pkg", undefined],
     ]);
   } finally { await transport.stop(); }
 });
@@ -556,8 +580,8 @@ test("forged, duplicated, missing, non-human and ambiguous mentions cannot suppl
   await fake.ready(); await starting;
   try {
     const cases: [string, unknown][] = [
-      ["授权 @user", []], ["授权 @_user_2", []], ["授权 @user", [bob]],
-      ["授权 @_user_2 @user", [bob]], ["授权 @_user_2 @_user_3", [bob]],
+      ["授权 @_user_2", []], ["授权 @user", [bob]],
+      ["ops@team.example.org 授权 @_user_2 @_user_3", [bob]],
       ["授权 @_user_2 @_user_2", [bob]], ["授权 @_user_2", [bob, alice]],
       ["授权 @_user_2", [bob, { ...alice, key: bob.key }]],
       ["授权 @_user_2 @_user_10", [bob, { ...alice, id: bob.id }]],

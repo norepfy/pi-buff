@@ -32,6 +32,7 @@ export function updateCommand(args) {
 export function parseOptions(args, catalog) {
   const command = updateCommand(args);
   const chosen = new Set();
+  const named = new Set();
   let scope, all = false, yes = false;
   for (let i = command ? 1 : 0; i < args.length; i++) {
     const flag = args[i];
@@ -50,7 +51,10 @@ export function parseOptions(args, catalog) {
         const name = args[++i];
         const matches = catalog.filter(r => r.kind === kinds.get(flag) && (name === "*" || r.name === name));
         if (!matches.length) throw new Error(`Unknown ${flag.slice(2)}: ${name}. See --help.`);
-        for (const item of matches) chosen.add(item);
+        for (const item of matches) {
+          chosen.add(item);
+          if (name !== "*") named.add(item);
+        }
       }
       if (i === start) throw new Error(`${flag} requires at least one name or '*'.`);
     } else {
@@ -59,5 +63,5 @@ export function parseOptions(args, catalog) {
   }
   if (all && chosen.size) throw new Error("Use --all or individual resource selectors, not both.");
   const selected = all ? catalog : chosen.size ? catalog.filter(r => chosen.has(r)) : undefined;
-  return { command, selected, all, scope, yes };
+  return { command, selected, named, all, scope, yes };
 }

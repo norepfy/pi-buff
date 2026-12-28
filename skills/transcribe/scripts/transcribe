@@ -47,8 +47,10 @@ CHECKPOINT_VERSION = 1
 DEFAULT_RETRIES = 5
 DEFAULT_RETRY_BACKOFF_SECONDS = 30.0
 DEFAULT_RETRY_BACKOFF_MAX_SECONDS = 300.0
+PROVIDER_ERROR_FIELDS = ("code", "status", "status_code", "message", "error", "reason")
 PROVIDER_REJECTION = re.compile(
-    r"(?<!\d)(403|429)(?!\d)|(?<![a-z])rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests|"
+    r"\b(?:HTTP(?:/\d(?:\.\d)?)?|handshake status|status code)[ :]+(?:403|429)\b|"
+    r"\b(?:forbidden|rate[\s_-]*limit(?:ed)?|too[\s_-]*many[\s_-]*requests)\b|"
     r"限流|请求过多|(?:请求|访问)(?:过于|太)?频繁|频率(?:过高|限制)",
     re.IGNORECASE,
 )
@@ -56,6 +58,24 @@ PROVIDER_REJECTION = re.compile(
 
 class TranscriptionError(RuntimeError):
     pass
+
+
+class ProviderRejection(TranscriptionError):
+    pass
+
+
+def provider_rejected(event: dict) -> bool:
+    # Only an error event can pause retries. Stderr and transcript text are diagnostics/data.
+    for fields in (event, event.get("error")):
+        if not isinstance(fields, dict):
+            continue
+        for key in PROVIDER_ERROR_FIELDS:
+            value = fields.get(key)
+            if isinstance(value, (str, int)) and (
+                str(value).strip() in {"403", "429"} or PROVIDER_REJECTION.search(str(value))
+            ):
+                return True
+    return False
 
 
 def sha256_file(path: Path) -> str:
@@ -544,15 +564,16 @@ def transcribe_segment(
 
     # Inspect the drained streams even on broken pipes and clean exits: an
     # error event can race with process exit or follow a provisional final.
-    fields = ("code", "status", "status_code", "message", "error", "reason")
+    error_events = [event for event in events if event.get("type") == "error"]
     errors = [
-        " ".join(str(event[key]) for key in fields if key in event) or "unknown error"
-        for event in events if event.get("type") == "error"
+        " ".join(str(event[key]) for key in PROVIDER_ERROR_FIELDS if key in event) or "unknown error"
+        for event in error_events
     ]
     if failure or errors or process.returncode:
         details = "\n".join(errors + stderr_lines[-20:]).strip()
         reason = failure or "Doubao provider failed"
-        raise TranscriptionError(f"{reason}: {details or process.returncode}") from failure
+        error_type = ProviderRejection if any(map(provider_rejected, error_events)) else TranscriptionError
+        raise error_type(f"{reason}: {details or process.returncode}") from failure
     if not feed_complete.is_set():
         raise TranscriptionError("Doubao provider exited before receiving all audio")
     final_texts = [event.get("text", "").strip() for event in events if event.get("type") == "final"]
@@ -742,7 +763,7 @@ def main() -> int:
                     )
                     break
                 except TranscriptionError as exc:
-                    if PROVIDER_REJECTION.search(str(exc)):
+                    if isinstance(exc, ProviderRejection):
                         report_progress(f"Segment {index}/{total_segments} rejected or rate-limited. Paused without retrying.")
                         raise
                     if attempt >= args.retries:

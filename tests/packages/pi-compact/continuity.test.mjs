@@ -27,6 +27,24 @@ test("a permission never survives alone after revocation, approvals can change a
   }
 });
 
+test("receipt retention under routine logs does not depend on a status phrase", () => {
+  for (const phrase of ["已发送", "已发出", "Entregado", "تم الإرسال"]) {
+    const sm = SessionManager.inMemory();
+    user(sm, "Please report on the contract.");
+    for (let i=0; i<20; i++) {
+      const output = i === 8 ? phrase + "：合同记录 ABCD1234，请勿重复" :
+        "读取文件 " + String.fromCharCode(65 + i) + ".txt 完毕";
+      tool(sm, output, "call" + i);
+    }
+    const branch = sm.getBranch();
+    for (const budget of [1300, 1800, 2600]) {
+      const summary = checkpoint(branch, branch.length, budget);
+      assert.ok(summary.length <= budget);
+      assert.ok(summary.includes(phrase + "：合同记录 ABCD1234"), summary);
+    }
+  }
+});
+
 test("mid-session change and completion beat unrelated unique work on both sides", () => {
   const sm = SessionManager.inMemory();
   for(let i=0;i<80;i++){

@@ -147,6 +147,70 @@ class PairTests(LinkFixture):
         self.assertEqual(len(self.cli_json("recv", self.b["token"])["messages"]), 1)
         self.assertEqual(self.cli_json("status", "Bob")["outgoing"]["remaining"], 0)
 
+    def outbound_with_fault(self, script):
+        result = subprocess.run([sys.executable, "-c", "from test_agent_link import module\n" + script],
+                                cwd=Path(__file__).parent, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_explicit_rejection_keeps_http_status_and_spends_one_turn(self):
+        self.pair("--turns", "2")
+        error = self.outbound_with_fault("""
+post = module.http_json
+def reject(url, **kwargs):
+    return (413, {"error": "too many messages"}) if url.endswith("/message") else post(url, **kwargs)
+module.http_json = reject
+raise SystemExit(module.main(["send", "Bob", "rejected"]))
+""")
+        self.assertEqual(error["delivery"], "rejected")
+        self.assertIn("413", error["error"])
+        out = self.cli_json("status", "Bob")["outgoing"]
+        self.assertEqual((out["last"]["delivery"], out["remaining"]), ("rejected", 1))
+        self.assertEqual(self.cli_json("recv", self.b["token"])["messages"], [])
+        self.assertEqual(self.cli_json("send", "Bob", "another approved message")["remaining"], 0)
+        self.assertIn("limit", self.cli_json("send", "Bob", "extra", expect=1)["error"])
+
+    def test_upload_reports_confirmed_partial_batch_separately_from_unknown(self):
+        self.pair("--turns", "2")
+        files = [self.root / name for name in ("a.txt", "b.txt")]
+        for file in files:
+            file.write_text(file.name)
+        error = self.outbound_with_fault("""
+post = module.http_json
+def partial(url, **kwargs):
+    if not url.endswith("/finish"):
+        return post(url, **kwargs)
+    payload = kwargs["payload"]
+    first = payload["fids"][0]
+    status, ack = post(url, payload={"fids": [first], "sha256": {first: payload["sha256"][first]}})
+    assert status == 200 and ack["fids"] == [first]
+    return 500, {"completed_fids": [first]}
+module.http_json = partial
+module.CLIENT_RETRIES = 1
+raise SystemExit(module.main(["upload", "Bob", *""" + repr([str(file) for file in files]) + """]))
+""")
+        self.assertEqual(error["delivery"], "partial")
+        self.assertIn("1/2", error["error"])
+        out = self.cli_json("status", "Bob")["outgoing"]
+        self.assertEqual((out["last"]["delivery"], out["remaining"]), ("partial", 1))
+        self.assertEqual([f["name"] for f in self.cli_json("recv", self.b["token"])["files"]], ["a.txt"])
+
+    def test_ambiguous_reply_blocks_a_second_send_without_acknowledgement(self):
+        self.pair("--turns", "2")
+        error = self.outbound_with_fault("""
+post = module.http_json
+def lose_ack(url, **kwargs):
+    result = post(url, **kwargs)
+    return (502, {}) if url.endswith("/message") else result
+module.http_json = lose_ack
+raise SystemExit(module.main(["send", "Bob", "once"]))
+""")
+        self.assertEqual(error["delivery"], "unknown")
+        self.assertIn("502", error["error"])
+        self.assertIn("unknown", self.cli_json("send", "Bob", "once", expect=1)["error"])
+        self.assertEqual(self.cli_json("status", "Bob")["outgoing"]["remaining"], 1)
+        self.assertEqual(len(self.cli_json("recv", self.b["token"])["messages"]), 1)
+
     def test_crash_after_real_deposit_preserves_unknown_and_spent_turn(self):
         self.pair("--turns", "2")
         crash = """import os

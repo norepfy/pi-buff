@@ -538,25 +538,27 @@ test("a filtered unrelated read cannot clear an action fence",async()=>{
   await run({...cmd,op:"fill",value:"a"});
 });
 
-test("a foreign beacon does not lock this document for either session", async () => {
-  for (const statusCode of [403, 429]) {
-    const {key, call, events, run} = fixture();
-    const tab = await key();
-    await call("see", tab);
-    const e = {tabId:41, documentId:"doc1", type:"ping", requestId:"beacon",
-      method:"POST", url:"https://other.test/metrics"};
-    events.start(e);
-    events.done({...e, statusCode});
-    assert.match(await call("net", tab), new RegExp("POST " + statusCode));
-    await call("fill", tab);
-    const other = await key("b");
-    await call("see", other, "b");
-    await call("scroll", other, "b");
-    run.assertReloadable();
+test("a foreign request failure remains visible without locking editing in either session", async () => {
+  for (const [type, method] of [["ping","POST"], ["xmlhttprequest","POST"], ["xmlhttprequest","GET"]]) {
+    for (const statusCode of [403, 429]) {
+      const {key, call, events, run} = fixture();
+      const tab = await key();
+      await call("see", tab);
+      const e = {tabId:41, documentId:"doc1", type, requestId:"one",
+        method, url:"https://other.test/metrics"};
+      events.start(e);
+      events.done({...e, statusCode});
+      assert.match(await call("net", tab), new RegExp(method + " " + statusCode));
+      await call("fill", tab);
+      const other = await key("b");
+      await call("see", other, "b");
+      await call("scroll", other, "b");
+      run.assertReloadable();
+    }
   }
 });
 
-test("cross-origin API POST denial and document HTTP 429 both stop writes",async()=>{
+test("a cross-origin API POST denial stops a stale submission; a document 429 stops all writes",async()=>{
   for(const main of [false,true]) {
     const {events,key,call}=fixture();
     const tab=await key();
@@ -567,6 +569,37 @@ test("cross-origin API POST denial and document HTTP 429 both stop writes",async
     events.done({...e,statusCode:main?429:403});
     await assert.rejects(call("click",tab),/STOP/);
   }
+});
+
+test("a fresh paged view can acknowledge an API denial when no submission is outstanding", async()=>{
+  const {api, key, call, events}=fixture();
+  const tab=await key();
+  api.scripting.executeScript=async()=>[{documentId:"doc1",result:{text:"page 1",complete:false,checked:false}}];
+  await call("see",tab);
+  const e={tabId:41,documentId:"doc1",requestId:"x",type:"xmlhttprequest",
+    method:"POST",url:"https://other.test/metrics"};
+  events.start(e);
+  events.done({...e,statusCode:429});
+  assert.match(await call("see",tab),/429/);
+  assert.equal(await call("click",tab),"page 1");
+});
+
+test("inspect a denied API submission before continuing, without a permanent document lock",async()=>{
+  const {api, key, call, events, run}=fixture();
+  const tab=await key();
+  api.scripting.executeScript=async()=>[{documentId:"doc1",result:{text:"review",complete:true,checked:false}}];
+  await call("see",tab);
+  await call("click",tab);
+  const e={tabId:41,documentId:"doc1",requestId:"x",type:"xmlhttprequest",
+    method:"POST",url:"https://api.example.org/orders"};
+  events.start(e);
+  events.done({...e,statusCode:403});
+  await assert.rejects(call("click",tab),/STOP|Previous action/);
+  assert.throws(run.assertReloadable);
+  assert.match(await call("see",tab),/403/);
+  await call("fill",tab);
+  assert.doesNotMatch(await call("see",tab),/403/);
+  run.assertReloadable();
 });
 
 test("drag requires inspection after release, even if its acknowledgement is lost", async () => {

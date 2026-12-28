@@ -20,6 +20,15 @@ test("saved grants are bound to account, organization and period", async () => {
 
 const benefit = { org: "org-ok", expiresAt: Date.now() + 86400000 };
 
+test("partial imports retain their uncertainty after reload", () => {
+	const stored = {
+		key: creditKey("acct", benefit), manual: true, checkedAt: Date.now(), incomplete: true,
+		grants: [{ cents: 5000, issuedCents: 10000, expiresAt: benefit.expiresAt }],
+	};
+	const view = decodeCredits("acct", benefit, JSON.stringify(stored));
+	assert.match(apiSegment(view, Date.now()).plain, /≥\$50/);
+});
+
 test("failed verification never presents an old balance as current, including on narrow screens", () => {
 	const now = Date.now();
 	const credits = { ...benefit, stale: true, snapshot: { checkedAt: now - 60000, grants: [{ cents: 9658, issuedCents: 10000, expiresAt: null }] } };

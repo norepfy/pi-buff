@@ -2,7 +2,7 @@ import test from "node:test";
 import dns from "node:dns/promises";
 import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
-import { readPage } from "../../../../packages/pi-search/src/page.mjs";
+import { pageCache, readPage } from "../../../../packages/pi-search/src/page.mjs";
 
 const url = "https://93.184.216.34/";
 const config = { read: ["http", "jina", "keenable"], maxChars: 6000 };
@@ -57,13 +57,40 @@ test("public exceptions apply to the exact URL, never a host, another query, or 
   assert.deepEqual(fetch.mock.calls.map(c => c.arguments[0]), publicUrls.map(u => "https://r.jina.ai/" + u));
 });
 
-test("a real document is not an interstitial just because it starts with the same words", async () => {
-  const prose = "Just a moment: a guide to clock synchronization.";
-  for (const page of [prose, {html: "<html><body><main>" + prose + "</main></body></html>"}]) {
-    const body = await readPage({url}, {read:["http"]}, null, async () => page);
-    assert.ok(body.includes(prose));
+test("response wording does not decide whether to show, reuse, or forward a page", async (t) => {
+  const remote = t.mock.method(globalThis, "fetch", async () => new Response("Unrelated fallback"));
+  for (const prose of ["Just a moment...", "Just a moment: a guide to clock synchronization.", "Loading…",
+    "Please enable JavaScript to preview this example.", "请稍候…", "42"]) {
+    for (const page of [prose, {
+      html: `<html><head><title>${prose}</title></head><body><main>${prose}</main><script src="/app"></script></body></html>`,
+    }]) {
+      const request = t.mock.fn(async () => page);
+      const cache = pageCache(request);
+      for (let i = 0; i < 2; ++i) {
+        const body = await readPage({ url }, config, null, cache);
+        assert.ok(body.startsWith("[http]") && body.includes(prose), body);
+      }
+      assert.equal(request.mock.callCount(), 1, prose);
+    }
   }
-  await assert.rejects(readPage({url}, {read:["http"]}, null, async () => "Just a moment..."), /no readable content/);
+  assert.equal(remote.mock.callCount(), 0);
+});
+
+test("a cached waiting page does not prevent an explicit switch to an enabled reader", async (t) => {
+  const remote = t.mock.method(globalThis, "fetch", async () => new Response("Article from chosen reader"));
+  const cache = pageCache(async () => "Just a moment...");
+  assert.match(await readPage({ url }, config, null, cache), /Just a moment/);
+  assert.equal(remote.mock.callCount(), 0);
+  assert.match(await readPage({ url, reader: "jina" }, config, null, cache), /Article from chosen reader/);
+  assert.deepEqual(remote.mock.calls.map(c => c.arguments[0]), ["https://r.jina.ai/" + url]);
+});
+
+test("an empty response falls through, but the next reader's nonempty text is evidence", async (t) => {
+  const remote = t.mock.method(globalThis, "fetch", async () => new Response("Just a moment..."));
+  const empty = async () => "  \n";
+  assert.match(await readPage({ url }, config, null, empty), /^\[jina\].*\nJust a moment\.\.\./);
+  assert.equal(remote.mock.callCount(), 1);
+  await assert.rejects(readPage({ url }, { read: ["http"] }, null, empty), /no readable content/);
 });
 
 test("Exa fetch uses anonymous MCP, not Exa API credentials", async (t) => {

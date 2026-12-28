@@ -22,13 +22,17 @@ test("published article metadata on a shell is labelled, visible prose wins", as
     ],
   });
   const script = '<script type="application/ld+json">' + data + "</script>";
-  const text = await read(script, "Loading...");
+  const text = await read(script, "");
   assert.match(text, /embedded data/);
   assert.match(text, /Important news\nMia\nAn archived story/);
   assert.doesNotMatch(text, /SECRET/);
   assert.doesNotMatch(await read("<template>" + script + "</template>"), /archived|embedded data/);
   assert.doesNotMatch(await read(script.replace("<script ", "<script hidden ")), /archived|embedded data/);
-  assert.doesNotMatch(await read(script, "Current story"), /archived|embedded data/);
+  for (const prose of ["Current story", "Loading...", "Please enable JavaScript for code samples", "正在加载…"]) {
+    const result = await read(script, prose);
+    assert.ok(result.includes(prose), result);
+    assert.doesNotMatch(result, /archived|embedded data/);
+  }
 });
 
 test("attributed posts are kept in order without serializing unrelated state or executing code", async () => {

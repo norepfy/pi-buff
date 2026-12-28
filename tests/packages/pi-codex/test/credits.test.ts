@@ -15,39 +15,68 @@ const paint: Paint = { fg: (_, text) => text, bold: text => text };
 const tagged: Paint = { ...paint, fg: (c, s) => `<${c}>${s}` };
 
 test("uses remaining cents, not issued credit, spent amount, or historical rows; rejects incomplete data", () => {
-	assert.deepEqual(parseGrants(table, benefit, now), [{ cents: 6105, issuedCents: 10000, expiresAt: benefit.expiresAt }]);
+	assert.deepEqual(parseGrants(table, benefit, now)?.grants, [{ cents: 6105, issuedCents: 10000, expiresAt: benefit.expiresAt }]);
 	for (const invalid of ["", "US$100.00", "Received State Balance Expires", table + "\npartial",
 		table.replace("61.05", "1,001.00"), table.replace("61.05", "6,1.05"), table.replace("Dec 24", "Dec 32"),
 		table.replace("Dec 24", "Nov 30"), table.replace("Available", "Unknown")]) {
 		assert.equal(parseGrants(invalid, benefit, now), undefined);
 	}
 	assert.equal(parseGrants(table, benefit, benefit.expiresAt), undefined);
-	assert.deepEqual(parseGrants(table.replace("Available", "Expired"), benefit, now), []);
+	assert.deepEqual(parseGrants(table.replace("Available", "Expired"), benefit, now)?.grants, []);
 });
 
 test("date-only expiry today leaves other verified grants visible without claiming a total", () => {
 	const text = table + "\nNov 22, 2026 Available $1.00 / $2.00 Dec 22, 2026";
 	const previous = now - 86_400_000;
 	for (const checkedAt of [previous, now]) {
-		const grants = parseGrants(text, benefit, checkedAt);
-		assert.ok(grants);
-		const credits = { ...benefit, verified: true, snapshot: { checkedAt, grants } };
+		const snapshot = parseGrants(text, benefit, checkedAt);
+		assert.ok(snapshot);
+		const credits = { ...benefit, verified: true, snapshot };
 		if (checkedAt === previous) assert.match(apiSegment(credits, previous).plain, /\$62\.05/);
 		assert.match(apiSegment(credits, now).plain, /≥\$61\.05.*expiry/i);
 		assert.match(renderQuota({ apiCredits: credits }, 90, paint, now)[0], /≥\$61\.05/);
 		assert.doesNotMatch(apiSegment(credits, now).plain, /62\.05/);
 		assert.doesNotMatch(apiSegment(credits, now + 86_400_000).plain, /≥/);
 	}
-	const grants = parseGrants(text.replace("61.05", "0.00"), benefit, now)!;
-	const credits = { ...benefit, verified: true, snapshot: { checkedAt: now, grants } };
+	const snapshot = parseGrants(text.replace("61.05", "0.00"), benefit, now)!;
+	const credits = { ...benefit, verified: true, snapshot };
 	assert.equal(verifiedSpent(credits), false);
 	assert.match(apiSegment(credits, now).plain, /\?/);
 	assert.match(renderQuota({ apiCredits: credits }, 90, paint, now)[0], /Credit \?/);
 });
 
+test("a contradictory grant row cannot hide verified money or certify exhaustion", () => {
+	const known = table.replace("61.05", "50.00");
+	for (const bad of ["$1.00 / $2.00 Dec 21, 2026", "$1.00 / $2.00 Dec 32, 2026", "$3.00 / $2.00 Dec 23, 2026",
+		"$1.00 / $2.00 unknown", "$1,0.00 / $2.00 Dec 23, 2026"]) {
+		const extra = "\nNov 10, 2026 Available " + bad;
+		for (const remaining of ["50.00", "0.00"]) {
+			const snapshot = parseGrants(known.replace("50.00", remaining) + extra, benefit, now);
+			assert.ok(snapshot);
+			const credits = { ...benefit, verified: true, snapshot };
+			assert.equal(verifiedSpent(credits), false);
+			const label = remaining === "50.00" ? /≥\$50/ : /\?/;
+			assert.match(apiSegment(credits, now).plain, label);
+			assert.match(renderQuota({ apiCredits: credits }, 90, paint, now)[0], label);
+		}
+	}
+});
+
+test("a matching calendar date alone cannot assign the subscription's exact time to other grants", () => {
+	const period = { ...benefit, periodCents: 10000 };
+	const day = new Date(2026, 11, 24, 10).getTime();
+	const extra = "\nNov 10, 2026 Available $1.00 / $2.00 Dec 24, 2026";
+	const snapshot = parseGrants(table + extra, period, day);
+	assert.ok(snapshot);
+	assert.match(apiSegment({ ...period, snapshot }, day).plain, /≥\$61\.05/);
+	const ambiguous = parseGrants(table + extra.replace("2.00", "100.00"), period, day);
+	assert.ok(ambiguous);
+	assert.match(apiSegment({ ...period, snapshot: ambiguous }, day).plain, /\?/);
+});
+
 test("Credit shares the 5h and Week bars and shows used percent beside remaining / issued dollars", () => {
-	const grants = parseGrants(table.replace("61.05", "96.58"), benefit, now)!;
-	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
+	const snapshot = parseGrants(table.replace("61.05", "96.58"), benefit, now)!;
+	const apiCredits = { ...benefit, snapshot };
 	const usage = { rate_limit: {
 		primary_window: { used_percent: 12, limit_window_seconds: 18_000 },
 		secondary_window: { used_percent: 59, limit_window_seconds: 604_800 },
@@ -125,8 +154,8 @@ test("a non-expiring grant has no countdown, and the bar uses its actual issued 
 
 test("a fully spent current grant is hidden from the bar, not an unknown balance or an expired grant", () => {
 	for (const state of ["Available", "Inactive", "Exhausted", "Used"]) {
-		const grants = parseGrants(table.replace("Available", state).replace("61.05", "0.00"), benefit, now)!;
-		const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
+		const snapshot = parseGrants(table.replace("Available", state).replace("61.05", "0.00"), benefit, now)!;
+		const apiCredits = { ...benefit, snapshot };
 		assert.doesNotMatch(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit|\$0/);
 		assert.match(apiSegment(apiCredits, now).plain, /API credits \$0\.00 as of/);
 		assert.equal(apiSegment(apiCredits, benefit.expiresAt).plain, "Credit expired");
@@ -148,13 +177,13 @@ test("pausing needs a verified spent period grant and no other balance", () => {
 
 test("inactive grants with a positive balance or a different expiry stay excluded", () => {
 	const inactive = table.replace("Available", "Inactive");
-	assert.deepEqual(parseGrants(inactive, benefit, now), []);
-	assert.deepEqual(parseGrants(inactive.replace("61.05", "0.00").replace("Dec 24", "Dec 25"), benefit, now), []);
+	assert.deepEqual(parseGrants(inactive, benefit, now)?.grants, []);
+	assert.deepEqual(parseGrants(inactive.replace("61.05", "0.00").replace("Dec 24", "Dec 25"), benefit, now)?.grants, []);
 });
 
 test("zero, unknown, expiring and expired are distinct, including on a cached view", () => {
-	const grants = parseGrants(table, benefit, now)!;
-	const credits = { ...benefit, snapshot: { checkedAt: now, grants } };
+	const snapshot = parseGrants(table, benefit, now)!;
+	const credits = { ...benefit, snapshot };
 	assert.equal(apiSegment(benefit, now).plain, "API credits ? exp 12-24 14:51");
 	assert.match(apiSegment({ ...benefit, snapshot: { checkedAt: now, grants: [] } }, now).plain, /API credits \$0.00 as of/);
 	const color = (at: number) => apiSegment(credits, at).paint({ ...paint, fg: c => c }, 0);
@@ -186,8 +215,8 @@ test("only the expiration is highlighted, and a partial amount is never mistaken
 });
 
 test("groups the next expiry and omits expired grants without dropping later grants", () => {
-	const grants = parseGrants(table + "\nNov 24, 2026 Available $0.05 / $2.00 Dec 23, 2026\nNov 24, 2026 Available $1.00 / $1.00 Dec 23, 2026", benefit, now)!;
-	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
+	const snapshot = parseGrants(table + "\nNov 24, 2026 Available $0.05 / $2.00 Dec 23, 2026\nNov 24, 2026 Available $1.00 / $1.00 Dec 23, 2026", benefit, now)!;
+	const apiCredits = { ...benefit, snapshot };
 	assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit \$1\.05 exp 12\/23 ━+ 40% \$62\.10\/\$103$/);
 	assert.match(renderQuota({ apiCredits }, 90, paint, now + 86_400_000)[0], /≥\$61\.05$/);
 	assert.equal(apiSegment(apiCredits, now).plain, "API credits $62.10 as of 12-22 14:00 $1.05 exp 12-23");

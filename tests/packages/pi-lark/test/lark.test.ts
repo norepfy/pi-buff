@@ -12,7 +12,7 @@ import { registerPushTools } from "../../../../packages/pi-lark/src/push-tools.t
 import { readConfigSnapshot, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 import type { BotConfig, IncomingMessage, Sender } from "../../../../packages/pi-lark/src/types.ts";
 
-const config: BotConfig = { version: 2, brand: "lark", appId: "cli_123", appSecret: "secret",
+const config: BotConfig = { version: 2, locale: "en", brand: "lark", appId: "cli_123", appSecret: "secret",
   allowlist: [], commands: {}, pushTarget: null };
 
 function fakeSdk() {
@@ -93,7 +93,7 @@ test("unanswered approval expires without a click and removes buttons", async t 
   await new Promise(resolve => setImmediate(resolve));
   t.mock.timers.tick(120_001);
   await assert.rejects(result, /timed out/);
-  assert.match(fake.calls.patch[0].data.content, /timed out/);
+  assert.match(fake.calls.patch[0].data.content, /超时.*未执行/);
   assert.doesNotMatch(fake.calls.patch[0].data.content, /button/);
 });
 

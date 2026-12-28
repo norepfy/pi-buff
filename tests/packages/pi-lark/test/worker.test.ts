@@ -226,7 +226,7 @@ test("length recovery and tool calls without toolUse keep the real final answer"
   }
   h.send({ type: "prompt", id: "end", text: "question" }); await h.until("accepted"); h.start();
   h.finish("partial", "length");
-  assert.match((await h.until("done")).text, /partial.*truncated/s);
+  assert.match((await h.until("done")).text, /partial.*截断/s);
 });
 
 const signed = (text: string, phase: "commentary" | "final_answer", id: string) =>
@@ -301,12 +301,24 @@ test("a queued local input cannot suppress the active Lark reply", { timeout: 30
   assert.equal(h.messages.filter((m) => m.type === "done").length, 1);
 });
 
+test("worker progress follows the prompt locale without translating the reply", { timeout: 3000 }, async t => {
+  const h = await harness(t);
+  for (const locale of [undefined, "en", "zh"]) {
+    h.send({ type: "prompt", id: locale ?? "first", locale, text: "问题" });
+    await h.until("accepted"); h.start();
+    h.emit("tool_execution_start", { toolName: "read" });
+    assert.match((await h.until("progress")).text, locale === "en" ? /Running.*read/ : /工具.*read/);
+    h.finish("Working… 原文");
+    assert.equal((await h.until("done")).text, "Working… 原文");
+  }
+});
+
 test("local steering closes remote progress without forwarding local output or tool bodies", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
   h.send({ type: "prompt", id: "remote", text: "from Lark" }); await h.until("accepted"); h.start();
   h.emit("tool_execution_start", { toolName: "read" }); await h.until("progress");
   h.emit("message_start", { message: { role: "user", content: "local steering" } });
-  assert.equal((await h.until("done")).text, "Reply complete.");
+  assert.equal((await h.until("done")).text, "回复完成。");
   h.emit("message_end", { message: { role: "toolResult", content: "secret tool body" } });
   h.emit("message_update", { message: { role: "assistant", content: [{ type: "thinking", thinking: "secret thought" }] } });
   h.finish("private local reply");
@@ -328,7 +340,7 @@ test("abort is chat-scoped and acknowledged separately from assistant output", {
   h.send({ type: "abort", id: "stop" });
   assert.deepEqual(await h.until("accepted"), { type: "accepted", id: "stop" });
   assert.equal(h.aborts, 1);
-  h.finish("partial", "aborted"); assert.match((await h.until("done")).text, /stopped/);
+  h.finish("partial", "aborted"); assert.match((await h.until("done")).text, /停止/);
   h.send({ type: "prompt", id: "next", text: "next" }); await h.until("accepted");
   assert.equal(h.prompts.length, 2); assert.equal(h.shutdowns, 0);
 });
@@ -356,7 +368,7 @@ test("group follow-ups retain their individual senders and cannot choose a push 
     await h.until("accepted");
   }
   assert.deepEqual(h.prompts.map(({ message }) => message.content), ["ou_one", "ou_two"].map(userId =>
-    `From \`${userId}\` · Group \`oc_shared\`\n\nhello`));
+    `来自 \`${userId}\` · 群聊 \`oc_shared\`\n\nhello`));
 });
 
 test("bot management uses the active remote turn only and forwards only the operation", { timeout: 3000 }, async t => {

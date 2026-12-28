@@ -48,7 +48,7 @@ function commandArgv(log: string, mode: string, ...args: string[]): string[] {
 function makeConfig(overrides: Partial<BotConfig> = {}): BotConfig {
   const appId = overrides.appId ?? "cli_test";
   return {
-    version: 2, brand: "feishu", domain: "feishu", appId, appSecret: SECRET,
+    version: 2, locale: "en", brand: "feishu", domain: "feishu", appId, appSecret: SECRET,
     adminId: "ou_admin", allowlist: ["ou_alice"],
     pushTarget: null, commands: {},
     ...overrides,

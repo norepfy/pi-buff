@@ -12,7 +12,7 @@ import { PermissionPolicyError, permissionInstructions } from "../../../../packa
 import { acquireLock, inspectLock, prepareState, readPrivateJson, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
-const linked = { version: 2, brand: "feishu", domain: "feishu", appId: "cli_test", appSecret: "secret",
+const linked = { version: 2, locale: "en" as const, brand: "feishu", domain: "feishu", appId: "cli_test", appSecret: "secret",
   adminId: "ou_admin", allowlist: [], pushTarget: null, commands: {} };
 const target = { version: 1, appId: linked.appId, chatId: "oc_team", chatType: "group", setBy: linked.adminId, setAt: "" };
 
@@ -60,8 +60,8 @@ test("loading extension is inert; unconfigured projects never poll or write cred
     assert.deepEqual(await readdir(cwd), []);
     await assert.rejects(h.tools.get("lark_push").execute("call", { text: "hello" }, undefined, undefined, h.ctx), /not listening/);
     await h.commands.get("lark").handler("", h.ctx);
-    assert(h.messages.at(-1)?.includes("not connected"));
-    assert(h.messages.at(-1)?.includes("stopped"));
+    assert(h.messages.at(-1)?.includes("未连接"));
+    assert(h.messages.at(-1)?.includes("已停止"));
     await h.commands.get("lark").handler("on", h.ctx);
     assert.match(h.messages.at(-1)!, /lark link/);
     await h.commands.get("lark").handler("off", h.ctx);
@@ -424,7 +424,9 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
   t.mock.method(LarkTransport.prototype, "stop", async () => {});
   let approveLink = false;
   h.ctx.ui.select = async (title, choices, options) => {
-    assert.match(title, /Reconnect or replace|remote code execution/);
+    assert.match(title, /重连或更换|远程执行/);
+    assert.equal(choices[0], "取消");
+    if (title.includes("远程执行")) assert.match(title, /群.*命令.*凭据/);
     assert.equal(options?.blockedKind, "permission");
     assert.ok(options.signal && !options.signal.aborted);
     return approveLink ? choices.at(-1) : choices[0]; // Enter accepts Pi's first item.
@@ -476,15 +478,15 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
         assert.match(dialogs[0]!, /https:\/\/open.feishu.cn\/connect\?/);
         assert.match(h.messages.at(-1)!, /scope-apply/);
       }
-      if (state === "unknown") assert.match(h.messages.at(-1)!, /Could not verify bot permissions/);
+      if (state === "unknown") assert.match(h.messages.at(-1)!, /无法验证机器人权限/);
       if (state === "policy") {
         const warning = h.messages.at(-1)!;
         assert.match(warning, /21001/);
         assert.match(warning, /https:\/\/open\.feishu\.cn\/app\/cli_test/);
-        assert.match(warning, /security settings/);
-        assert.match(warning, /Doubao.*switch.*Feishu/);
+        assert.match(warning, /安全设置/);
+        assert.match(warning, /豆包.*切换.*飞书/);
         assert.match(warning, /\/lark link/);
-        assert.match(warning, /Do not share the App Secret/);
+        assert.match(warning, /勿分享 App Secret/);
       }
       assert.equal(h.statuses.at(-1), phase === "unbound" ? undefined : ["missing", "policy"].includes(state) ? "🥚 Feishu" : "🐥 Feishu", phase);
       assert(![...h.messages, ...dialogs].join("\n").includes("private-secret"));
@@ -493,7 +495,7 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
       assert.equal(stored.adminId, phase === "unbound" ? undefined : "ou_admin");
       assert(!("enabled" in stored));
       assert.deepEqual(stored.allowlist, []);
-      if (phase === "unbound") assert.match(h.messages.at(-1)!, /administrator.*lark link.*scan/);
+      if (phase === "unbound") assert.match(h.messages.at(-1)!, /管理员.*lark link.*扫码/);
       if (phase !== "unbound" && phase !== "policy") expectedStarts++;
       assert.equal(starts.mock.callCount(), expectedStarts, phase);
       if (phase === "granted") {
@@ -512,17 +514,17 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
         // Only missing scopes can be fixed by waiting for a late approval.
         await h.commands.get("lark").handler("", h.ctx);
         const details = h.messages.at(-1)!;
-        assert.match(details, phase === "policy" ? /🥚 .*21001/ : /🥚 App permissions pending/);
-        assert.match(details, phase === "policy" ? /Listener: stopped/ : /Listener: enabled in this pi/);
+        assert.match(details, phase === "policy" ? /🥚 .*21001/ : /🥚 等待应用授权/);
+        assert.match(details, phase === "policy" ? /监听：已停止/ : /监听：当前 Pi 正在监听/);
         const messages = h.messages.length;
         state = "granted";
         clockOffset += 60_000;
         if (phase === "policy") {
-          assert.doesNotMatch(details, /checking in the background/);
+          assert.doesNotMatch(details, /后台检查/);
           await h.handlers.get("session_start")({ reason: "resume" }, h.ctx);
           assert.equal(h.statuses.at(-1), "🥚 Feishu");
         } else {
-          assert.match(details, /checking in the background/);
+          assert.match(details, /后台检查/);
           await waitFor(() => h.statuses.at(-1) === "🐥 Feishu");
         }
         assert.equal(starts.mock.callCount(), expectedStarts);
@@ -547,7 +549,7 @@ test("untrusted project commands are rejected and unknown commands show help", a
   const h = harness("/does-not-exist");
   h.ctx.isProjectTrusted = () => false;
   await h.commands.get("lark").handler("link", h.ctx);
-  assert(h.messages.at(-1)?.includes("Trust this project"));
+  assert(h.messages.at(-1)?.includes("信任此项目"));
   await h.commands.get("lark").handler("unknown", h.ctx);
   assert(h.messages.at(-1)?.includes("/lark link"));
 });
@@ -654,7 +656,7 @@ test("a failed last check in the QR dialog keeps pending grants; a later 21001 s
     if (first) { first = false; return linked; }
     return new Promise(resolve => {
       const component = factory({ requestRender() {
-        if (component.render(400).join("\n").includes("Permission check unavailable")) component.handleInput("\x1b");
+        if (component.render(400).join("\n").includes("暂时无法检查权限")) component.handleInput("\x1b");
       } }, {}, {}, resolve);
       component.handleInput("\r");
     });

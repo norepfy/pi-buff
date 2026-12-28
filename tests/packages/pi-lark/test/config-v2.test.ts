@@ -103,17 +103,20 @@ test("v2 is authoritative: stale sidecars never resurrect authorization and no c
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("relinking resets authorization while preserving commands", async () => {
+test("relinking resets authorization while preserving commands and UI language", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-v2-appid-"));
   try {
     const stateDir = await prepareState(root, ".pi");
     const linked = await saveCredentials(stateDir, { brand: "lark", appId: "cli_synthetic_alpha", appSecret: SECRET });
     assert.equal(linked.domain, undefined);
-    const updated = await updateConfig(stateDir, (config) => { config.commands.lint = { argv: ["bun", "run", "lint"] }; });
+    const updated = await updateConfig(stateDir, (config) => {
+      config.locale = "en";
+      config.commands.lint = { argv: ["bun", "run", "lint"] };
+    });
     assert.deepEqual(updated.commands, { lint: { argv: ["bun", "run", "lint"] } });
     const relinked = await saveCredentials(stateDir, { brand: "lark", appId: "cli_synthetic_beta", appSecret: BETA_SECRET });
     assert.deepEqual(relinked, {
-      version: 2, brand: "lark", appId: "cli_synthetic_beta", appSecret: BETA_SECRET,
+      version: 2, locale: "en", brand: "lark", appId: "cli_synthetic_beta", appSecret: BETA_SECRET,
       allowlist: [], pushTarget: null, commands: { lint: { argv: ["bun", "run", "lint"] } },
     });
   } finally { await rm(root, { recursive: true, force: true }); }

@@ -19,7 +19,7 @@ const user = { args: ["calendar", "+agenda"], userScopes: [scope] };
 async function fixture(t: TestContext, replies: unknown[] = []) {
   const stateDir = await mkdtemp(join(tmpdir(), "lark-workspace-"));
   const config: BotConfig = {
-    version: 2, brand: "feishu", appId: "cli_test", appSecret: "private_secret",
+    version: 2, locale: "en", brand: "feishu", appId: "cli_test", appSecret: "private_secret",
     adminId: "ou_admin", allowlist: ["ou_a", "ou_b"], groups: [], commands: {}, pushTarget: null,
   };
   const save = () => writePrivateJson(join(stateDir, "config.json"), config);

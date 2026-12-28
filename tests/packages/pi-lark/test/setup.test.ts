@@ -29,10 +29,10 @@ test("malformed registration cannot replace a working bot", async () => {
     : { client_id: "invalid", client_secret: "private-secret" });
   const result = await connectBot(context(text => {
     rendered = text;
-    if (text.includes("Authorization failed")) controller.abort();
+    if (text.includes("授权未完成")) controller.abort();
   }), controller.signal);
   assert.equal(result, undefined);
-  assert.match(rendered, /Authorization failed/);
+  assert.match(rendered, /授权未完成/);
   assert.doesNotMatch(rendered, /private-secret/);
 });
 
@@ -43,11 +43,11 @@ test("new and existing bot setup use QR only, forwarding a verified scanner when
     globalThis.fetch = async () => Response.json(++calls === 1
       ? { verification_uri_complete: "https://open.feishu.cn/verify", device_code: "device" }
       : { client_id: "cli_test", client_secret: "private-secret", user_info: { open_id: adminId } });
-    const result = await connectBot(context((text) => { rendered = text; }), new AbortController().signal);
+    const result = await connectBot(context((text) => { rendered = text; }), new AbortController().signal, "en");
     assert.deepEqual(result, { appId: "cli_test", appSecret: "private-secret", brand: "feishu",
       ...(adminId ? { adminId } : {}) });
     assert.match(rendered, /create or connect a bot/);
-    assert.match(rendered, /administrator/);
+    assert.match(rendered, /admin/);
     assert(!rendered.includes("createOnly=true"));
     assert.doesNotMatch(rendered, /private-secret/);
   }
@@ -132,7 +132,7 @@ test("rechecks after a failed device flow, reports safe diagnostics and clears t
   component.handleInput("\r");
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(diagnostics, [{ stage: "token", code: 12345 }]);
-  assert.match(screen, /Permission check unavailable/);
+  assert.match(screen, /暂时无法检查权限/);
   assert.doesNotMatch(screen + JSON.stringify(diagnostics), /private-secret|private-token/);
   component.handleInput("\r");
   assert.deepEqual(await result, []);

@@ -15,7 +15,7 @@ const teamTarget: PushTarget = {
 async function fixture(prefix: string, overrides: Partial<BotConfig> = {}) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   const config: BotConfig = {
-    version: 2, brand: "feishu", appId: "cli_test", appSecret: "secret",
+    version: 2, locale: "en", brand: "feishu", appId: "cli_test", appSecret: "secret",
     adminId: "ou_admin", allowlist: ["ou_a", "ou_b", "ou_x", "ou_other", "ou_allowed"],
     groups: [], pushTarget: null, commands: {}, ...overrides,
   };
@@ -77,6 +77,33 @@ function settingsHarness() {
   }
   return { transport, workers, calls, change };
 }
+
+test("a live chat switches UI language without replacing the worker or altering replies", async () => {
+  const { dir, config } = await fixture("lark-locale-", { locale: undefined });
+  const transport = new FakeTransport();
+  const worker: Awaited<ReturnType<WorkerFactory["open"]>> = {
+    async run(text, emit) { emit({ type: "done", text }); },
+    async close() { assert.fail("language changes must not close the worker"); },
+  };
+  const workers: WorkerFactory = { async open() { return worker; }, async close() {} };
+  const bot = new BotController({ config, stateDir: dir, transport, workers });
+  try {
+    await bot.start();
+    for (const locale of [undefined, "en", "zh"] as const) {
+      if (locale) await updateConfig(dir, c => { c.locale = locale; });
+      await bot.receive({ ...msg("model-" + locale), text: "/model" });
+      await bot.drain();
+      assert.match(transport.sends.at(-1)!.text, locale === "en" ? /Current model/ : /当前模型/);
+      await bot.receive({ ...msg("prompt-" + locale), text: "Test 原文" });
+      await bot.drain();
+      assert.match(transport.sends.at(-1)!.text, locale === "en" ? /Working/ : /处理/);
+      assert.equal(transport.updates.at(-1), "Test 原文");
+    }
+  } finally {
+    await bot.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("voice notes reach Pi as attachments with their origin, including without a transcription tool", async () => {
   const { dir, config } = await fixture("lark-voice-");

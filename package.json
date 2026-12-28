@@ -1,6 +1,6 @@
 {
   "name": "pibuff",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Give your Pi a buff. Pick and install skills, prompts and extensions from pi-buff.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -15,7 +15,8 @@
     "assets/pi-buff.svg"
   ],
   "scripts": {
-    "test": "node --test tests/cli/*.test.mjs"
+    "test": "node --test tests/cli/*.test.mjs",
+    "release": "node scripts/publish.mjs"
   },
   "engines": {
     "node": ">=22.20.0"

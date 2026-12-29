@@ -85,6 +85,8 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 ## 组合示例：不经过模型，在飞书查 Codex 额度
 
+监听端和聊天工作会话都加载 `pi-codex` 后，获授权的用户或群可以直接问「现在还剩多少 quota？」，无需配置任何斜杠命令。结果可能包含重置卡和关联 API 余额。获授权者也能通过自然语言切换 Fast，影响共享设置的其他会话。**命令权限不限制模型使用工具**，只给信任的人和群授权。
+
 快速开始没有安装 `pi-codex`。先用 `npx pibuff --package pi-codex` 补装，再在同一受信项目、同一监听机器人的 Pi 会话加载 `pi-codex` 和 `pi-lark`。登录 **openai-codex** 后在本机执行 `/codex`，复制 `Account #` 后的 16 位指纹。把下例的命令合并到项目 `.pi/lark/config.json` 的 `commands` 中。替换两处占位符：`ownerId` 填 **Codex 账号本人在这个应用下的 Open ID**，`account` 填本机指纹。本人还须已有私聊权限；机器人管理员不自动等于账号本人。不要填写令牌。
 
 ```json
@@ -107,9 +109,9 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 `/codex fast` 显示当前生效和已保存的档位，可选 Standard（关闭）、Fast 或 Ultrafast。上例要求**同时是管理员和账号本人**；将子命令的 `access` 设为 `"authorized"` 则只保留根级本人限制。选择 Fast 或 Standard 不再二次确认；Ultrafast 仍需确认。切档影响共享配置的所有会话的后续请求，可能增加费用；模型支持不等于套餐有权限。
 
-聊天工作会话也加载 pi-codex 后，可以直接说「开启 Codex Fast Mode」「关闭 Fast」「Fast 开着吗」「查 API 余额」「帮我用一张重置卡」。模型遵守同一份命令权限，不能代选或代确认；兑换只认原私聊本人点击，不认文字回复。斜杠命令不需要模型。
+**仅自然语言兑换**需要在 `commands` 同级设置 `"accountBindings":{"codex.reset":{"ownerId":"ou_REPLACE_ME","account":"REPLACE_ME"}}`。以前只配了 `/codex reset` 的，也要将本人和指纹填到这里：工具不再读取命令，缺少绑定不兑换。选择和确认只认原私聊本人点击，模型不能代办。
 
-**仅当你明确要共享查询时**：可将上例的 `ownerId` 和 `account` 从根节点移到子命令，删除或单独绑定 `credits`，根节点设 `"access":"authorized"`，重置子命令写成 `"reset": { "action": "codex.reset", "access": "admin", "ownerId": "ou_REPLACE_ME", "account": "REPLACE_ME" }`。此时只有同时是管理员和账号本人的用户能私聊兑换。注意：未绑定的概览会显示本机当前登录账号的额度、卡片和可用的关联余额；获授权群内的回复群成员都能看到。只想自己看就保留上例不变。
+**如要共享斜杠查询命令**：可将上例的 `ownerId` 和 `account` 从根节点移到子命令，删除或单独绑定 `credits`，根节点设 `"access":"authorized"`，重置子命令写成 `"reset": { "action": "codex.reset", "access": "admin", "ownerId": "ou_REPLACE_ME", "account": "REPLACE_ME" }`。此时只有同时是管理员和账号本人的用户能私聊兑换。注意：未绑定的概览会显示本机当前登录账号的额度、卡片和可用的关联余额；获授权群内的回复群成员都能看到。保留原例只会限制斜杠命令。
 
 本人私聊发送 `/help`、`/codex help`、`/codex` 或 `/codex credits`。发送 `/codex reset`，从最近到期的卡开始列出，选择一张，核对脱敏账号、额度和到期时间。**确认将消耗所选的一张卡**，取消或等待两分钟不操作则不消耗。不需要本机二次确认，也不需要模型。结果不明时先查账户，不要重复兑换。此限制保护聊天流程，不能防御已有本机系统权限、可直接使用凭据的程序或人员。
 
@@ -126,7 +128,7 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 `pi-lark` 在获授权的私聊和群聊中提供此事件。个人授权和整群授权均有效，只有管理员可更改授权或项目推送目标。`pi-peer` 可以使用遵守同一约定的其他可信入口。本机互发消息和机器人正常回复各自独立。
 
 - **绑定。** 宿主启动 Pi 前设置 `PI_SESSION_ENTRY=managed`。提供方在每次 `session_start` 时调用 `pi.events.emit("pi:session-entry", { ctx, current })`。使用方按 `ctx.sessionManager` 匹配，不要求加载顺序。受管会话（包括受委派的 Pi 子会话）没有匹配入口时不能使用 Peer，不回退到本机权限。
-- **可选动作。** `await current().command(name, input?, signal?)` 调用唯一匹配的已授权扩展动作。提供方用 `offer(handler, { model: true })` 明确接入，校验 `input`，使用宿主交互；调用方不提供身份、绑定、审批或可执行文件。受管会话无本机回退。
+- **可选动作。** `await current().command(name, input?, signal?)` 在当前会话中调用扩展工具，不依赖斜杠命令。提供方用 `offer(handler, { model: true })` 明确接入，校验 `input`，使用宿主交互；调用方不提供身份、绑定、审批或可执行文件。受管会话无本机回退。
 - **核验权限。** 异步操作前调用 `current()`，没有当前请求时抛错。返回对象提供取消信号 `signal`。在该对象上调用 `await authorize(preview?, signal?)` 复核权限。仅在需要本人确认时（如更改 Peer 名称）传入预览文本。拒绝、取消或请求变化后不得执行。
 - **回信。** 可选的 `receipt(text)` 报告本轮进展。需要稍后回信时，本轮内调用 `const reply = defer()`，在对应结果就绪后调用一次 `await reply(text, signal)`。本地处理回信前用 `await reply.check(signal)` 核验入口，不发送。`await reply.interrupted(signal)` 报告缺少最终答复；第二个参数传 `true` 时结束回信通道。提供方每次复核权限，只回原聊天。复核中可在重新核验原授权后，把唯一回信通道转给后续请求，不开放新入口。
 - **更改待投递的回信。** 通过 `await current().verify(reply, signal?)` 核实新输入和原回信属于同一真实发送者、同一聊天，且两份授权都仍有效；否则拒绝。可选的 `reply.discard()` 释放旧通道，不发消息，不撤回已经发出的内容，也不中止对方工作。

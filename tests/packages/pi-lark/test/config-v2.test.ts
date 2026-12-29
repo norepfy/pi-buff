@@ -112,8 +112,14 @@ test("relinking resets authorization while preserving commands and UI language",
     const updated = await updateConfig(stateDir, (config) => {
       config.locale = "en";
       config.commands.lint = { argv: ["bun", "run", "lint"] };
+      config.accountBindings = { "example.spend": { ownerId: "ou_owner", account: "abc" } };
     });
     assert.deepEqual(updated.commands, { lint: { argv: ["bun", "run", "lint"] } });
+    const same = await saveCredentials(stateDir, { brand: "lark", appId: "cli_synthetic_alpha", appSecret: BETA_SECRET });
+    assert.deepEqual(same.accountBindings, { "example.spend": { ownerId: "ou_owner", account: "abc" } });
+    await assert.rejects(updateConfig(stateDir, config => {
+      config.accountBindings = { "example.spend": { ownerId: "oc_team", account: "abc" } };
+    }));
     const relinked = await saveCredentials(stateDir, { brand: "lark", appId: "cli_synthetic_beta", appSecret: BETA_SECRET });
     assert.deepEqual(relinked, {
       version: 2, locale: "en", brand: "lark", appId: "cli_synthetic_beta", appSecret: BETA_SECRET,

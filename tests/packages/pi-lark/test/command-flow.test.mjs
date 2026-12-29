@@ -92,6 +92,10 @@ async function setup(t, mode = "both") {
     bot = new BotController({ config: structuredClone(config), stateDir, events, workers,
       transport: { async start() {}, async stop() {},
         async send(chat, text) { sent.push(text); return "msg" + sent.length; },
+        async startStream(chat, text) {
+          const index = sent.push(text) - 1;
+          return { async update(next) { sent[index] = next; }, async close() {} };
+        },
         async sendCard(chat, card) {
           if (backend.failCard === cards.length) throw Error("test offline");
           const id = "card" + cards.length; cards.push({ id, card }); return id; },
@@ -293,12 +297,13 @@ test("offline /codex fast uses this chat's model, actual permissions and one sel
 
 // Real Pi tool dispatch, worker socket, controller, extension event and approval cards.
 // The model's tool calls, platform events and all upstream responses are fixtures.
-async function managed(t, a) {
+async function managed(t, a, { group = false, respond = () => "one answer" } = {}) {
   const env = { PI_SESSION_ENTRY: "managed", PI_LARK_SOCKET: join(a.dir, "worker.sock"),
     PI_LARK_RUN_ID: "test", PI_LARK_TOKEN: "test", PI_LARK_WORKER: "0" };
   const workers = a.bot.options.workers;
-  const ready = workers.open(owner);
-  const pane = workers.entries.get(owner).worker;
+  const key = group ? "group:oc_team" : owner;
+  const ready = workers.open(key);
+  const pane = workers.entries.get(key).worker;
   let session, server, fake;
   const old = { ...process.env };
   Object.assign(process.env, env);
@@ -334,15 +339,105 @@ async function managed(t, a) {
     let result;
     fake.setResponses([() => answer(call(name, args), { stopReason: "toolUse" }), ctx => {
       result = ctx.messages.at(-1).content.map(c => c.text).join("");
-      return answer("one answer");
+      return answer(respond(result));
     }]);
-    await a.send("request");
+    await a.send(args.topic === "quota" ? "现在还剩多少的 quota？" : "request", owner, group);
     await a.bot.drain();
     await session.waitForIdle();
     if (!interrupted) await t.waitFor(() => assert.notEqual(result, undefined));
     return result;
   };
 }
+
+for (const chat of ["user", "admin", "group"]) test("managed quota: full report without /codex in " + chat, async t => {
+  const a = await setup(t, "managed");
+  if (chat === "admin") a.config.adminId = owner;
+  if (chat === "group") {
+    a.config.allowlist = [];
+    a.config.accountBindings = { "codex.reset": { ownerId: owner, account: binding } };
+  }
+  a.config.commands = chat === "admin" ? { us: { argv: ["us"] }, cn: { argv: ["cn"] } } : {};
+  await a.save();
+  const invoke = await managed(t, a, { group: chat === "group",
+    respond: text => text.includes("Week: 35% used, 65% left") ? "本周还剩 65%" : "no quota" });
+  const report = await invoke("codex_status", { topic: "quota" });
+  assert.match(report, /5h: 100% used, 0% left/);
+  assert.match(report, /Week: 35% used, 65% left/);
+  assert.match(report, /Available reset cards: 2/);
+  assert.match(report, /21\.50/);
+  assert.doesNotMatch(report, /fake-token|demo-secret-id|org-demo/);
+  await t.waitFor(() => assert.deepEqual(a.sent, ["本周还剩 65%"]));
+  assert.doesNotMatch(await a.ask("/help", owner, chat === "group"), /\/codex/);
+  if (chat === "group") {
+    assert.match(await invoke("codex_reset"), /binding/);
+    assert.deepEqual(a.cards, []);
+  }
+  assert.deepEqual(a.posts, []);
+  assert.equal(a.requests.filter(url => url.endsWith("/usage")).length, 1);
+  await a.login();
+  assert.match(await invoke("codex_status", { topic: "quota" }), /not logged in/i);
+});
+
+test("managed quota: command permissions, names, duplicates and deletion only affect slash commands", async t => {
+  const a = await setup(t, "managed");
+  const invoke = await managed(t, a);
+  const quota = () => invoke("codex_status", { topic: "quota" });
+  const action = { action: "codex.quota" };
+  a.config.commands = { codex: { ...action, access: "admin" } };
+  await a.save();
+  assert.doesNotMatch(await a.ask("/codex"), /65% left/);
+  assert.deepEqual(a.requests, []);
+  assert.match(await quota(), /65% left/);
+  a.config.commands = { renamed: a.config.commands.codex };
+  await a.save();
+  assert.doesNotMatch(await a.ask("/renamed"), /65% left/);
+  assert.match(await quota(), /65% left/);
+  a.config.commands = { custom: { ...action, ownerId: owner, account: "wrong-account" } };
+  await a.save();
+  assert.match(await a.ask("/custom"), /does not match/);
+  assert.match(await quota(), /65% left/);
+  a.config.commands = { left: action, right: action };
+  await a.save();
+  assert.match(await quota(), /65% left/);
+  a.config.commands = {};
+  await a.save();
+  assert.match(await quota(), /65% left/);
+  a.events.on("pi:command:v1", ({ offer }) => offer(async () => "wrong", { model: true }));
+  assert.match(await quota(), /provider/i);
+});
+
+for (const change of ["command", "login", "revocation", "group revocation"]) test("managed quota: in-flight " + change, async t => {
+  const a = await setup(t, "managed");
+  const group = change === "group revocation";
+  if (group) {
+    a.config.allowlist = [];
+    await a.save();
+  }
+  const invoke = await managed(t, a, { group, respond: text => text });
+  let changed = false;
+  a.backend.onUsage = async () => {
+    changed = true;
+    if (change === "login") return a.login("different-account");
+    if (group) a.config.groups = [];
+    else if (change === "revocation") a.config.allowlist = [];
+    else a.config.commands = {};
+    await a.save();
+  };
+  const result = await invoke("codex_status", { topic: "quota" }, group || change === "revocation");
+  assert.ok(changed);
+  if (change === "command") assert.match(result, /65% left/);
+  else {
+    assert.doesNotMatch(result ?? "", /65% left|exhausted|Codex #/);
+    if (change === "login") assert.match(result, /account changed/i);
+    else {
+      const count = a.requests.length;
+      await a.send("现在还剩多少的 quota？", owner, group);
+      await a.bot.drain();
+      assert.equal(a.requests.length, count);
+      assert.doesNotMatch(a.sent.join(" "), /65% left|exhausted|Codex #/);
+    }
+  }
+});
 
 test("a missing or unrelated managed entry cannot fall back to local tools", async t => {
   const previous = process.env.PI_SESSION_ENTRY;
@@ -389,41 +484,42 @@ test("Ultrafast still requires a separate personal decision; invalidated speed c
   assert.match(a.sent.at(-1), /Could not save/);
 });
 
-test("managed model uses configured action gates, never the worker's local UI or account", { timeout: 15000 }, async t => {
+test("managed tools use the session, not the slash command's access or owner", { timeout: 15000 }, async t => {
   const a = await setup(t, "managed");
   const invoke = await managed(t, a);
   const status = topic => invoke("codex_status", { topic });
   const set = speed => invoke("codex_fast", { speed });
   const reset = () => invoke("codex_reset");
-  const policy = a.config.commands.codex.subcommands;
-  policy.turbo = { action: "codex.fast", access: "admin" };
-  policy.reset.access = "admin";
+  a.config.commands.codex.subcommands.turbo = { action: "codex.fast", access: "admin" };
   await a.save();
-  assert.match(await set("Fast"), /authorized command/);
-  assert.match(await reset(), /authorized command/);
+  assert.match(await reset(), /binding/);
   assert.equal(a.cards.length, 0);
   assert.deepEqual(a.requests, []);
-  assert.match(await status("quota"), /exhausted/);
   assert.match(await status("credits"), /21\.50/);
-  a.config.adminId = owner;
-  await a.save();
   assert.match(await status("speed"), /gpt-4o.*current: Standard/);
   assert.match(await set("Fast"), /current: Fast; saved: Fast/);
   assert.match(await set("Fast"), /current: Fast; saved: Fast/);
+  a.config.commands = {};
+  await a.save();
   assert.match(await status("speed"), /current: Fast/);
   assert.match(await set("Standard"), /current: Standard/);
   assert.equal(a.cards.length, 0);
+  a.config.accountBindings = { "codex.reset": { ownerId: other, account: binding } };
+  await a.save();
+  assert.match(await reset(), /binding/);
+  a.config.accountBindings["codex.reset"].ownerId = owner;
+  await a.save();
   const stale = reset();
   await a.waitCard(0);
   await a.click(0, 1);
   await a.waitCard(1);
   await a.click(1, 0, other);
-  a.config.adminId = admin;
+  a.config.accountBindings["codex.reset"].ownerId = other;
   await a.save();
   await a.click(1, 0);
   await stale;
   assert.deepEqual(a.posts, []);
-  a.config.adminId = owner;
+  a.config.accountBindings["codex.reset"].ownerId = owner;
   await a.save();
   const ok = reset();
   await a.waitCard(2);
@@ -433,13 +529,6 @@ test("managed model uses configured action gates, never the worker's local UI or
   await a.click(3, 0);
   assert.match(await ok, /Reset applied/);
   assert.deepEqual(a.posts, ["late"]);
-  policy.duplicate = { action: "codex.fast" };
-  await a.save();
-  assert.match(await set("Fast"), /unique authorized command/);
-  delete policy.duplicate;
-  delete policy.turbo;
-  await a.save();
-  assert.match(await set("Fast"), /authorized command/);
   assert.ok(!a.sent.some(s => s.includes("Reset applied")), "the controller must not send a second answer");
 });
 
@@ -631,6 +720,8 @@ for (const change of ["stop", "description", "lost", "revoked", "rebound"]) {
   test("managed reset after dispatch: " + change, { timeout: 12000 }, async t => {
     const a = await setup(t, "managed");
     const invoke = await managed(t, a);
+    a.config.accountBindings = { "codex.reset": { ownerId: owner, account: binding } };
+    await a.save();
     const gate = Promise.withResolvers();
     a.backend.onConsume = () => gate.promise;
     a.backend.lost = change === "lost";
@@ -643,7 +734,7 @@ for (const change of ["stop", "description", "lost", "revoked", "rebound"]) {
       await t.waitFor(() => assert.deepEqual(a.posts, ["late"]));
       if (change === "description") a.config.commands.codex.subcommands.reset.description = "Changed";
       if (change === "revoked") a.config.allowlist = [];
-      if (change === "rebound") a.config.commands.codex.ownerId = other;
+      if (change === "rebound") a.config.accountBindings["codex.reset"].ownerId = other;
       await a.save();
       if (change === "stop") {
         await a.send("/stop");

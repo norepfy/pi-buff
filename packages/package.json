@@ -15,7 +15,7 @@
     "test:compact": "tsc -p ../tests/packages/pi-compact && node --import tsx --test ../tests/packages/pi-compact/*.test.* && node --import tsx ../tests/packages/pi-compact/soak.mjs",
     "test:chrome": "node --test ../tests/packages/pi-browse/e2e/*.mjs ../tests/packages/pi-browse/bench/fixture.check.mjs",
     "test:codex": "node --test ../tests/packages/pi-codex/test/*.test.ts",
-    "test:lark": "tsx --test --test-concurrency=1 --test-timeout=30000 ../tests/packages/pi-lark/test/*.test.ts",
+    "test:lark": "tsx --test --test-concurrency=1 --test-timeout=30000 ../tests/packages/pi-lark/test/*.test.ts ../tests/packages/pi-lark/test/*.test.mjs ../tests/packages/peer-lark-boundary/*.test.mjs",
     "test:search": "node --test ../tests/packages/pi-search/test/*.test.mjs",
     "typecheck": "tsc -p ../tests/packages/pi-browse && tsc -p ../tests/packages/pi-codex && tsc -p ../tests/packages/pi-lark && tsc -p ../tests/packages/pi-search && tsc -p ../tests/packages"
   },

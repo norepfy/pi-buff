@@ -82,7 +82,7 @@ flowchart LR
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务（`--async`）。
 - `"$DELEGATE" steer RECEIPT --task "补充要求"` — 给**运行中的** Pi、Claude、agy、Codex 或 OpenCode 追加消息，不另开任务。仍用原回执查收最终回复；`queued` 不等于已送达。绝不重发。跨 Harness 时使用现有授权，或再次传 `--authorized once`。任务已结束则先查收，再在支持的 Harness 上用 `ask`。详见[运行中的消息](#messages-during-a-run)。
 - `"$DELEGATE" status` — 只读查看当前父会话、目录和工作区的待查收或保留任务。区分任务状态、回收结果（`cleanup`）和当前窗格（`resource`）；`gone` 表示已不在该工作区。不会查收、重发或关闭任务。
-- `"$DELEGATE" pending` — 核查状态不明或待查收的任务。
+- `"$DELEGATE" pending` — 核查状态不明或待查收的任务。在同一终端服务、原工作目录中用原会话文件恢复 Pi，换窗格也能查收。`already_collected` 表示已归档的回执已查收，应核对原结果，不以通知为准。
 - `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收保留 `--keep` 的 Pi 会话时仍需传 `--keep`。
 - `"$DELEGATE" wait RECEIPT...` — *（仅用于宿主后台任务）* 等待全部回执结算，不消费、不受原前台预算影响；提示后仍需 `collect --async` 核实。
 - `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。

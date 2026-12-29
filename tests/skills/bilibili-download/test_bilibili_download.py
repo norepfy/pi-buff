@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler
 
 script = Path(__file__).resolve().parents[3] / "skills/bilibili-download/scripts/bilibili-download"
 loader = importlib.machinery.SourceFileLoader("bilibili_download", str(script))
@@ -79,6 +81,8 @@ def sample_mp4():
         return path.read_bytes()
 
 
+MARKER = "synthetic-private-marker"
+COOKIE = f"demo={MARKER}; other=a=b"
 MP4 = sample_mp4()
 RANGE = f"bytes 0-{len(MP4) - 1}/{len(MP4)}"
 
@@ -114,11 +118,19 @@ class DownloadTests(unittest.TestCase):
             return Response(json.dumps({"code": 0, "data": data}).encode(), status=200)
         return Response(self.media)
 
-    def cli(self, *args, ok=False):
+    def cli(self, *args, ok=False, as_json=True):
         stdout, stderr = io.StringIO(), io.StringIO()
-        argv = [str(script), "--json", "--output-dir", str(self.directory), *args]
+        argv = [str(script)]
+        if args:
+            argv.extend(["--output-dir", str(self.directory), *args])
+        if as_json:
+            argv.append("--json")
         with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
             self.assertEqual(module.main(), 0 if ok else 1)
+        self.assertNotIn(MARKER, stdout.getvalue() + stderr.getvalue())
+        if not as_json:
+            self.assertEqual(bool(stderr.getvalue()), not ok)
+            return
         self.assertEqual(stderr.getvalue(), "")
         self.assertEqual(len(stdout.getvalue().splitlines()), 1)
         result = json.loads(stdout.getvalue())
@@ -135,7 +147,7 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), self.media)
 
     def download(self, urls=None, size=len(MP4), chunk_size=len(MP4)):
-        module.download_parallel(urls or self.urls, self.output, size, "referer", None, 2, chunk_size, False)
+        module.download_parallel(urls or self.urls, self.output, size, "referer", 2, chunk_size, False)
 
     def test_invalid_page_never_defaults_to_first_but_explicit_page_wins(self):
         for query in ("p=no", "p=", "p", "p=0", "p=-1", "p=1&p=2", "p=1.5"):
@@ -315,17 +327,141 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), streams[winner])
         self.assertEqual(list(self.directory.iterdir()), [self.output])
 
-    def test_cookie_only_sent_to_bilibili_api(self):
-        self.cli("12345", "--cookie", "SESSDATA=secret", ok=True)
+    def test_default_ignores_stdin_and_environment(self):
+        with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source), \
+                patch.dict(os.environ, {"BILIBILI_COOKIE": COOKIE}):
+            source.write(COOKIE)
+            source.seek(0)
+            self.cli("12345", ok=True)
+            self.assertEqual(source.tell(), 0)
         for call in self.urlopen.call_args_list:
-            request = call.args[0]
-            if request.host == "api.bilibili.com":
-                self.assertEqual(request.get_header("Cookie"), "SESSDATA=secret")
-                # Must be unredirected so urllib drops Cookie on redirects.
-                self.assertNotIn("Cookie", request.headers)
-                self.assertEqual(request.unredirected_hdrs.get("Cookie"), "SESSDATA=secret")
-            else:
-                self.assertIsNone(request.get_header("Cookie"))
+            self.assertIsNone(call.args[0].get_header("Cookie"))
+
+    def test_bad_arguments_neither_read_nor_echo(self):
+        with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source):
+            source.write(COOKIE)
+            source.seek(0)
+            for args in (
+                (), ("--cookie-stdin",), ("12345", "--cookie"), ("12345", "--cookie-s"),
+                ("12345", "--cookie", COOKIE), ("12345", "--cookie=" + COOKIE),
+                ("12345", "--cookie-stdin=" + COOKIE), ("12345", "--cookie-stdin", COOKIE),
+                ("12345", "--workers", COOKIE),
+            ):
+                for as_json in (True, False):
+                    self.cli(*args, as_json=as_json)
+                    self.assertEqual(source.tell(), 0)
+        self.urlopen.assert_not_called()
+
+    def test_empty_pair_value_and_optional_trailing_separator(self):
+        with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source):
+            source.write(f"empty=; {COOKIE}; \n")
+            source.seek(0)
+            self.cli("12345", "--cookie-stdin", ok=True)
+        self.assertEqual(self.urlopen.call_args_list[0].args[0].get_header("Cookie"), f"empty=; {COOKIE}")
+
+    def test_invalid_cookie_never_sent_or_echoed(self):
+        data = COOKIE.encode()
+        for raw in (
+            b"", b" \n", b"\n", MARKER.encode(), b"Cookie: " + data, data + b"\n\n",
+            data + b"\r\nextra=1", data + b"\rX", data + b"\0", data + b"\xff",
+            b";", b"=no-name", data + b";; next=1", data.ljust(8193, b"x"),
+        ):
+            with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source):
+                source.buffer.write(raw)
+                for as_json in (True, False):
+                    source.seek(0)
+                    self.cli("12345", "--cookie-stdin", as_json=as_json)
+        self.urlopen.assert_not_called()
+
+    def test_cookie_read_failure_and_non_file_input(self):
+        with open(os.devnull) as device, patch.object(sys, "stdin", device):
+            with patch.object(device.buffer, "read", side_effect=AssertionError("read device")):
+                self.cli("12345", "--cookie-stdin")
+        with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source):
+            with patch.object(source.buffer, "read", side_effect=OSError(5, MARKER)):
+                self.cli("12345", "--cookie-stdin")
+                self.cli("12345", "--cookie-stdin", as_json=False)
+        self.urlopen.assert_not_called()
+
+    def test_redirected_cookie_api_and_transport_errors_are_safe(self):
+        with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source):
+            source.write(COOKIE)
+            for as_json in (True, False):
+                for failure in (
+                    Response(json.dumps({"code": -101, "message": COOKIE}).encode()),
+                    HTTPError(self.urls[0], 403, COOKIE, {}, None),
+                ):
+                    self.urlopen.side_effect = [failure]
+                    source.seek(0)
+                    self.cli("12345", "--cookie-stdin", as_json=as_json)
+                    self.assertEqual(self.urlopen.call_args.args[0].get_header("Cookie"), COOKIE)
+
+    def test_empty_cookie_value_is_not_a_media_query_credential(self):
+        self.entry["url"] += "?mid=0&sid=9"
+        with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source):
+            source.write(f"{COOKIE}; sid=")
+            source.seek(0)
+            self.cli("12345", "--cookie-stdin", ok=True)
+        request = self.urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, self.entry["url"])
+        self.assertIsNone(request.get_header("Cookie"))
+
+    def test_echoed_cookie_not_published_or_forwarded(self):
+        with tempfile.TemporaryFile("w+") as source, patch.object(sys, "stdin", source):
+            source.write(COOKIE)
+            for title, url in (
+                ("Reflected: " + COOKIE, self.urls[0]),
+                ("Part 1", self.urls[0] + "?demo=" + MARKER),
+            ):
+                self.pages[0]["part"] = title
+                self.entry["url"] = url
+                for as_json in (True, False):
+                    source.seek(0)
+                    self.cli("12345", "--cookie-stdin", as_json=as_json)
+        self.assertEqual(list(self.directory.iterdir()), [])
+        for call in self.urlopen.call_args_list:
+            self.assertNotIn(MARKER, call.args[0].full_url)
+            self.assertEqual(call.args[0].host, "api.bilibili.com")
+
+    def test_cookie_only_sent_to_player_apis_not_redirects_probe_or_media(self):
+        self.entry["size"] = 0
+
+        def respond(request, timeout):
+            if request.get_header("Range") == "bytes=0-0":
+                return Response(b"a", f"bytes 0-0/{len(MP4)}")
+            if request.full_url == self.urls[0]:
+                raise ConnectionResetError(COOKIE)
+            return self.respond(request, timeout)
+
+        self.urlopen.side_effect = respond
+        reader, writer = os.pipe()
+        with os.fdopen(reader) as source, patch.object(sys, "stdin", source):
+            with os.fdopen(writer, "wb") as sink:
+                sink.write(COOKIE.encode() + b"\r\n")
+            self.cli("12345", "--cookie-stdin", ok=True)
+
+        requests = [call.args[0] for call in self.urlopen.call_args_list]
+        for request in requests:
+            self.assertNotIn(MARKER, request.full_url)
+        for request, endpoint in zip(requests, ("pagelist", "playurl")):
+            self.assertTrue(request.full_url.startswith(f"https://api.bilibili.com/x/player/{endpoint}?"))
+            self.assertEqual(request.get_header("Cookie"), COOKIE)
+            for target in ("https://other.example/", "https://api.bilibili.com/redirect"):
+                redirected = HTTPRedirectHandler().redirect_request(request, None, 302, "", {}, target)
+                self.assertIsNone(redirected.get_header("Cookie"))
+        self.assertEqual([r.full_url for r in requests[2:]], [self.urls[0], *self.urls])
+        for request in requests[2:]:
+            self.assertIsNone(request.get_header("Cookie"))
+
+    def test_cookie_rejected_for_other_api_destinations(self):
+        for url in (
+            "http://api.bilibili.com/x/player/pagelist?aid=1",
+            "https://api.bilibili.com.example/x/player/playurl?aid=1",
+            "https://api.bilibili.com/other",
+        ):
+            with self.assertRaises(module.DownloadError):
+                module.api_data(url, "referer", COOKIE, "Test")
+        self.urlopen.assert_not_called()
 
 
 if __name__ == "__main__":

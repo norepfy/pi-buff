@@ -20,6 +20,24 @@ module = importlib.util.module_from_spec(spec)
 loader.exec_module(module)
 
 
+class ProviderDownloadTests(unittest.TestCase):
+    def test_pinned_download_and_cache(self):
+        data = b"# synthetic provider\n"
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            module, "PROVIDER_SHA256", module.hashlib.sha256(data).hexdigest()
+        ), patch.object(module.urllib.request, "urlopen", return_value=io.BytesIO(data)) as get:
+            path = Path(directory) / "provider.py"
+            self.assertEqual(module.provider_path(path, False), path)
+            self.assertRegex(get.call_args.args[0], r"/[a-f0-9]{40}/resources/")
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(module.provider_path(path, False), path)
+            get.assert_called_once()
+            get.return_value = io.BytesIO(b"changed")
+            with self.assertRaisesRegex(module.TranscriptionError, "SHA-256 mismatch"):
+                module.provider_path(path, True)
+            self.assertEqual(path.read_bytes(), data)
+
+
 class OverlapTests(unittest.TestCase):
     def test_removes_repeated_boundary_despite_punctuation(self):
         previous = "我们先把鸡肉放进锅里，然后加入葱姜蒜。"

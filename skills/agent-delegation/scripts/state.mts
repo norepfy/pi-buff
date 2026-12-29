@@ -1,6 +1,6 @@
 // Private, parent-scoped files. A project cannot select the directory.
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -86,10 +86,28 @@ export function pendingChildren(session: string) {
   return count;
 }
 
+// A pane is a launch location, not the identity of a resumed Pi session.
+// Use the terminal's session path, never a wake's ID or an environment claim.
+export function piHeader(path: string) {
+  try {
+    if (!lstatSync(path).isFile()) return;
+    const fd = openSync(path, 'r');
+    try {
+      const buf = Buffer.alloc(16384);
+      const header = JSON.parse(buf.toString('utf8', 0, readSync(fd, buf)).split('\n', 1)[0]);
+      if (header.type === 'session' && typeof header.id === 'string' && header.id)
+        return { id: header.id as string, timestamp: header.timestamp };
+    } finally { closeSync(fd); }
+  } catch { /* An absent or invalid header cannot establish continuity. */ }
+}
+
 export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) {
   if (session?.endsWith('.jsonl') && sessionMarker('delegated', session).exists())
     return storage(inbox(session), digest(process.cwd()) + '.');
-  const scope = digest(JSON.stringify([process.env.HERDR_SOCKET_PATH, pane, process.cwd(), session]));
+  const header = session?.endsWith('.jsonl') && resolve(session) === session ? piHeader(session) : undefined;
+  const owner = typeof header?.timestamp === 'string' && header.timestamp ? header : pane;
+  const socket = process.env.HERDR_SOCKET_PATH || process.env.TERN_PANE_SOCKET;
+  const scope = digest(JSON.stringify([socket, owner, process.cwd(), session]));
   return storage(join(root, scope));
 }
 

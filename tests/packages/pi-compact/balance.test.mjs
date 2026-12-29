@@ -32,7 +32,7 @@ test("External requests retain the whole correction on automatic cut and reload;
     const {compaction:c}=hooks().session_before_compact({branchEntries,preparation,reason:"threshold",
       signal:new AbortController().signal},{model:{contextWindow:65536}});
     assert.ok(c.summary.includes(task),kind);
-    const role=kind==="user"?kind:"external_request_no_grant";
+    const role=kind==="user"?kind:"user via chat";
     assert.ok(c.summary.includes("["+ask+" "+role+"]") && c.summary.includes("["+wake+" custom]"));
     assert.equal(c.details.firstUser,ask);
     sm.appendCompaction(c.summary,c.firstKeptEntryId,c.tokensBefore,c.details,true);

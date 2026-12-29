@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
+import { DeliveryError } from "../../../../packages/pi-lark/src/types.ts";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { loadConfig, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 import type { BotTransport, BotConfig, IncomingMessage, ModelSpec, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
@@ -76,8 +78,8 @@ async function invocations(log: string): Promise<Array<Record<string, any>>> {
 const msg = (id: string, text: string, extra: Partial<IncomingMessage> = {}): IncomingMessage =>
   ({ id, userId: "ou_alice", chatId: "chat_alice", text, ...extra });
 
-test("built-in names cannot be shadowed by configured commands", () => {
-  for (const name of ["new", "STOP", "Model"]) {
+test("only the command directory is reserved", () => {
+  for (const name of ["help", "HELP", "Help"]) {
     assert.throws(() => validateConfig(makeConfig({ commands: { [name]: { argv: ["git", "status"] } } })), /built in/);
   }
 });
@@ -158,7 +160,7 @@ test("command failures, empty output, extra args, quotes and attachments never r
     const calls = await invocations(log);
     assert.deepEqual(calls.map((line) => line.mode).sort(), ["empty", "fail"], "only exact argument-free commands execute");
     const failReply = transport.sends.find((send) => send.replyTo === "fail")!.text;
-    assert(failReply.includes("nonzero"));
+    assert.match(failReply, /nonzero.*7/);
     assert(!failReply.includes("synthetic-error"));
     assert(transport.sends.find((send) => send.replyTo === "empty")?.text.includes("no output"));
     assert(transport.sends.find((send) => send.replyTo === "extra")?.text.includes("no extra arguments"));
@@ -223,6 +225,36 @@ test("configured command message IDs are deduplicated in-process and across rest
     assert.deepEqual(workers.calls, []);
     await again.stop();
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("hidden argv children never spawn, even through a renamed command or a group grant", async () => {
+  const { root, stateDir, log } = await projectWith(makeConfig());
+  const config = makeConfig({ groups: ["oc_team"], commands: { inspect: {
+    argv: commandArgv(log, "echo", "read"), subcommands: {
+      apply: { access: "admin", argv: commandArgv(log, "echo", "change") },
+    },
+  } } });
+  await writePrivateJson(join(stateDir, "config.json"), config);
+  const transport = new FakeTransport(), workers = new FakeWorkers();
+  const bot = new BotController({ config, stateDir, transport, workers });
+  const group = { chatType: "group" as const, chatId: "oc_team", mentionedBot: true };
+  try {
+    await bot.start();
+    await bot.receive(msg("hidden", "/inspect apply"));
+    await bot.receive(msg("member", "/inspect apply", { ...group, userId: "ou_member" }));
+    await bot.drain();
+    config.commands = { report: config.commands.inspect! };
+    await writePrivateJson(join(stateDir, "config.json"), config);
+    await bot.receive(msg("old", "/inspect apply"));
+    await bot.receive(msg("new", "/report apply"));
+    await bot.drain();
+    assert.deepEqual(await invocations(log), []);
+    assert.deepEqual(workers.calls, []);
+    assert.ok(transport.sends.every(s => !s.text.includes("apply")));
+    await bot.receive(msg("allowed", "/report apply", { ...group, userId: "ou_admin" }));
+    await bot.drain();
+    assert.deepEqual((await invocations(log)).map(call => call.args), [["change"]]);
+  } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("hot reload updates commands and admin removal stops the listener", async () => {
@@ -297,6 +329,51 @@ test("unbound v2 config does not start a listener; commands redact secrets and e
     assert(largeReply.length < 1000);
   } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });
+
+for (const outcome of ["rejected", "uncertain", "revoked", "rebound", "blocked", "changed"]) {
+  test("command delivery never repeats an action: " + outcome, async t => {
+    const config = makeConfig({ commands: { run: { action: "test.run" } } });
+    const { root, stateDir } = await projectWith(config);
+    const events = createEventBus(), transport = new FakeTransport();
+    let calls = 0, attempts = 0;
+    const save = (update: Partial<BotConfig>) => writePrivateJson(join(stateDir, "config.json"), { ...config, ...update });
+    events.on("pi:command:v1", ({ offer }: any) => offer(async (flow: { committed(): void }) => {
+      calls++;
+      if (outcome === "changed") {
+        await save({ commands: { run: { action: "test.run", description: "Updated" } } });
+      } else flow.committed();
+      return "private result";
+    }));
+    const send = transport.send.bind(transport);
+    transport.send = async (...args) => {
+      attempts++;
+      if (attempts === 1 && outcome !== "changed") {
+        assert.equal(args[1], "private result");
+        if (outcome === "revoked") await save({ allowlist: [] });
+        if (outcome === "rebound") await save({ commands: { run: { action: "test.run", ownerId: "ou_admin" } } });
+        throw new DeliveryError(SECRET, outcome === "uncertain");
+      }
+      if (outcome === "blocked") throw new DeliveryError(SECRET);
+      return send(...args);
+    };
+    const bot = new BotController({ config, stateDir, transport, events, workers: new FakeWorkers() });
+    t.after(async () => { await bot.stop(); await rm(root, { recursive: true, force: true }); });
+    await bot.start();
+    await bot.receive(msg("source", "/run"));
+    await bot.drain();
+    assert.equal(calls, 1);
+    assert.equal(attempts, ["blocked", "rejected"].includes(outcome) ? 2 : 1);
+    if (outcome === "changed" || outcome === "rejected") {
+      assert.equal(transport.sends.length, 1);
+      const notice = transport.sends[0]!;
+      assert.equal(notice.replyTo, "source");
+      assert.equal(notice.chatId, "chat_alice");
+      assert.match(notice.text, outcome === "changed" ? /changed/i : /deliver/i);
+      assert.match(notice.text, /verify|check/i);
+      assert.doesNotMatch(notice.text, /private result|SYNTHETIC|No action taken|try again/);
+    } else assert.deepEqual(transport.sends, []);
+  });
+}
 
 test("revoking access while a configured command runs withholds its result", { timeout: 5000 }, async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig());

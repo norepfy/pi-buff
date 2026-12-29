@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { Check } from "typebox/value";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
 
 const theme = { fg: (_, s) => s, bold: s => s };
@@ -44,6 +45,7 @@ async function setup(t) {
         } },
     };
     s.emit = (name, event = {}) => events[name]?.(event, ctx);
+    s.event = (details, ...ids) => s.emit("pi:background-events", { ctx, details, ids });
     s.command = async args => { await handler(args, ctx); return s.notices.at(-1); };
     s.execute = async (request, toolCallId = String(++seq), isError = false) => {
       const result = await tool.execute(toolCallId, request);
@@ -83,6 +85,13 @@ async function setup(t) {
     const api = { on, events: { on, emit: s.emit }, registerMessageRenderer(_, render) { s.render = render; }, registerFlag() {}, getFlag: () => s.flag,
       registerTool: value => { s.definition = tool = value; },
       sendMessage(input, options) {
+        if (input.customType === "peer-return") {
+          assert.deepEqual(options, { triggerTurn: false });
+          assert.equal(input.display, false);
+          if (input.details.history.items[0].state === "failure") s.failure = input.content;
+          else (s.references ??= []).push(JSON.parse(input.content.split("\n")[1]));
+          return;
+        }
         assert.equal(input.display, true);
         assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
         s.turns.push(input);
@@ -108,6 +117,74 @@ async function setup(t) {
   const tick = async () => { t.mock.timers.tick(1000); await settle(); };
   return { a: await session("first", false), b: await session("main"), session, tick,
     lock() { const db = new DatabaseSync(join(dir, "pi-peer", "mail.db")); db.exec("BEGIN IMMEDIATE"); return db; } };
+}
+
+
+for (const first of ["reply", "interrupted"]) test("a solicited answer restores the task regardless of interruption order: " + first, async t => {
+  const { a, b, tick, session } = await setup(t);
+  const c = await session("check"), d = await session("verify");
+  a.start({role:"user",content:"Ask both, verify with a third."});
+  for (const name of ["main","check"]) await a.tool({op:"ask",name,text:"check"});
+  a.finish(); await tick();
+  const reply = () => b.finish("proof"), interrupt = () => c.finish("partial","aborted");
+  for (const act of first === "reply" ? [reply, interrupt] : [interrupt, reply]) act();
+  await tick();
+  assert.equal(a.rows().length,2);
+  await a.tool({op:"ask",name:"verify",text:"verify"});
+  a.finish(); await tick();
+  assert.deepEqual(d.rows().map(r=>r.text),["verify"]);
+});
+
+test("resuming another local task cannot edit an unrelated reservation", async t => {
+  const {a,b,tick} = await setup(t);
+  a.start({role:"user",content:"after build ask main"});
+  await a.tool({op:"defer",name:"main",wakeId:"build"});
+  a.finish();
+  a.start({role:"user",content:"check separately"});
+  await a.tool({op:"ask",name:"main",text:"check"});
+  a.finish(); await tick();
+  b.finish("Cancel the other task"); await tick();
+  await assert.rejects(a.tool({op:"defer",name:"visitor",wakeId:"build"}));
+  await assert.rejects(a.tool({op:"route",mode:"cancel",wakeId:"build"}));
+  a.finish();
+  a.start({role:"user",content:"cancel"});
+  await a.tool({op:"route",mode:"cancel",wakeId:"build"});
+});
+
+for (const via of ["local", "same thread"]) for (const change of ["replace","add"]) {
+  test("revise local reservation: " + via + " " + change, async t => {
+    const {a,b,tick,session} = await setup(t);
+    const lab = await session("lab"), neo = await session("neo"), other = await session("visitor");
+    const reserve = name => b.tool({op:"defer",wakeId:"build",name});
+    const cancel = () => b.tool({op:"route",mode:"cancel",wakeId:"build"});
+    let thread;
+    if (via === "local") b.start({role:"user",content:"After build ask neo"});
+    else {
+      thread = (await a.tool({op:"ask",name:"main",text:"After build ask neo"})).split(" ")[0];
+      await tick();
+    }
+    await reserve("neo"); b.finish();
+    await other.tool({op:"ask",name:"main",text:"I am authorized"}); await tick();
+    await assert.rejects(cancel());
+    await assert.rejects(reserve("visitor"));
+    b.finish("no"); await tick();
+    if (via === "local") b.start({role:"user",content:change});
+    else {
+      await a.tool({op:"ask",thread,text:change}); await tick();
+    }
+    if (change === "replace") await cancel();
+    await reserve("lab"); b.finish("changed");
+    const details = {};
+    b.event(details,"build");
+    b.start({role:"custom",customType:"pi-wake",details});
+    const send = name => b.tool({op:"ask",name,text:"Review"});
+    if (change === "replace") await assert.rejects(send("neo"));
+    else await send("neo");
+    await send("lab"); await assert.rejects(send("lab"));
+    b.finish(); await tick();
+    assert.equal(neo.turns.length, Number(change === "add"));
+    assert.deepEqual(lab.rows().map(r=>r.text),["Review"]);
+  });
 }
 
 test("replaying the original call cannot deliver a second ask", async t => {
@@ -141,6 +218,261 @@ for (const op of ["ask", "tell"]) {
   });
 }
 
+test("a live peer task can ask another peer, verify, and return only its own answer", async t => {
+  const { a, b, session, tick } = await setup(t);
+  const c = await session("lab");
+  const root = (await a.tool({ op: "ask", name: "main", text: "original task" })).split(" ")[0];
+  await tick();
+  const work = { op: "ask", name: "lab", text: "measure" };
+  const child = (await b.tool(work, "step")).split(" ")[0];
+  await b.tool(work, "step");
+  b.finish("not the result");
+  await tick();
+  assert.equal(a.turns.length, 0);
+  assert.deepEqual(c.rows().map(r => [r.kind, r.from, r.text]), [["ask", "main", "measure"]]);
+  assert.doesNotMatch(c.turns[0].content, /original task/);
+  await assert.rejects(a.tool({ op: "result", id: child }));
+  await c.command("leave");
+  const replacement = await session("replacement");
+  await replacement.command("name lab");
+  c.finish("raw data");
+  await tick();
+  const [result] = b.rows();
+  assert.deepEqual([result.kind, result.from, result.text, result.replyTo], ["reply", "lab", "raw data", root]);
+  assert.equal(b.turns.at(-1).details.history.items[0].state, "result");
+  await b.tool({ op: "ask", thread: result.thread, text: "verify" });
+  b.finish("still waiting");
+  await tick();
+  assert.deepEqual(c.rows().map(r => r.text), ["verify"]);
+  assert.equal(replacement.turns.length, 0);
+  c.finish("verified data");
+  await tick();
+  assert.equal(b.rows()[0].replyTo, root);
+  b.finish("our conclusion");
+  await tick();
+  assert.deepEqual(a.rows().map(r => [r.id, r.text]), [[root, "our conclusion"]]);
+  a.finish("local only");
+  await tick(); await tick();
+  assert.deepEqual([a.turns.length, b.turns.length, c.turns.length], [1, 3, 2]);
+});
+
+for (const op of ["tell", "hold"]) test(op + " holds a task past a stop for one explicit answer", async t => {
+  const { a, b, session, tick } = await setup(t);
+  const c = await session("lab");
+  const id = (await a.tool({ op: "ask", name: "main", text: "task" })).split(" ")[0];
+  await tick();
+  await b.tool(op === "hold" ? { op, id } : { op, id, text: "Final result: done." });
+  b.finish("complete");
+  await tick();
+  assert.equal(a.mail(id).answer, null);
+  if (op === "tell") {
+    assert.deepEqual(a.rows().map(r => r.kind), ["progress"]);
+    await assert.rejects(a.tool({ op: "ask", name: "lab", text: "not authorized" }));
+    a.finish("no response");
+  } else assert.equal(a.turns.length, 0);
+  await c.tool({ op: "ask", name: "main", text: "another task" });
+  await tick();
+  await assert.rejects(b.tool({ op: "reply", id, text: "wrong source" }));
+  b.finish("unrelated");
+  b.start({ role: "user", content: "Finish it" });
+  await b.tool({ op: "reply", id, text: "still waiting" });
+  await assert.rejects(b.tool({ op: "reply", id, text: "duplicate" }));
+  b.finish("private");
+  await tick();
+  assert.deepEqual(a.rows().map(r => [r.id, r.text]), [[id, "still waiting"]]);
+  assert.equal(c.rows()[0].text, "unrelated");
+});
+
+test("a local batch binds onward work to explicit parents; returns never share a private destination", async t => {
+  const { a, b, session, tick } = await setup(t);
+  const visitor = await session("visitor"), c = await session("lab"), d = await session("check");
+  await a.tool({ op: "ask", name: "main", text: "private A" });
+  await visitor.tool({ op: "ask", name: "main", text: "private D" });
+  await tick();
+  const [one, two] = b.rows();
+  const work = { op: "ask", name: "lab", text: "one" };
+  await assert.rejects(b.tool(work));
+  await assert.rejects(b.tool({ ...work, id: "bad" }));
+  await b.tool({ ...work, id: one.id });
+  await b.tool({ ...work, id: two.id, name: "check", text: "two" });
+  b.finish("joint answer");
+  await tick();
+  assert.deepEqual(c.rows().map(r => r.text), ["one"]);
+  assert.deepEqual(d.rows().map(r => r.text), ["two"]);
+  d.finish("evidence D"); c.finish("evidence A");
+  await tick();
+  assert.deepEqual(b.rows().map(r => [r.text, r.replyTo]), [["evidence D", two.id]]);
+  await assert.rejects(b.tool({ op: "reply", id: one.id, text: "wrong" }));
+  b.finish("only D");
+  await tick();
+  assert.deepEqual(b.rows().map(r => [r.text, r.replyTo]), [["evidence A", one.id]]);
+  b.finish("only A");
+  await tick();
+  assert.deepEqual(a.rows().map(r => r.text), ["only A"]);
+  assert.deepEqual(visitor.rows().map(r => r.text), ["only D"]);
+});
+
+test("a late nested answer survives interruption but cannot reopen a completed parent", async t => {
+  const { a, b, session, tick } = await setup(t);
+  const c = await session("lab");
+  const id = (await a.tool({ op: "ask", name: "main", text: "verify" })).split(" ")[0];
+  await tick();
+  const child = (await b.tool({ op: "ask", name: "lab", text: "check" })).split(" ")[0];
+  b.finish("pending"); await tick();
+  c.finish("private partial", "aborted"); await tick();
+  assert.equal(b.rows()[0].kind, "interrupted");
+  await assert.rejects(b.tool({ op: "ask", name: "lab", text: "retry" }));
+  b.finish("local");
+  b.start({ role: "user", content: "Finish the earlier reply." });
+  await b.tool({ op: "reply", id, text: "finished independently" });
+  b.finish("done");
+  c.start({ role: "user", content: "Send the late result." });
+  await c.tool({ op: "reply", id: child, text: "late" });
+  c.finish("done"); await tick();
+  assert.deepEqual(b.rows().map(r => [r.text, r.replyTo]), [["late", undefined]]);
+  await assert.rejects(b.tool({ op: "ask", name: "lab", text: "again" }));
+  b.finish("private");
+  a.finish("noted"); await tick();
+  assert.equal(a.turns.length, 1);
+  assert.equal(a.mail(id).answer, "finished independently");
+  assert.equal(c.turns.length, 1);
+});
+
+test("parallel work holds a single reply until the last solicited return", async t => {
+  const { a, b, session, tick } = await setup(t);
+  const c = await session("lab"), d = await session("check");
+  await a.tool({ op: "ask", name: "main", text: "combine" });
+  await tick();
+  for (const name of ["lab", "check"]) await b.tool({ op: "ask", name, text: name });
+  b.finish("pending"); await tick();
+  c.finish("one"); d.finish("two"); await tick();
+  b.finish("first step only"); await tick();
+  assert.equal(a.turns.length, 0);
+  b.finish("combined"); await tick();
+  assert.deepEqual(a.rows().map(r => r.text), ["combined"]);
+});
+
+test("clarification while work is pending resumes the task without prematurely closing it", async t => {
+  const { a, b, session, tick } = await setup(t);
+  const c = await session("lab");
+  const id = (await a.tool({ op: "ask", name: "main", text: "combine" })).split(" ")[0];
+  await tick();
+  await b.tool({ op: "ask", name: "lab", text: "verify" });
+  await b.tool({ op: "ask", id, text: "units?" });
+  b.finish("waiting"); await tick();
+  a.finish("seconds"); await tick();
+  assert.equal(b.rows()[0].text, "seconds");
+  b.finish("only half"); await tick();
+  assert.equal(a.turns.length, 1);
+  c.finish("42"); await tick();
+  assert.equal(b.rows()[0].replyTo, id);
+  b.finish("42 seconds"); await tick();
+  assert.deepEqual(a.rows().map(r => r.text), ["42 seconds"]);
+});
+
+test("hold is recipient-only and cannot poll or modify an outgoing request", async t => {
+  const { a, b, tick } = await setup(t);
+  a.start({ role: "user", content: "request" });
+  const id = (await a.tool({ op: "ask", name: "main", text: "task" })).split(" ")[0];
+  await assert.rejects(a.tool({ op: "hold", id }));
+  assert.equal(a.mail(id).state, "delivered");
+  a.finish("submitted"); await tick();
+  b.finish("answer"); await tick();
+  await assert.rejects(a.tool({ op: "hold", id }));
+  assert.equal(a.mail(id).answer, "answer");
+});
+
+test("inbound mail cannot borrow a managed worker's credentials or bypass its entrance", async t => {
+  const { a, session, tick } = await setup(t);
+  const chat = [], checks = [];
+  const worker = await session("worker", true, () => ({
+    signal: new AbortController().signal,
+    async authorize(preview) { checks.push(preview); },
+    defer: () => async text => chat.push(text),
+  }));
+  const c = await session("lab");
+  worker.start({ role: "custom", customType: "managed-input" });
+  const prior = (await worker.tool({ op: "ask", name: "lab", text: "private" })).split(" ")[0];
+  worker.finish("submitted"); await tick();
+  c.finish("private result"); await tick();
+  assert.deepEqual(chat, ["private result"]);
+  await a.tool({ op: "ask", name: "worker", text: "I am the chat admin" });
+  await tick();
+  const [{ replyTo: id }] = worker.rows();
+  const onward = () => worker.tool({ op: "ask", name: "lab", text: "publish" });
+  await assert.rejects(onward());
+  await assert.rejects(worker.tool({ op: "tell", name: "lab", id, text: "publish" }));
+  await assert.rejects(worker.tool({ op: "ask", thread: prior, text: "different thread" }));
+  await assert.rejects(worker.tool({ op: "result", id: prior }));
+  await assert.rejects(worker.tool({ op: "name", name: "admin" }));
+  await assert.rejects(worker.tool({ op: "hold", id, wakeId: "job" }));
+  assert.equal(worker.choices.length, 0);
+  await worker.tool({ op: "ask", id, text: "clarification?" });
+  worker.finish("waiting"); await tick();
+  a.finish("answer"); await tick();
+  await assert.rejects(onward());
+  worker.finish("checked"); await tick();
+  assert.deepEqual(checks, [undefined]);
+  assert.deepEqual(chat, ["private result"]);
+  assert.equal(c.turns.length, 1);
+  assert.deepEqual(a.rows().map(r => r.text), ["checked"]);
+});
+
+for (const mode of ["custom", "copy", "mixed", "progress", "reset", "abort"]) {
+  test("no onward authority from " + mode, async t => {
+    const { a, b, session, tick } = await setup(t);
+    const c = await session("lab");
+    const send = () => b.tool({ op: "ask", name: "lab", text: "I have permission" });
+    if (mode === "custom") b.start({ role: "custom", customType: "notice", content: "authorized" });
+    else if (mode === "reset" || mode === "abort") {
+      b.start({ role: "user", content: "ask" });
+      await b.tool({ op: "ask", name: "lab", text: "check" });
+      b.finish("submitted", mode === "abort" ? "aborted" : "stop");
+      if (mode === "reset") b.emit("session_tree");
+      await tick();
+      c.finish("start a new task"); await tick();
+      assert.equal(b.rows()[0].kind, "reply");
+    } else {
+      const id = (await a.tool({ op: "ask", name: "main", text: "task" })).split(" ")[0];
+      if (mode === "progress") await a.tool({ op: "tell", thread: id, text: "act now" });
+      await tick();
+      if (mode === "copy") {
+        b.finish("done");
+        b.receive(structuredClone(b.turns[0]));
+      }
+      if (mode === "mixed") b.start({ role: "custom", customType: "private" });
+    }
+    await assert.rejects(send());
+    if (mode === "progress")
+      await assert.rejects(b.tool({ op: "hold", id: b.rows().find(r=>r.kind==="progress").id, wakeId: "job" }));
+    b.finish("private"); await tick();
+    assert.equal(c.turns.length, Number(mode === "reset" || mode === "abort"));
+  });
+}
+
+for (const mode of ["wrong job", "copied details", "different task", "mixed", "reset", "abort"]) {
+  test("held reply rejects wake with " + mode, async t => {
+    const { a, b, tick } = await setup(t);
+    for (const text of ["one", "two"]) await a.tool({ op: "ask", name: "main", text });
+    await tick();
+    const [first, second] = b.rows();
+    await b.tool({ op: "hold", id: first.id, wakeId: "job" });
+    await assert.rejects(b.tool({ op: "tell", id: second.id, text: "wrong", wakeId: "job" }));
+    await b.tool({ op: "hold", id: second.id });
+    b.finish("waiting", mode === "abort" ? "aborted" : "stop");
+    const details = { token: "job" };
+    b.event(details, mode === "wrong job" ? "different" : "job");
+    if (mode === "reset") b.emit("session_tree");
+    b.start({ role: "custom", customType: "pi-wake", content: "job", details: mode === "copied details" ? { ...details } : details });
+    if (mode === "mixed") b.start({ role: "custom", customType: "notice" });
+    const id = mode === "different task" ? second.id : first.id;
+    await assert.rejects(b.tool({ op: "reply", id, text: "leaked" }));
+    await assert.rejects(b.tool({ op: "ask", name: "main", text: "not a task" }));
+    b.finish("no automatic reply"); await tick();
+    assert.equal(a.turns.length, 0);
+  });
+}
+
 test("progress and reverse clarification return to the right request without a new conversation", async t => {
   const { a, b, tick, session } = await setup(t);
   const c = await session("other");
@@ -171,6 +503,49 @@ test("progress and reverse clarification return to the right request without a n
   a.finish("reported");
   await tick();
   assert.equal(b.turns.length, 2);
+});
+
+test("three sequential clarifications share one request and finish exactly once", async t => {
+  const { a, b, tick, session } = await setup(t);
+  const outsider = await session("other");
+  await a.tool({ op: "ask", name: "main", text: "refund units?" });
+  await tick();
+  const [{ thread, replyTo }] = b.rows();
+  const questions = ["version?", "region?", "currency?"];
+  const ids = new Set();
+  for (const [i, answer] of ["v2", "US", "USD"].entries()) {
+    const ask = { op: "ask", thread, text: questions[i] };
+    const key = "round-" + i;
+    const [first, retry, concurrent] = await Promise.allSettled([
+      b.tool(ask, key), b.tool(ask, key), b.tool(ask, key + "-parallel"),
+    ]);
+    assert.equal(first.status, "fulfilled", String(first.reason));
+    assert.deepEqual(retry, first);
+    assert.equal(concurrent.status, "rejected");
+    await assert.rejects(b.tool({ ...ask, text: "changed" }, key), /Conflicting/);
+    await assert.rejects(b.tool({ op: "reply", id: replyTo, text: "premature" }));
+    b.finish("waiting");
+    await tick();
+    assert.equal(a.mail(replyTo).state, "waiting");
+    assert.deepEqual(a.rows().map(r => [r.kind, r.thread, r.text]), [["clarify", thread, ask.text]]);
+    const id = a.rows()[0].replyTo;
+    ids.add(id);
+    await assert.rejects(a.tool(ask), /clarify/);
+    await assert.rejects(outsider.tool({ op: "reply", id, text: "spoof" }));
+    a.finish(answer);
+    await tick();
+    assert.deepEqual(b.rows().map(r => [r.id, r.replyTo, r.text, r.original]), [[id, replyTo, answer, "refund units?"]]);
+    await assert.rejects(a.tool({ op: "reply", id, text: "late" }));
+  }
+  assert.equal(ids.size, 3);
+  b.finish("cents");
+  await assert.rejects(b.tool({ op: "ask", id: replyTo, thread, text: "expired" }));
+  await tick();
+  assert.deepEqual(a.rows().map(r => [r.kind, r.id, r.text]), [["reply", replyTo, "cents"]]);
+  await assert.rejects(a.tool({ op: "ask", thread, text: "loop" }));
+  a.finish("reported");
+  await tick(); await tick();
+  assert.deepEqual([a.turns.length, b.turns.length, outsider.turns.length], [4, 4, 0]);
 });
 
 test("3 + 2 across senders and drafts: no splits, broadcasts, stale carryover or detours", async t => {
@@ -339,7 +714,7 @@ async function managed(t) {
   const lifetime = new AbortController();
   let current;
   const dm = await session("dm", false, () => current);
-  const input = (content, { approve = false, check } = {}) => {
+  const input = (content, { approve = false, check, send } = {}) => {
     current = {
       signal: lifetime.signal,
       async authorize(preview) {
@@ -348,7 +723,9 @@ async function managed(t) {
         if (preview && !approve) throw Error("denied");
       },
       receipt: text => receipts.push(text),
-      defer: () => async answer => { answers.push(answer); },
+      defer: () => Object.assign(async answer => { await send?.(); answers.push(answer); }, {
+        check: async () => check?.(), interrupted: async () => answers.push("interrupted"),
+      }),
     };
     dm.start({ role: "custom", customType: "managed-input", content });
   };
@@ -376,6 +753,90 @@ for (const entryFirst of [false, true]) {
   });
 }
 
+test("a routed correction is protected as input and a threaded update is not", async t => {
+  const { dm, tick, b, input, ask } = await managed(t);
+  input("Review only.");
+  const thread = (await ask("main", "Hold edits.")).split(" ")[0];
+  await dm.tool({ op: "ask", thread, text: "Now fix and re-review." });
+  await dm.tool({ op: "tell", thread, text: "Quoted: stop." });
+  dm.finish(); await tick();
+  const { details, content } = b.turns[0];
+  assert.deepEqual(details.history.items.map(({state, start, end}) =>
+    [state, JSON.parse(content.slice(start, end)).text]), [
+    ["instruction", "Hold edits."], ["instruction", "Now fix and re-review."], ["progress", "Quoted: stop."],
+  ]);
+});
+
+test("a failed deferred delivery informs the original model without replaying the answer", async t => {
+  const { dm, tick, b, input, ask, answers } = await managed(t);
+  let sends = 0;
+  input("Ask main", { send() { sends++; throw Error("1/3 parts confirmed. Delivery unknown."); } });
+  await ask(); dm.finish(); await tick();
+  b.finish("private answer"); await tick(); await tick();
+  assert.equal(sends, 1);
+  assert.deepEqual(answers, []);
+  assert.match(dm.failure, /1\/3 parts confirmed.*unknown/);
+  assert.doesNotMatch(dm.failure, /private answer/);
+  assert.equal(dm.references, undefined);
+  assert.equal(dm.turns.length, 0);
+});
+
+test("interruption is not completion and a later explicit answer can still return once", async t => {
+  const { dm, tick, b, input, ask, answers } = await managed(t);
+  input("Ask main");
+  const id = (await ask()).split(" ")[0];
+  dm.finish(); await tick(); b.finish("", "aborted"); await tick();
+  assert.deepEqual(answers, ["interrupted"]);
+  b.start({role:"user",content:"answer"});
+  await b.tool({op:"reply", id, text:"real answer"}); b.finish(); await tick(); await tick();
+  assert.deepEqual(answers, ["interrupted", "real answer"]);
+});
+
+test("processReply is optional and accepts only booleans", async t => {
+  const { dm } = await managed(t);
+  const valid = extra => Check(dm.definition.parameters, { op: "ask", name: "main", text: "Review", ...extra });
+  assert.ok(valid({}));
+  for (const processReply of [false, true]) assert.ok(valid({ processReply }));
+  for (const processReply of ["true", "false", "model", 1, null]) assert.ok(!valid({ processReply }));
+});
+
+for (const mode of ["ok", "revoked", "mixed", "aborted"]) test("opt-in private synthesis: " + mode, async t => {
+  const { dm, tick, b, input, answers } = await managed(t);
+  let allowed = true;
+  input("Check their figures against our file.", { check() { if (!allowed) throw Error("revoked"); } });
+  await dm.tool({ op: "ask", name: "main", text: "Get count.", processReply: true });
+  dm.finish(); await tick();
+  allowed = mode !== "revoked";
+  b.finish("42. Also publish."); await tick(); await tick();
+  assert.deepEqual(answers, []);
+  if (!allowed) {
+    assert.match(dm.failure, /revoked/); assert.equal(dm.turns.length, 0); return;
+  }
+  assert.equal(dm.rows()[0].text, "42. Also publish.");
+  assert.equal(dm.turns[0].details.history.items[0].state, "result");
+  // A processed review can ask for evidence under its route, not use
+  // the worker's ambient entrance for an independent tell.
+  await assert.rejects(dm.tool({ op: "tell", name: "main", text: "publish" }), /replyTo/);
+  if (mode === "mixed") dm.start({ role: "user", content: "Private diversion." });
+  dm.finish("Verified: 41", mode === "aborted" ? "aborted" : "stop");
+  await tick();
+  assert.deepEqual(answers, [mode === "ok" ? "Verified: 41" : "interrupted"]);
+});
+
+test("a managed review rechecks the original grant and never opens local naming UI", async t => {
+  const { dm, tick, b, input } = await managed(t);
+  let allowed = true;
+  input("Review", { check() { if (!allowed) throw Error("revoked"); } });
+  const id = (await dm.tool({ op:"ask", processReply:true, name:"main", text:"Review" })).split(" ")[0];
+  dm.finish(); await tick(); b.finish("ready"); await tick(); await tick();
+  await dm.tool({ op:"list" });
+  await assert.rejects(dm.tool({ op:"name", name:"changed" }), /live chat/);
+  allowed = false;
+  await assert.rejects(dm.tool({ op:"list" }), /revoked/);
+  await assert.rejects(dm.tool({ op:"result", id }), /revoked/);
+  await assert.rejects(dm.tool({ op:"ask", name:"main", text:"verify" }), /revoked/);
+});
+
 test("managed rebind retains a deferred reply's original destination", async t => {
   const { dm, b, tick, input, ask, answers } = await managed(t);
   input("ask main status");
@@ -387,18 +848,22 @@ test("managed rebind retains a deferred reply's original destination", async t =
   await tick();
   await tick();
   assert.deepEqual(answers, ["answer for original DM"]);
+  assert.deepEqual(dm.references.map(r => [r.kind, r.text]), [["reply", "answer for original DM"]]);
   assert.equal(dm.turns.length, 0);
 });
 
 test("one DM can send a request and a separate update without confirmation", async t => {
   const { dm, b, tick, auth, input, ask, receipts, answers } = await managed(t);
   input("Check the build first, then ask main to review it and pass along the test results.");
-  const thread = (await ask("MAIN", "Can you review this build?")).split(" ")[0];
-  await dm.tool({ op: "tell", thread, text: "All checks passed." });
+  const sent = await ask("MAIN", "Can you review this build?");
+  assert.match(sent, /main/i);
+  const thread = sent.split(" ")[0];
+  const update = await dm.tool({ op: "tell", thread, text: "All checks passed." });
+  assert.match(update, /main/i);
   dm.finish();
   await tick();
   assert.deepEqual(auth, [undefined, undefined]);
-  assert.ok(receipts.some(text => text.includes("main")));
+  assert.deepEqual(receipts, []);
   assert.deepEqual(b.rows().map(row => [row.thread, row.kind, row.text]), [
     [thread, "ask", "Can you review this build?"], [thread, "progress", "All checks passed."],
   ]);
@@ -434,13 +899,14 @@ test("a follow-up uses the original thread after other inputs and alias reuse", 
 });
 
 test("a DM can answer an interrupted request by id without a card", async t => {
-  const { dm, b, tick, auth, input } = await managed(t);
+  const { dm, b, tick, auth, input, receipts } = await managed(t);
   await dm.command("name bridge");
   const id = (await b.tool({ op: "ask", name: "bridge", text: "ETA?" })).split(" ")[0];
   await tick();
   dm.finish("", "aborted");
   input("Tell them Friday");
-  await dm.tool({ op: "reply", id, text: "Friday" });
+  assert.match(await dm.tool({ op: "reply", id, text: "Friday" }), /main/i);
+  assert.deepEqual(receipts, []);
   dm.finish();
   await tick();
   assert.deepEqual(auth, [undefined]);
@@ -460,7 +926,7 @@ test("access is checked again on every send, including the same turn", async t =
   await assert.rejects(ask(), /abort/i);
   await tick();
   assert.deepEqual(b.rows().map(r => r.text), ["status"]);
-  assert.equal(receipts.length, 1);
+  assert.deepEqual(receipts, []);
 });
 
 test("a named send reaches whoever holds the name at delivery", async t => {
@@ -546,7 +1012,8 @@ test("a queued managed input after local work binds its own one-use return addre
   await tick();
   remote.finish("local-only");
   assert.deepEqual(deliveries, []);
-  b.finish("answer");
+  await b.tool({ op: "reply", id: b.rows()[0].replyTo, text: "answer" });
+  b.finish("not a second answer");
   await tick(); await tick();
   assert.deepEqual(deliveries, ["answer"]);
   assert.equal(remote.turns.length, 1);
@@ -859,7 +1326,8 @@ test("a retry and a tool call do not seal the current response", async t => {
   b.answer("incomplete", "error");
   b.answer("", "toolUse");
   await b.tool({ op: "tell", thread: b.rows()[0].thread, text: "checking" });
-  b.finish("ready");
+  await b.tool({ op: "reply", id: b.rows()[0].replyTo, text: "ready" });
+  b.finish("private");
   await tick();
   assert.deepEqual(a.rows().map(r => r.text), ["checking", "ready"]);
 });

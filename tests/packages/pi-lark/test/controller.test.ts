@@ -60,23 +60,60 @@ function settingsHarness() {
     const { key, sender } = turns[before]!;
     assert.equal(calls.pop(), `${key}|${message.text}`);
     assert.deepEqual(sender.management, authorized ? message : undefined);
-    const card = deferred<any>();
-    (transport as BotTransport).sendCard = async (chat, body, reply) => {
-      assert.equal(chat, message.chatId);
-      assert.equal(reply, message.id);
-      card.resolve(body);
-      return "card";
-    };
-    const pending = bot.handleWorkerRequest(key, { action: "manage", operation, senderId: sender.userId,
-      chatId: sender.chatId, management: sender.management });
-    const first = await Promise.race([pending, card.promise]);
-    if (!authorized) { assert.equal(first.ok, false); return; }
-    const button = first.body.elements.find((e: any) => e.tag === "button");
-    await bot.handleCardAction("card", message.chatId, message.userId, button.behaviors[0].value);
-    assert.equal((await pending).ok, true);
+    (transport as BotTransport).sendCard = async () => assert.fail("Unexpected management card");
+    const result = await bot.handleWorkerRequest(key, { action: "manage", operation, senderId: sender.userId,
+      chatId: sender.chatId, management: sender.management, targets: message.mentionedUsers && Object.keys(message.mentionedUsers) });
+    assert.equal(result.ok, authorized, result.text);
   }
   return { transport, workers, calls, change };
 }
+
+test("deferred answers preserve exact text, stop on uncertain delivery and check access between parts", async () => {
+  const { dir, config } = await fixture("deferred-");
+  const { transport, workers } = settingsHarness();
+  const bot = new BotController({ config, transport, workers, stateDir: dir });
+  const origin = { action: "entry" as const, senderId: "ou_a", chatId: "chat_ou_a" };
+  const answer = (replyText: string) => bot.handleWorkerRequest("ou_a", { ...origin, replyText });
+  try {
+    await bot.start(); await bot.receive(msg("question")); await bot.drain();
+    transport.sends.length = 0;
+    for (const value of ["测".repeat(4001), "🐣".repeat(32000)]) {
+      assert.equal((await answer(value)).ok, true);
+      assert.equal(transport.sends.map(m => m.text).join(""), value);
+      assert(transport.sends.every(m => m.chat === origin.chatId && Buffer.byteLength(m.text) <= 12000));
+      transport.sends.length = 0;
+    }
+    const pair = ["a".repeat(25000), "b".repeat(25000)];
+    const sent = await Promise.all(pair.map(answer));
+    assert(sent.every(result => result.ok));
+    const combined = transport.sends.map(m => m.text).join("");
+    assert(combined === pair.join("") || combined === pair.reverse().join(""));
+    transport.sends.length = 0;
+    assert.equal((await answer("x".repeat(256001))).ok, false);
+    const send = transport.send.bind(transport);
+    let tries = 0;
+    transport.send = async (...args) => {
+      if (++tries === 2) throw Error("private diagnostic");
+      return send(...args);
+    };
+    const failed = await answer("测".repeat(9000));
+    assert.equal(failed.ok, false);
+    assert.match(failed.text, /1\/3 parts confirmed.*unknown.*notified/i);
+    assert.doesNotMatch(failed.text, /private diagnostic/);
+    assert.equal(tries, 3);
+    assert.equal(transport.sends.length, 2);
+    assert.match(transport.sends[1].text, /incomplete/);
+    transport.sends.length = 0;
+    transport.send = async (...args) => {
+      const id = await send(...args);
+      await updateConfig(dir, c => { c.allowlist = []; });
+      return id;
+    };
+    assert.equal((await answer("测".repeat(9000))).ok, false);
+    assert.equal(transport.sends.length, 1);
+    assert.equal((await bot.handleWorkerRequest("ou_a", origin)).ok, false);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
 
 test("a live chat switches UI language without replacing the worker or altering replies", async () => {
   const { dir, config } = await fixture("lark-locale-", { locale: undefined });
@@ -393,7 +430,7 @@ test("only the admin can grant and revoke persistent user access across DMs and 
   const { transport, workers, calls, change } = settingsHarness();
   const member = "ou_member000";
   const group: IncomingMessage = { ...msg("group", member), chatId: "oc_room", chatType: "group", mentionedBot: true };
-  const grant = { ...management("grant", "on_hold_long 和 oc_example 项目有 ops@team.example.org，授权 @_user_2 使用你"), mentionedUsers: [member] };
+  const grant = { ...management("grant", "on_hold_long 和 oc_example 项目有 ops@team.example.org，授权 @_user_2 使用你"), mentionedUsers: { "@_user_2": member } };
   const bot = new BotController({ config, stateDir: dir, transport, workers });
   const restored = new BotController({ config, stateDir: dir, transport, workers });
   try {
@@ -417,7 +454,7 @@ test("only the admin can grant and revoke persistent user access across DMs and 
     await restored.start();
     await restored.receive(msg("after-restart", member)); await restored.drain();
     assert.equal(calls.at(-1), "ou_member000|after-restart");
-    await change(restored, { ...management("revoke", "撤销 @user 的授权"), mentionedUsers: [member] }, "deny-user");
+    await change(restored, { ...management("revoke", "撤销 @_user_2 的授权"), mentionedUsers: { "@_user_2": member } }, "deny-user");
     assert.deepEqual((await readConfigSnapshot(dir))?.config.allowlist, ["ou_a"]);
     await restored.receive(msg("revoked", member));
     await restored.receive({ ...group, id: "revoked-group" }); await restored.drain();
@@ -892,6 +929,7 @@ test("late transport handshake after stop is closed again and cannot report star
 });
 
 test("UTF8 chunking is lossless, including supplementary Unicode", () => {
+  assert.deepEqual(splitText(""), []);
   const text = "你好🙂\n".repeat(10_000);
   const chunks = splitText(text);
   assert.equal(chunks.join(""), text);
@@ -933,10 +971,10 @@ test("unknown senders are silent; untrusted or ambiguous requests cannot grant a
     assert.deepEqual(transport.sends, []);
 
     const grant = "授权 @user 使用你";
-    await bot.receive({ ...msg("untrusted", "ou_admin"), text: grant, mentionedUsers: ["ou_member000"] });
+    await bot.receive({ ...msg("untrusted", "ou_admin"), text: grant, mentionedUsers: { "@_user_2": "ou_member000" } });
     await bot.receive(management("missing", grant));
-    await bot.receive({ ...management("invalid-mention-list", grant), mentionedUsers: ["ou_member000", "ou_member000"] });
-    await bot.receive({ ...management("ignored", grant), mentionedUsers: ["ou_member000"],
+    await bot.receive({ ...management("invalid-mention-list", grant), mentionedUsers: { "@_user_2": "ou_member000", "@_user_3": "ou_member000" } });
+    await bot.receive({ ...management("ignored", grant), mentionedUsers: { "@_user_2": "ou_member000" },
       chatType: "group", chatId: "oc_room", mentionedBot: false });
     await bot.drain();
     assert.equal(bot.status.allowlisted, 0);
@@ -964,7 +1002,7 @@ test("a whole-group grant is confined to that group, requires a mention and conf
     await bot.receive(msg("private", member)); await bot.drain();
     assert.deepEqual(calls, ["group:oc_room|shared"]);
     await change(bot, { ...management("escalate", "授权 @user 使用你", member), ...room,
-      mentionedUsers: ["ou_member001"] }, "allow-user", false);
+      mentionedUsers: { "@_user_2": "ou_member001" } }, "allow-user", false);
     assert.deepEqual((await readConfigSnapshot(dir))?.config.allowlist, []);
     await change(bot, { ...management("revoke", "撤销本群授权"), ...room }, "deny-group");
     assert.deepEqual((await readConfigSnapshot(dir))?.config.groups, []);
@@ -1136,6 +1174,82 @@ test("only the admin can set, replace and clear the persisted push target in cha
     assert.equal((await readConfigSnapshot(dir))?.config.pushTarget, null);
     assert.equal((await restored.push("after clear")).ok, false);
   } finally { await bot.stop(); await restored.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a concurrent replacement survives a stale push change waiting for the config lock", async t => {
+  const { dir, config } = await fixture("lark-target-race-", { pushTarget: teamTarget });
+  const { transport, workers } = settingsHarness();
+  const bot = new BotController({ config, stateDir: dir, transport, workers });
+  const mkdir = fs.mkdir;
+  const replacement = { ...teamTarget, chatId: "oc_replacement" };
+  let replaced = false;
+  const mock = t.mock.method(fs, "mkdir", async (...args: Parameters<typeof mkdir>) => {
+    if (!replaced && args[0] === join(dir, ".config.lock")) {
+      replaced = true;
+      await writePrivateJson(join(dir, "config.json"), { ...config, pushTarget: replacement });
+    }
+    return mkdir(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await bot.start();
+    const source = management("clear", "Clear the project target.");
+    await bot.receive(source); await bot.drain();
+    const result = await bot.handleWorkerRequest(source.userId, { action: "manage", operation: "clear-target",
+      senderId: source.userId, chatId: source.chatId, management: source });
+    assert.equal(replaced, true);
+    assert.equal(result.ok, false);
+    assert.match(result.text, /changed concurrently/);
+    assert.deepEqual((await readConfigSnapshot(dir))?.config.pushTarget, replacement);
+    assert.equal((await bot.push("after race")).ok, true);
+    assert.equal(transport.sends.at(-1)?.chat, replacement.chatId);
+  } finally {
+    mock.mock.restore(); syncBuiltinESMExports();
+    await bot.stop(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("newer management decisions win across chats, including no-op revocations and overlapping batches", async () => {
+  const { dir, config } = await fixture("management-order-", { allowlist: [] });
+  const { transport, workers } = settingsHarness();
+  const bot = new BotController({ config, stateDir: dir, transport, workers });
+  const users = { "@_user_2": "ou_member2", "@_user_3": "ou_member3", "@_user_4": "ou_member4" };
+  const first = { ...management("group", "change @_user_2 @_user_3 @_user_4"), chatId: "oc_team",
+    chatType: "group" as const, mentionedBot: true, mentionedUsers: users };
+  const second = { ...management("dm", "change @_user_2 @_user_3 @_user_4"), mentionedUsers: users };
+  const propose = (source: IncomingMessage, operation: string, ...targets: string[]) =>
+    bot.handleWorkerRequest(source.chatType === "group" ? "group:" + source.chatId : source.userId,
+      { action: "manage", operation, senderId: source.userId, chatId: source.chatId, management: source,
+        targets: targets.length ? targets : undefined });
+  try {
+    await bot.start();
+    await bot.receive(first); await bot.receive(second); await bot.drain();
+    assert.ok((await propose(second, "deny-user", "@_user_2")).ok);
+    assert.ok((await propose(second, "clear-target")).ok);
+    assert.equal((await propose(first, "set-here")).ok, false);
+    assert.equal((await propose(first, "allow-user", "@_user_3", "@_user_2")).ok, false);
+    assert.ok((await propose(first, "allow-user", "@_user_4")).ok);
+    assert.ok((await propose(second, "allow-user", "@_user_2", "@_user_3")).ok);
+    assert.ok((await propose(second, "deny-user", "@_user_3")).ok);
+    assert.equal((await propose(second, "allow-user", "@_user_3")).ok, false);
+    const saved = (await readConfigSnapshot(dir))!.config;
+    assert.deepEqual(saved.allowlist, ["ou_member2", "ou_member4"]);
+    assert.equal(saved.pushTarget, null);
+
+    await bot.receive({ ...msg("stop", "ou_admin"), text: "/stop" });
+    await bot.drain();
+    await bot.receive(management("resume", "current target?")); await bot.drain();
+    assert.equal((await propose(second, "set-here")).ok, false);
+    assert.equal((await propose(second, "target-status")).ok, false);
+    // A demoted admin can remain a regular bot user. Rebinding must not
+    // reactivate the old delivery, even in a still-authorized conversation.
+    await updateConfig(dir, c => { c.adminId = "ou_member2"; c.allowlist.push("ou_admin"); });
+    assert.equal((await propose(first, "allow-group")).ok, false);
+    await updateConfig(dir, c => { c.adminId = "ou_admin"; });
+    await bot.receive(management("again", "help")); await bot.drain();
+    assert.equal((await propose(first, "allow-group")).ok, false);
+    assert.deepEqual((await readConfigSnapshot(dir))!.config.groups ?? [], []);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("a persisted push target never carries over to another app", async () => {

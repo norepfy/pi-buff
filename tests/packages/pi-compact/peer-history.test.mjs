@@ -25,14 +25,15 @@ function transcript(answer, updates) {
     docs.take();
     const correctionId = user(sm, correction);
 
-    const turns = new Turns();
     const ctx = { ui: { notify() {} } };
+    let id;
+    const turns = new Turns({ sendMessage(m) {
+      id = sm.appendCustomMessageEntry(m.customType, m.content, m.display, m.details);
+      turns.start({ role: "custom", ...m }, main, ctx);
+    } });
     function receive() {
-      let id;
-      turns.poll({ sendMessage(m) {
-        id = sm.appendCustomMessageEntry(m.customType, m.content, m.display, m.details);
-        turns.start({ role: "custom", ...m }, main, ctx);
-      } }, ctx, main);
+      id = undefined;
+      turns.poll(ctx, main);
       turns.settle(main, ctx, false);
       assert.ok(id);
       return id;

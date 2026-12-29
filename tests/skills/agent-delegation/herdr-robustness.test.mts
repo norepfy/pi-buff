@@ -290,7 +290,7 @@ const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
 const ok = result => { console.log(JSON.stringify({ result })); };
 const cmd = args.slice(0, 2).join(' ');
 if (cmd === 'pane current') {
-  ok({ pane: { pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1', terminal_id: 'term1', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: parentSession } } });
+  ok({ pane: { pane_id: process.env.HERDR_PANE_ID, tab_id: 'w1:t1', workspace_id: 'w1', terminal_id: 'term1', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: parentSession } } });
 } else if (cmd === 'tab create') {
   ok({ tab: { tab_id: state.childTab, workspace_id: 'w1', pane_count: 1, focused: false }, root_pane: { pane_id: state.childPane, tab_id: state.childTab, workspace_id: 'w1', terminal_id: 'term2', focused: false, cwd } });
 } else if (cmd === 'pane get') {
@@ -437,6 +437,8 @@ if (cmd === 'pane current') {
 
 test('async run reports wake status, prints receipt on stderr, and delivers wake event once unconsumed', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok', keepWake: true });
+  const header = { type: 'session', id: 'pi-sess-1', timestamp: new Date().toISOString() };
+  writeFileSync(sim.parentSession, JSON.stringify(header) + '\n');
   const { stdout, stderr } = await exec(delegateBin, ['run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'ping'], {
     cwd: sim.cwd, env: sim.env, timeout: 20000,
   });
@@ -468,11 +470,19 @@ test('async run reports wake status, prints receipt on stderr, and delivers wake
   const cli = (...args: string[]) => exec(delegateBin, args, { cwd: sim.cwd, env: sim.env, timeout: 10000 });
   await assert.rejects(cli('collect', other)); // No receipt in this parent.
   assert.equal(readdirSync(inbox).length, 2);
+  // The original session resumes in another pane after its listener was offline.
+  sim.env.HERDR_PANE_ID = 'w1:p7';
+  writeFileSync(sim.parentSession, JSON.stringify({ ...header, id: 'replacement' }) + '\n');
+  await assert.rejects(cli('collect', '--async', submitted.receipt));
+  writeFileSync(sim.parentSession, JSON.stringify(header) + '\n');
+  assert.equal(JSON.parse((await cli('pending')).stdout)[0].receipt, submitted.receipt);
   const { stdout: collected } = await cli('collect', submitted.receipt);
   const result = JSON.parse(collected);
   assert.equal(result.result, 'claude-done');
   assert.equal(result.cleanup, 'closed');
   assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
+  for (const command of [['wait'], ['collect'], ['collect', '--async']])
+    await assert.rejects(cli(...command, submitted.receipt), (e: any) => JSON.parse(e.stdout).reason === 'already_collected');
   assert.deepEqual(readdirSync(inbox), [otherFile]);
   assert.deepEqual(readdirSync(join(sim.cache, 'pi-wake', 'inbox', 'another')), [eventFile]);
 });

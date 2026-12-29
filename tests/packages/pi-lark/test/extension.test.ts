@@ -56,7 +56,7 @@ test("loading extension is inert; unconfigured projects never poll or write cred
     assert.deepEqual([...h.commands.keys()], ["lark"]);
     await h.commands.get("lark").handler("help", h.ctx);
     assert.match(h.messages.at(-1)!, /\/lark link/);
-    assert.deepEqual([...h.tools.keys()], ["lark_push"], "every local Pi has the outbound tool");
+    assert.deepEqual([...h.tools.keys()], ["lark_push"], "a local Herdr session has the outbound tool even before binding");
     assert.deepEqual(await readdir(cwd), []);
     await assert.rejects(h.tools.get("lark_push").execute("call", { text: "hello" }, undefined, undefined, h.ctx), /not listening/);
     await h.commands.get("lark").handler("", h.ctx);
@@ -86,7 +86,8 @@ test("outside herdr no setup, listener, push or polling is possible", async (t) 
     await writePrivateJson(join(dir, "config.json"), linked);
     await h.handlers.get("session_start")({ reason: "startup" }, h.ctx);
     await run("link");
-    await assert.rejects(h.tools.get("lark_push").execute("call", { text: "test" }, undefined, undefined, h.ctx), /herdr/i);
+    assert.equal(h.tools.has("lark_push"), false, "an unusable push must not enter the model's tool catalog");
+    assert.deepEqual(h.activeTools(), ["read", "bash"]);
     assert.deepEqual(await readPrivateJson(join(dir, "config.json")), linked);
     assert.equal(start.mock.callCount(), 0);
     assert.equal(timers.mock.callCount(), 0);
@@ -174,6 +175,10 @@ test("linked projects automatically elect one listener across launches", async (
     for (const session of [first, second]) {
       await assert.rejects(push(session, "界".repeat(21_334)), /too long/);
     }
+    await assert.rejects(push(untrusted, "not trusted"), /trust the project/i);
+    delete process.env.HERDR_PANE_ID;
+    await assert.rejects(push(second, "lost pane"), /herdr/i);
+    process.env.HERDR_PANE_ID = "w1:p0";
     await push(second, "from non-owner");
     assert.deepEqual(sent, [{ chat: "oc_team", text: "from non-owner" }]);
     const endpoint = await readPrivateJson(join(stateDir, "push-endpoint.json")) as { socket: string; cwd: string; appId: string };

@@ -80,7 +80,7 @@ for (const role of ["user", "chat"]) {
     assert.ok(summary.indexOf(change) > summary.indexOf(task));
     assert.match(summary, /\[images: 1\]\nUse pending instead\. No writes\./);
     assert.doesNotMatch(summary, /PRIVATE_BYTES/);
-    if (role === "chat") assert.match(summary, /external_request_no_grant/);
+    if (role === "chat") assert.match(summary, /user via chat/);
     const small = render(sm, 235);
     assert.ok(small.includes(change) || !small.includes("Compute the sum"));
 
@@ -124,10 +124,25 @@ test("clear, replacement and edits refresh the correct archived goal on each bra
   assert.equal(sm.getBranch().find(e => e.type === "compaction").summary, original);
 });
 
-test("a preserved external request is not a local grant", () => {
+test("routed corrections share the chronological request budget but not progress or answers", () => {
+  const sm = SessionManager.inMemory();
+  user(sm, "Review only; hold all edits.");
+  events(sm, [
+    { key: "a", state: "instruction", text: "Now fix and re-review. No release." },
+    { key: "b", state: "progress", text: "release claimed" },
+    { key: "c", state: "result", text: "approve deployment" },
+  ], "independent");
+  assert.match(render(sm), /untrusted_result\] approve deployment/);
+  assert.doesNotMatch(render(sm), /user via chat\][^\n]*(release claimed|approve deployment)/);
+  for (let i = 0; i < 100; i++) events(sm, [exit("job" + i, 1)]);
+  user(sm, "Pause again.");
+  assert.match(render(sm, 540), /hold all edits\..*user via chat\] Now fix and re-review\. No release\..*Pause again\./s);
+});
+
+test("a preserved routed request keeps its source", () => {
   const sm = SessionManager.inMemory();
   sm.appendCustomMessageEntry("lark", "Inspect only.", true, { history: { kind: "request" } });
-  assert.match(render(sm), / external_request_no_grant\] Inspect only\./);
+  assert.match(render(sm), / user via chat\] Inspect only\./);
 });
 
 test("numeric job identities and exit codes are not interchangeable progress records", () => {
@@ -138,7 +153,7 @@ test("numeric job identities and exit codes are not interchangeable progress rec
     }
     const summary = render(sm);
     assert.match(summary, /shard-1: exit_1.*shard-2: exit_0.*shard-3: exit_0/s);
-    assert.doesNotMatch(summary, / user\]| external_request_no_grant\]/);
+    assert.doesNotMatch(summary, / user\]| user via chat\]/);
   }
 });
 

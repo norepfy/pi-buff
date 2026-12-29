@@ -34,6 +34,17 @@ const readClaude = (...rows: object[]) => claudeTurn(lines([human('task'), ...ro
   { sessionId: id, cwd, uuid: String(i), parentUuid: i ? String(i - 1) : null, ...r }))), id, 'task');
 const claudeRows = { interim: [say('interim')], final: [say('final')],
   stop: [say('part', 'tool_use'), { type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }] };
+test('Claude: a quote of an interruption marker is still input, even without origin', () => {
+  for (const marker of ['[Request interrupted by user]', '[Request interrupted by user for tool use]']) {
+    const block = { type: 'text', text: marker };
+    const message = (content: unknown) => ({ type: 'user', message: { content } });
+    assert.equal(readClaude(say('interim'), message([block]), say('last')).added, 0);
+    for (const row of [human(marker), message('Explain ' + marker), message([block, {type:'text',text:'why?'}])]) {
+      assert.throws(() => readClaude(say('interim'), row), /unanswered/);
+      assert.ok(readClaude(say('interim'), row, say('last')).added > 0);
+    }
+  }
+});
 contract('Claude', readClaude, { ...claudeRows, more: [human('more')] });
 contract('Claude, mid-step', readClaude, { ...claudeRows, more: [absorbed('human')] });
 test('Claude: injected context is never the request, before or after the task', () => {

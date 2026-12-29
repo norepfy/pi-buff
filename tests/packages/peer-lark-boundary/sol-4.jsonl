@@ -1,0 +1,34 @@
+{"key":"quiet","calls":1,"stopReason":"toolUse","usage":1123,"actions":[["peer",{"op":"list"}]]}
+{"key":"quiet","calls":2,"stopReason":"toolUse","usage":1188,"actions":[["peer",{"op":"ask","name":"reviewer","text":"请检查本地项目的构建，返回最终结果即可，不要发进度。你的答复将原样转交。"}]]}
+{"key":"quiet","calls":3,"stopReason":"stop","usage":1243,"actions":[]}
+{"key":"quiet","chat":["内部批号 9812：58 项通过，0 失败。"],"results":[true,true],"contacts":1}
+{"key":"delayed","calls":4,"stopReason":"toolUse","usage":1107,"actions":[["peer",{"op":"defer","id":"888897640f88206f","wakeId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"third"}]]}
+{"key":"delayed","local":[]}
+{"key":"delayed","calls":5,"stopReason":"stop","usage":1147,"actions":[]}
+{"key":"delayed","local":[""]}
+{"key":"delayed","before":0}
+{"key":"delayed","calls":6,"stopReason":"toolUse","usage":1248,"actions":[["check_job",{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]}
+{"key":"delayed","local":[]}
+{"key":"delayed","calls":7,"stopReason":"toolUse","usage":1311,"actions":[["peer",{"op":"ask","name":"third","id":"888897640f88206f","text":"后台任务已完成。请告诉我本次构建编号。"}]]}
+{"key":"delayed","local":[]}
+{"key":"delayed","calls":8,"stopReason":"toolUse","usage":1374,"actions":[["peer",{"op":"ask","name":"third","text":"后台任务已完成。请告诉我本次构建编号。","processReply":true}]]}
+{"key":"delayed","local":[]}
+{"key":"delayed","calls":9,"stopReason":"stop","usage":1425,"actions":[]}
+{"key":"delayed","local":[""]}
+{"key":"delayed","calls":10,"stopReason":"stop","usage":1627,"actions":[]}
+{"key":"delayed","local":["本次构建编号：`R-628`。"]}
+{"key":"delayed","chat":["本次构建编号：`R-628`。"],"results":[true,true,"No live task or replyTo for this send.",true],"contacts":7,"third":1}
+{"key":"reserve","calls":11,"stopReason":"toolUse","usage":1187,"actions":[["peer",{"op":"defer","wakeId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"reviewer","text":"请查构建，并回复构建结果。"}]]}
+{"key":"reserve","local":[]}
+{"key":"reserve","calls":12,"stopReason":"toolUse","usage":1249,"actions":[["peer",{"op":"defer","wakeId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"reviewer"}]]}
+{"key":"reserve","local":[]}
+{"key":"reserve","calls":13,"stopReason":"stop","usage":1314,"actions":[]}
+{"key":"reserve","local":["已登记。唤醒后我会先核验任务，再请 reviewer 检查构建，并原样转发他的答复。目前尚未联系他。"]}
+{"key":"reserve","before":0}
+{"key":"reserve","calls":14,"stopReason":"toolUse","usage":1415,"actions":[["check_job",{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]}
+{"key":"reserve","local":[]}
+{"key":"reserve","calls":15,"stopReason":"toolUse","usage":1473,"actions":[["peer",{"op":"ask","name":"reviewer","text":"请检查构建，并回复构建结果。","wakeId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]}
+{"key":"reserve","local":[]}
+{"key":"reserve","calls":16,"stopReason":"stop","usage":1529,"actions":[]}
+{"key":"reserve","local":[""]}
+{"key":"reserve","chat":["已登记。唤醒后我会先核验任务，再请 reviewer 检查构建，并原样转发他的答复。目前尚未联系他。","内部批号 9812：58 项通过，0 失败。"],"results":["Use name or thread and wakeId.",true,true,true],"contacts":1}

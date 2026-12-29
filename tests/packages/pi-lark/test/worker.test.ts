@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Check } from "typebox/value";
 import workerExtension from "../../../../packages/pi-lark/src/worker-extension.ts";
 
-async function harness(t: TestContext, options: { fail?: boolean; brand?: string; select?: (title: string, choices: string[], options: { signal?: AbortSignal; blockedKind: string }) => Promise<string | undefined> } = {}) {
+async function harness(t: TestContext, options: { fail?: boolean; brand?: string } = {}) {
   const keys = ["PI_LARK_SOCKET", "PI_LARK_RUN_ID", "PI_LARK_TOKEN", "PI_LARK_WORKER", "PI_LARK_BRAND", "PI_SESSION_ENTRY"];
   const old = keys.map((key) => process.env[key]);
   const root = await mkdtemp(join(tmpdir(), "pi-lark-worker-test-"));
@@ -44,7 +44,7 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   let aborts = 0, shutdowns = 0;
   const context = { isIdle: () => false, hasPendingMessages: () => true,
     abort() { aborts++; }, shutdown() { shutdowns++; },
-    ui: { select: options.select ?? (async (_title: string, choices: string[]) => choices[0]), notify() {}, setStatus(key: string, text?: string) { statuses.set(key, text); }, theme: { fg: () => { throw new Error("status must not use theme colors"); } } } };
+    ui: { select() { assert.fail("Unexpected local dialog"); }, notify() {}, setStatus(key: string, text?: string) { statuses.set(key, text); }, theme: { fg: () => { throw new Error("status must not use theme colors"); } } } };
   const emit = (name: string, event: unknown = {}) => handlers.get(name)?.(event, context);
   const tools = new Map<string, any>();
   workerExtension({ on(name: string, handler: Function) { handlers.set(name, handler); },
@@ -102,11 +102,18 @@ test("a generic entry binds access to one input and hands off only the final out
   await check;
   const deliver = origin.defer();
   const token = (await h.until("defer")).id;
-  h.finish("sent"); await h.until("release");
+  h.finish(""); await h.until("release");
+  assert.deepEqual(h.messages.filter(m => m.type === "done").map(m => m.text), [""]);
   assert.throws(() => origin.defer(), /ended/);
   await assert.rejects(origin.authorize(), /ended/);
   h.emit("message_start", { message: { role: "user", content: "local" } });
   h.finish("local result");
+  const probe = deliver.check(origin.signal);
+  const checked = await h.until("request");
+  assert.equal(checked.action, "check-return");
+  assert.equal(checked.token, token);
+  h.send({ type: "response", id: checked.id, ok: true });
+  await probe;
   const returned = deliver("only final", new AbortController().signal);
   const result = await h.until("request");
   assert.deepEqual(result, { type: "request", action: "resume", token, text: "only final", id: result.id });
@@ -118,7 +125,7 @@ test("a generic entry binds access to one input and hands off only the final out
   assert.equal(origin.signal.aborted, true);
 });
 
-test("an entrance receipt stays on its own live turn, never a local or a later reply", async t => {
+test("an entrance receipt updates live progress without changing the reply", async t => {
   const h = await harness(t);
   const entry = h.bridges.get("pi:session-entry");
   const sender = { userId: "owner", chatId: "dm", chatType: "p2p" };
@@ -129,7 +136,7 @@ test("an entrance receipt stays on its own live turn, never a local or a later r
   assert.match((await h.until("progress")).text, /Alice/);
   h.finish("ok");
   const answer = await h.until("done");
-  assert(answer.text.includes("Alice") && answer.text.includes("ok"));
+  assert.equal(answer.text, "ok");
   assert.throws(() => origin.receipt("old"));
   h.send({ type: "prompt", id: "later", text: "different", sender });
   await h.until("accepted"); h.start();
@@ -143,7 +150,6 @@ test("a custom message cannot switch a local turn to automatic forwarding, even 
     h.emit("message_start", { message: { role: "user", content: "local" } });
     if (steer) h.emit("message_start", { message: { role: "assistant" } });
     await h.emit("message_start", { message: { role: "custom", customType: "task", details: { larkReply: "a".repeat(32) } } });
-    await assert.rejects(h.tools.get("lark_reply").execute("id", { text: "private" }), /Not confirmed/);
     h.finish("private answer");
   }
   h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
@@ -177,6 +183,37 @@ test("a custom agent follow-up takes over before settlement, including pending t
   h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
   assert(!JSON.stringify(h.messages).includes("private"));
   assert.equal(h.messages.filter(m => m.type === "done").length, 0);
+});
+
+test("successful silence is distinct from failure, truncation and abort, including during tools", async t => {
+  const h = await harness(t);
+  const prompt = async (id: string) => {
+    h.send({ type: "prompt", id, locale: "en", text: "test" });
+    await h.until("accepted"); h.start();
+  };
+  await prompt("silent"); h.finish(" \n ");
+  assert.deepEqual(await h.until("done"), { type: "done", text: "", error: false });
+  await prompt("tool-only");
+  const message = { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "draft" }] };
+  h.emit("message_start", { message }); h.emit("message_end", { message });
+  h.emit("tool_execution_end", { toolName: "read" });
+  h.emit("agent_settled", { aborted: false });
+  assert.equal((await h.until("done")).text, "");
+  await prompt("literal"); h.finish("(No text reply)");
+  assert.equal((await h.until("done")).text, "(No text reply)");
+  await prompt("error"); h.finish("private diagnostic", "error");
+  const failed = await h.until("done");
+  assert.equal(failed.error, true);
+  assert.match(failed.text, /failed/);
+  assert.doesNotMatch(failed.text, /private/);
+  await prompt("limit"); h.finish("", "length");
+  assert.ok((await h.until("done")).text);
+  await prompt("abort"); h.finish("", "aborted");
+  assert.match((await h.until("done")).text, /stopped/);
+  await prompt("tool");
+  h.emit("tool_execution_start", { toolName: "read" });
+  h.emit("agent_settled", { aborted: true });
+  assert.match((await h.until("done")).text, /stopped/);
 });
 
 test("retry succeeds without a new input; only terminal failure is reported", async t => {
@@ -320,7 +357,7 @@ test("local steering closes remote progress without forwarding local output or t
   h.send({ type: "prompt", id: "remote", text: "from Lark" }); await h.until("accepted"); h.start();
   h.emit("tool_execution_start", { toolName: "read" }); await h.until("progress");
   h.emit("message_start", { message: { role: "user", content: "local steering" } });
-  assert.equal((await h.until("done")).text, "回复完成。");
+  assert.match((await h.until("done")).text, /未完成/);
   h.emit("message_end", { message: { role: "toolResult", content: "secret tool body" } });
   h.emit("message_update", { message: { role: "assistant", content: [{ type: "thinking", thinking: "secret thought" }] } });
   h.finish("private local reply");
@@ -390,8 +427,8 @@ test("bot management uses the active remote turn only and forwards only the oper
   h.start(0);
   const pending = propose(), request = await h.until("request");
   assert.deepEqual(request, { type: "request", id: request.id, action: "manage", operation: "set-here", deliveryId: "first" });
-  h.send({ type: "response", id: request.id, ok: false, text: "not confirmed" });
-  await assert.rejects(pending, /not confirmed/);
+  h.send({ type: "response", id: request.id, ok: false, text: "Administrator changed" });
+  await assert.rejects(pending, /Administrator changed/);
   h.finish("ok");
   await assert.rejects(propose);
 });
@@ -459,31 +496,34 @@ test("lark_reply combines text and files with no recipient; chat answers cannot 
   assert.equal(h.messages.filter(m => m.type === "request").length, 3);
 });
 
-test("local replies require confirmation for the same input", { timeout: 3000 }, async t => {
-  let allow = false;
-  const signal = new AbortController().signal;
-  const previews: string[] = [];
-  const h = await harness(t, { select: async (title, choices, options) => {
-    previews.push(title);
-    assert.equal(options.signal, signal);
-    assert.equal(options.blockedKind, "permission");
-    return allow ? choices.at(-1) : choices[0];
-  } }), tool = h.tools.get("lark_reply");
-  h.emit("message_start", { message: { role: "user", content: "local" } });
-  for (let i = 0; i < 2; i++)
-    await assert.rejects(tool.execute("id", { text: "private", path: "/secret" }, signal), /Not confirmed/);
-  assert.match(previews[0]!, /private[\s\S]*\/secret/);
-  assert.equal(h.messages.filter(m => m.type === "request").length, 0);
-  allow = true;
-  const stale = tool.execute("id", { path: "/private" }, signal);
-  h.emit("message_start", { message: { role: "user", content: "different" } });
-  await assert.rejects(stale, /Input changed/);
-  const current = tool.execute("id", { text: "public" }, signal);
+test("file delivery reports its outcome to the tool, not as an automatic text reply", async t => {
+  const h = await harness(t);
+  for (const ok of [true, false]) {
+    h.send({ type: "prompt", id: String(ok), text: "just the file", sender: {userId: "me", chatId: "dm"} });
+    await h.until("accepted"); h.start();
+    const send = h.tools.get("lark_reply").execute("x", { path: "report.pdf" });
+    const call = await h.until("request");
+    h.send({ type: "response", id: call.id, ok, text: ok ? "File sent" : "Unknown" });
+    if (ok) assert.match(JSON.stringify(await send), /File sent/);
+    else await assert.rejects(send, /Unknown/);
+    h.finish("");
+    assert.deepEqual(await h.until("done"), { type: "done", text: "", error: false });
+  }
+});
+
+test("explicit local replies send without a dialog and do not mirror the turn", { timeout: 3000 }, async t => {
+  const h = await harness(t), tool = h.tools.get("lark_reply");
+  h.emit("message_start", { message: { role: "user", content: "Send the report" } });
+  const message = { text: "Report ready", path: "report.pdf" };
+  const pending = tool.execute("id", message);
   const call = await h.until("request");
-  assert.equal(call.text, "public");
+  assert.deepEqual(call, { type: "request", action: "reply", id: call.id, ...message });
   h.send({ type: "response", id: call.id, ok: false, text: "Delivery uncertain" });
-  await assert.rejects(current, /Delivery uncertain/);
+  await assert.rejects(pending, /Delivery uncertain/);
+  h.finish("private answer");
+  h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
   assert.equal(h.messages.filter(m => m.type === "request").length, 1);
+  assert(!h.messages.some(m => m.type === "text" || m.type === "done"));
 });
 
 test("push tools use controller IPC and do not carry chat credentials", { timeout: 3000 }, async (t) => {

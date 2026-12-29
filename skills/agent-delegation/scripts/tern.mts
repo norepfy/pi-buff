@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process';
-import { closeSync, openSync, readSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
-import { digest } from './state.mts';
+import { digest, piHeader } from './state.mts';
 import { piSize } from './pi-reply.mts';
 import type { PiTerminal } from './pi-task.mts';
 
@@ -49,14 +48,7 @@ export async function ternParent() {
   ]);
   check(hops?.length === 1 && hops[0].method === 'local', 'local_tern_required');
   check(current && foreground?.name === 'pi' && foreground.pid > 0, 'pi_parent_required');
-  const header = Buffer.alloc(16384);
-  check(piSize(path) > 0, 'pi_session_required');
-  const fd = openSync(path, 'r');
-  try {
-    const [line] = header.toString('utf8', 0, readSync(fd, header)).split('\n');
-    const session = JSON.parse(line);
-    check(session.type === 'session' && session.id === id, 'pi_session_required');
-  } finally { closeSync(fd); }
+  check(piSize(path) > 0 && piHeader(path)?.id === id, 'pi_session_required');
   return { pane_id: 'tern:' + digest(JSON.stringify([socket, pane, foreground.pid, id])),
     workspace_id: String(current.session), agent_session: { agent: 'pi', source: 'tern:pi', kind: 'path', value: path } };
 }

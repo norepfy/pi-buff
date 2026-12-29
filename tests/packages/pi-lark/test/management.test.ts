@@ -11,12 +11,26 @@ const projectNames = ["python_tools", "version_control", "on_hold", "on_hold_lon
 function resolve(operation: string, managementText?: string, mentionedUsers: string[] = [], chatType: "group" | "p2p" = "group") {
   const message: IncomingMessage = {
     id: "m1", userId: "ou_sender", chatId: "oc_here", chatType,
-    text: "other content ou_other123", managementText, mentionedUsers,
+    text: "other content ou_other123", managementText, mentionedUsers: Object.fromEntries(mentionedUsers.map((id,i) => ["@_user_" + (i + 2), id])),
   };
-  return resolveManagement(message, operation);
+  const targets = !operation.endsWith("-user") ? undefined : mentionedUsers.length ? Object.keys(message.mentionedUsers!)
+    : managementText?.match(/ou_[\w-]+/gi) ?? undefined;
+  return resolveManagement(message, operation, targets);
 }
 
-test("a mention-based user operation uses all and only the verified identities", () => {
+test("only explicitly selected and verified references can affect access", () => {
+  const message = { id: "msg", userId: "admin", chatId: "room", text: "ignored",
+    managementText: "Grant @_user_2, not @_user_3. " + bob, mentionedUsers: { "@_user_2": alice, "@_user_3": bob } };
+  for (const op of ["allow-user", "deny-user"]) {
+    for (const invalid of [undefined, [], ["@_user_1"], [alice], ["@_user_3", bob], [bob, "ou_forged123"], ["constructor"]])
+      assert.equal(resolveManagement(message, op, invalid), undefined);
+    assert.deepEqual(resolveManagement(message, op, ["@_user_2"]), { action: op === "allow-user" ? "allow" : "deny", scope: "user", ids: [alice] });
+    assert.deepEqual(resolveManagement(message, op, [bob, "@_user_2"]), { action: op === "allow-user" ? "allow" : "deny", scope: "user", ids: [bob, alice] });
+  }
+  assert.equal(resolveManagement(message, "allow-group", ["@_user_2"]), undefined);
+});
+
+test("mention-based changes resolve exact platform identities", () => {
   for (const name of projectNames) {
     assert.deepEqual(resolve("allow-user", name + " 授权 @_user_2 和 @_user_3", [alice, bob]),
       { action: "allow", scope: "user", ids: [alice, bob] });
@@ -56,7 +70,7 @@ test("chat and project operations bind to their actual scope, regardless of text
     assert.equal(resolve(operation), undefined);
     for (const context of [...projectNames, "oc_elsewhere", alice, "@user"]) {
       assert.deepEqual(resolve(operation, context), change);
-      assert.equal(resolve(operation, context + " @_user_2", [alice]), undefined);
+      assert.deepEqual(resolve(operation, context + " @_user_2", [alice]), change);
     }
   }
   assert.equal(resolve("allow-group", "request", [], "p2p"), undefined);

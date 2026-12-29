@@ -46,7 +46,7 @@ async function fixture(settings: Record<string, string> = {}) {
   return { root, options, cleanup };
 }
 
-test("one proposal per live delivery; IPC cannot substitute an admin, chat or mentioned person", { timeout: 6000 }, async () => {
+test("only live deliveries reach the controller; IPC cannot substitute an admin, chat or mentioned person", { timeout: 6000 }, async () => {
   const f = await fixture(), seen: unknown[] = [];
   const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request) => {
     seen.push({ key, ...request }); return { ok: true, text: "ok" };
@@ -54,19 +54,19 @@ test("one proposal per live delivery; IPC cannot substitute an admin, chat or me
   try {
     const key = "group:oc_room", worker = await workers.open(key);
     const sender = { userId: "ou_admin", chatId: "oc_room", chatType: "group" as const };
-    const management = { ...sender, id: "om_1", text: "MANAGE", managementText: "移除 @user", mentionedUsers: ["ou_real"] };
+    const management = { ...sender, id: "om_1", text: "MANAGE", managementText: "移除 @_user_2", mentionedUsers: { "@_user_2": "ou_real" } };
     for (const source of [undefined, management]) {
       let done!: (value: string) => void;
       const result = new Promise<string>(resolve => { done = resolve; });
       await worker.run("MANAGE", e => { if (e.type === "done") done(e.text); }, undefined, { ...sender, management: source });
       assert.deepEqual(JSON.parse(await result), sender);
     }
-    assert.deepEqual(seen, [{ key, action: "manage", operation: "deny-user", senderId: sender.userId,
-      chatId: sender.chatId, management }]);
+    assert.deepEqual(seen, ["@_user_999", "@_user_2", "@_user_2"].map(ref => ({ key, action: "manage", operation: "deny-user",
+      targets: [ref], senderId: sender.userId, chatId: sender.chatId, management })));
   } finally { await workers.close(); await f.cleanup(); }
 });
 
-test("management IPC permits reads then one confirmed change per delivery", { timeout: 8000 }, async () => {
+test("management IPC permits checks and distinct changes, rejecting repeats without cards", { timeout: 8000 }, async () => {
   const f = await fixture(), stateDir = join(f.root, "lark");
   const userId = "ou_admin", chatId = "oc_room";
   const config: BotConfig = {
@@ -74,38 +74,66 @@ test("management IPC permits reads then one confirmed change per delivery", { ti
     allowlist: [], commands: {}, pushTarget: { version: 1, appId: f.options.appId, chatId: "oc_other",
       chatType: "group", setBy: userId, setAt: new Date().toISOString() },
   };
+  let afterRead: (() => Promise<void>) | undefined;
   const workers = new HerdrWorkers({ ...f.options, stateDir,
-    onRequest: (key, request, signal): Promise<WorkerResponse> => bot.handleWorkerRequest(key, request, signal) });
-  const cards: { replyTo?: string; target?: string }[] = [];
+    onRequest: async (key, request, signal): Promise<WorkerResponse> => {
+      const result = await bot.handleWorkerRequest(key, request, signal);
+      if (request.action === "manage" && request.operation === "target-status") await afterRead?.();
+      return result;
+    } });
   let finish!: (results: WorkerResponse[]) => void;
   const bot = new BotController({ config, stateDir, workers, transport: {
-    async start() {}, async stop() {}, async send() { throw Error("unexpected send"); },
+    async start() {}, async stop() {}, async send(_chat, _text, replyTo) { assert.equal(replyTo, "interrupt"); return "ok"; },
     async startStream() { return { async update(value) { finish(JSON.parse(value)); }, async close() {} }; },
-    async sendCard(chat, body: any, replyTo) {
-      cards.push({ replyTo, target: bot.status.pushTarget?.chatId });
-      const button = body.body.elements.find((e: any) => e.tag === "button");
-      const id = "card-" + replyTo;
-      setImmediate(() => void bot.handleCardAction(id, chat, userId, button.behaviors[0].value));
-      return id;
-    },
+    async sendCard() { assert.fail("Management must not request confirmation"); },
   } });
   try {
     await writePrivateJson(join(stateDir, "config.json"), config);
     await bot.start();
     for (const [id, text, before, after] of [
-      ["set", "MANAGE target-status set-here clear-target", "oc_other", chatId],
-      ["stop", "MANAGE target-status stop-here set-here", chatId, undefined],
-      ["help", "MANAGE help set-here clear-target", undefined, chatId],
+      ["set", "MANAGE target-status set-here target-status set-here", "oc_other", chatId],
+      ["stop", "MANAGE target-status stop-here target-status stop-here", chatId, undefined],
+      ["help", "MANAGE help set-here clear-target set-here", undefined, undefined],
     ] as const) {
       const result = new Promise<WorkerResponse[]>(resolve => { finish = resolve; });
       await bot.receive({ id, userId, chatId, chatType: "group", mentionedBot: true, text, managementText: text });
       const responses = await result;
-      assert.deepEqual(responses.map(r => r.ok), [true, true, false]);
+      assert.deepEqual(responses.map(r => r.ok), [true, true, true, false]);
+      if (id === "set") assert.ok(responses[2]!.text.includes(chatId));
+      if (id === "stop") assert.match(responses[2]!.text, /No push target/);
       if (before) assert(responses[0]!.text.includes(before));
-      assert.deepEqual(cards.pop(), { replyTo: id, target: before });
+      assert.ok(responses[1]!.text.includes(chatId));
       assert.equal((await readConfigSnapshot(stateDir))?.config.pushTarget?.chatId, after);
     }
-    assert.equal(cards.length, 0);
+    const result = new Promise<WorkerResponse[]>(resolve => { finish = resolve; });
+    const text = "MANAGE allow-user,@_user_2+allow-user,@_user_2 allow-user,@_user_2,@_user_3 allow-user,@_user_4 set-here target-status";
+    await bot.receive({ id: "multi", userId, chatId, chatType: "group", mentionedBot: true, text, managementText: text,
+      mentionedUsers: { "@_user_2": "ou_member2", "@_user_3": "ou_member3", "@_user_4": "ou_member4" } });
+    const responses = await result;
+    assert.equal(responses.slice(0, 2).filter(r => r.ok).length, 1);
+    assert.deepEqual(responses.slice(2).map(r => r.ok), [false, true, true, true]);
+    assert.ok(responses.at(-1)!.text.includes(chatId));
+    const saved = (await readConfigSnapshot(stateDir))!.config;
+    assert.deepEqual(saved.allowlist, ["ou_member2", "ou_member4"]);
+    assert.equal(saved.pushTarget?.chatId, chatId);
+
+    for (const id of ["cancel", "demote"]) {
+      const from = { userId, chatId, chatType: "group" as const, mentionedBot: true };
+      afterRead = async () => {
+        if (id === "cancel") {
+          await bot.receive({ ...from, id: "interrupt", text: "/stop" });
+          await bot.drain();
+        } else {
+          await writePrivateJson(join(stateDir, "config.json"), { ...saved,
+            adminId: "ou_member2", allowlist: [userId] });
+        }
+      };
+      const done = new Promise<WorkerResponse[]>(resolve => { finish = resolve; });
+      const command = "MANAGE target-status clear-target";
+      await bot.receive({ ...from, id, text: command, managementText: command });
+      assert.deepEqual((await done).map(r => r.ok), [true, false]);
+      assert.equal((await readConfigSnapshot(stateDir))!.config.pushTarget?.chatId, chatId);
+    }
   } finally { await bot.stop(); await f.cleanup(); }
 });
 
@@ -198,6 +226,53 @@ test("a deferred reply follows the original group speaker once, even hours later
     t.mock.timers.enable({ apis: ["Date"] });
     await run("DEFER"); worker.revokeReplies!("other"); t.mock.timers.tick(2 * 60 * 60_000); await run("RETURN");
     assert.deepEqual(seen, [{ action: "entry", senderId: "member", chatId: "original", replyText: "result" }]);
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
+test("offline Pi IPC: effective thinking persists before first turn, follows model, resets per chat", { timeout: 45000 }, async () => {
+  const f = await fixture({ TEST_OFFLINE_PI: "1" });
+  const model = { provider: "offline-test", id: "reasoning" };
+  const options = { ...f.options, model, thinkingLevel: "low", startupTimeoutMs: 8000 };
+  let workers = new HerdrWorkers(options);
+  try {
+    // Exercise the real CLI without depending on the SDK's changing model catalog.
+    await writePrivateJson(join(f.root, "models.json"), { providers: {
+      [model.provider]: {
+        baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", apiKey: "offline",
+        models: [
+          { id: model.id, reasoning: true, thinkingLevelMap: { off: null, minimal: null } },
+          { id: "plain", reasoning: false },
+        ],
+      },
+    } });
+    const state = await workers.thinking("ou_a");
+    assert.deepEqual(state.model, model);
+    assert.deepEqual(state.levels, ["low", "medium", "high"]);
+    assert.equal(state.level, "low");
+    const changed = await workers.thinking("ou_a", { model, level: "high" });
+    assert.equal(changed.applied, true);
+    assert.equal(changed.level, "high");
+    assert.equal((await workers.thinking("ou_a", { model, level: "max" })).applied, false);
+    assert.equal((await workers.thinking("ou_a", { model: { ...model, id: "other" }, level: "low" })).applied, false);
+    assert.equal((await workers.thinking("ou_a")).level, "high");
+    await workers.close();
+    workers = new HerdrWorkers(options);
+    assert.equal((await workers.thinking("ou_a")).level, "high");
+    const stale = await workers.thinking("ou_a", { model, level: "low", runId: state.runId });
+    assert.equal(stale.applied, false);
+    assert.equal(stale.level, "high");
+    assert.equal((await workers.thinking("ou_b")).level, "low");
+    const plain = { provider: model.provider, id: "plain" };
+    await workers.setModel("ou_a", plain);
+    const off = await workers.thinking("ou_a");
+    assert.deepEqual(off.model, plain);
+    assert.deepEqual(off.levels, ["off"]);
+    assert.equal(off.level, "off");
+    await workers.reset("ou_a");
+    assert.equal((await workers.thinking("ou_a")).level, "low");
+  } catch (e) {
+    console.error((await readFile(join(f.root, "offline.log"), "utf8").catch(() => "")).slice(-1200));
+    throw e;
   } finally { await workers.close(); await f.cleanup(); }
 });
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -21,6 +21,15 @@ test('native continuation requires both ACK and final cleanup; expiration never 
   const { acknowledge, bindParent, archiveDelivered, recovered, lifetime } =
     await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
   const { continuation } = await import('../../../skills/agent-delegation/scripts/native.mts');
+  const file = join(home, 'root.jsonl');
+  const header = (timestamp: string) => writeFileSync(file, JSON.stringify({ type: 'session', id: session, timestamp }) + '\n');
+  header('first');
+  const key = digest('pending');
+  parentState('pane', file).write(key, { result: 'ready' });
+  assert.deepEqual(parentState('new-pane', file).read(key), { result: 'ready' });
+  assert.equal(parentState('new-pane', file + '.other').read(key), undefined);
+  header('replaced');
+  assert.equal(parentState('pane', file).read(key), undefined);
   bindParent('owner', 'pane');
   const state = parentState('pane', 'owner');
   const path = join(process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects',

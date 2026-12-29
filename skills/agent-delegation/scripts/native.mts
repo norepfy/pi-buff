@@ -674,6 +674,7 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
   for (;;) {
     const saved: Pointer | undefined = state.read(key);
     if (!saved) {
+      if (!submit && state.archived(key)?.delivered) throw Error('already_collected');
       if (!submit || exited || Date.now() > start + 10000) throw Error('native_receipt_unavailable');
     } else {
       requireData(saved.receipt === receipt && nativeTargets.has(saved.kind));

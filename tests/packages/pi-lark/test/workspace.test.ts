@@ -510,6 +510,25 @@ test("workspace: sends one DM link, polls, resumes with verified user only, neve
   assert.equal(f.calls.length, 7);
 });
 
+test("workspace: renamed stop bypasses pending personal authorization", async t => {
+  const f = await fixture(t, [device, token, account("ou_a")]);
+  f.config.defaults = ["new"];
+  f.config.commands.adminStop = { action: "session.stop", access: "admin" };
+  f.config.commands.halt = { action: "session.stop" };
+  await f.save();
+  await f.controller.receive({ id: "help", userId: "ou_a", chatId: "dm-ou_a", text: "/help" });
+  await f.controller.drain();
+  f.sent.length = 0;
+  const pending = f.run("ou_a", "ou_a", user);
+  await t.waitFor(() => assert.ok(f.sent.length));
+  assert.match(f.sent[0]!.text, /\/halt/);
+  assert.doesNotMatch(f.sent[0]!.text, /\/stop|\/adminStop/);
+  await f.controller.receive({ id: "stop", userId: "ou_a", chatId: "dm-ou_a", text: "/halt" });
+  await f.controller.drain();
+  assert.match((await pending).text, /Interrupted/);
+  assert.equal(f.calls.length, 1);
+});
+
 test("workspace: /stop in the originating DM cancels authorization before token exchange", async t => {
   const f = await fixture(t, [device, token, account("ou_a")]);
   const pending = f.run("ou_a", "ou_a", user);

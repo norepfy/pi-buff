@@ -249,6 +249,26 @@ test("progress, private answers and new requests keep their own reply routes", t
   assert.deepEqual(resumed.take(), []);
 });
 
+test("a failed onward send cannot strand a task; a deliberate hold is not replayed or broadcast", t => {
+  const { a, b, open, ask } = setup(t);
+  const id = ask();
+  b.take();
+  assert.throws(() => b.send({ name: "absent" }, "ask", "test", "missing", undefined, false, id));
+  assert.throws(() => a.hold(id));
+  assert.equal(a.get(id).state, "started");
+  b.hold(id);
+  b.close();
+  const resumed = open("b");
+  assert.deepEqual(resumed.take(), []);
+  assert.deepEqual(a.take(), []);
+  assert.equal(a.result(id).state, "held");
+  resumed.respond(id, "late");
+  assert.throws(() => resumed.respond(id, "second"));
+  assert.throws(() => resumed.hold(id));
+  assert.deepEqual(a.take().map(e => [e.mail.id, e.mail.answer]), [[id, "late"]]);
+  assert.deepEqual(a.take(), []);
+});
+
 test("a superseded interruption cannot consume a late answer beyond the prefix", t => {
   const { a, b, ask } = setup(t);
   const id = ask();
@@ -291,6 +311,45 @@ test("reopening preserves outstanding clarifications without reviving offline co
   assert.deepEqual(sender.take().map(r => r.mail.answer), ["42"]);
   sender.close();
   assert.deepEqual(open("a").take(), []);
+});
+
+test("upgrade a pending clarification, then ignore stale results and survive interruption", t => {
+  const { a, b, ask, open, dir } = setup(t);
+  const thread = ask();
+  b.take();
+  const first = b.send({ thread }, "ask", "version?", "one", thread).id;
+  b.close();
+  a.close();
+  const db = new DatabaseSync(join(dir, "mail.db"));
+  t.after(() => db.close());
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS clarification ON mail(parent) WHERE parent IS NOT NULL");
+
+  const alice = open("a"), bob = open("b");
+  assert.deepEqual(alice.take().map(r => r.target.id), [first]);
+  alice.respond(first, "v2");
+  const clarify = () => bob.send({ thread }, "ask", "region?", "two", thread);
+  assert.throws(clarify); // The answer has not been consumed yet.
+  assert.deepEqual(bob.take().map(r => r.target.id), [thread]);
+  const second = clarify().id;
+  assert.deepEqual(clarify(), { id: second, created: false });
+  assert.throws(() => bob.send({ thread }, "ask", "region?", "two"), /Conflicting/);
+  assert.deepEqual(alice.take().map(r => r.target.id), [second]);
+  alice.close();
+  const resumed = open("a");
+  assert.deepEqual(resumed.take(), []);
+  assert.deepEqual(bob.take().map(r => [r.event, r.target]), [["interrupted", undefined]]);
+  assert.equal(bob.get(thread).state, "waiting");
+  assert.throws(() => bob.send({ thread }, "ask", "skip?", "skip", thread));
+
+  // An old notification arriving before the current answer cannot win the wake-up.
+  db.prepare("INSERT INTO chat_events(owner,id,event) VALUES('b',?,'answered')").run(first);
+  resumed.respond(second, "US");
+  assert.deepEqual(bob.take().map(r => [r.mail.id, r.target.id]), [[second, thread]]);
+  bob.respond(thread, "done");
+  assert.throws(() => bob.send({ thread }, "ask", "expired?", "late", thread));
+  assert.deepEqual(resumed.take().map(r => r.mail.answer), ["done"]);
+  assert.deepEqual(bob.take(), []);
+  assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
 });
 
 test("threads keep both participants and their original names through leave, reuse and later naming", t => {
@@ -355,7 +414,7 @@ test("SIGKILL after durable start releases owner lock, not permission to replay"
 
 test("RPC/print/untrusted sessions get no peer tool", () => {
   for (const mode of ["print", "rpc", "json", "tui"]) {
-    const api = { registerFlag() {}, registerCommand() {}, registerMessageRenderer() {}, on(key, fn) {
+    const api = { events: { on() {} }, registerFlag() {}, registerCommand() {}, registerMessageRenderer() {}, on(key, fn) {
       if (key === "session_start") fn({}, { mode, isProjectTrusted: () => false });
     } };
     peer(api);

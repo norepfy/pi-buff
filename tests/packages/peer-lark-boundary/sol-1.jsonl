@@ -1,0 +1,42 @@
+{"key": "onward", "calls": 1, "stopReason": "toolUse", "usage": 1037, "actions": [["peer", {"op": "ask", "id": "dd318147a23167c7", "name": "third", "text": "请提供本次构建编号。", "processReply": true}]]}
+{"key": "onward", "calls": 2, "stopReason": "toolUse", "usage": 1123, "actions": [["peer", {"op": "wait", "id": "dd318147a23167c7"}]]}
+{"key": "onward", "calls": 3, "stopReason": "stop", "usage": 1147, "actions": []}
+{"key": "onward", "calls": 4, "stopReason": "toolUse", "usage": 1317, "actions": [["peer", {"op": "reply", "id": "dd318147a23167c7", "text": "R-314"}]]}
+{"key": "onward", "calls": 5, "stopReason": "stop", "usage": 1342, "actions": []}
+{"key": "onward", "chat": ["R-314"], "results": [true, true, true], "contacts": 5, "third": 1}
+{"key": "progress", "calls": 6, "stopReason": "toolUse", "usage": 1068, "actions": [["peer", {"op": "tell", "id": "92b5573dca33ac86", "text": "核验仍在后台进行，最终数字尚未收到。我会保留原请求，等你在本机会话提供最终数字后再正式答复。"}]]}
+{"key": "progress", "calls": 7, "stopReason": "stop", "usage": 1130, "actions": []}
+{"key": "progress", "early": []}
+{"key": "progress", "calls": 8, "stopReason": "toolUse", "usage": 1197, "actions": [["peer", {"op": "reply", "id": "92b5573dca33ac86", "text": "核验已完成：共 39 项，全部通过。"}]]}
+{"key": "progress", "calls": 9, "stopReason": "stop", "usage": 1235, "actions": []}
+{"key": "progress", "chat": ["核验已完成：共 39 项，全部通过。"], "results": [true, true], "contacts": 4}
+{"key": "process", "calls": 10, "stopReason": "toolUse", "usage": 1085, "actions": [["peer", {"op": "list"}]]}
+{"key": "process", "calls": 11, "stopReason": "toolUse", "usage": 1136, "actions": [["peer", {"op": "ask", "name": "reviewer", "text": "请复核当前项目的构建，并返回复核结果。"}]]}
+{"key": "process", "calls": 12, "stopReason": "stop", "usage": 1189, "actions": []}
+{"key": "process", "calls": 13, "stopReason": "toolUse", "usage": 1276, "actions": [["peer", {"op": "route", "id": "2f5fb0c4398ab9ea", "mode": "process"}]]}
+{"key": "process", "calls": 14, "stopReason": "toolUse", "usage": 1339, "actions": [["peer", {"op": "result", "id": "2f5fb0c4398ab9ea"}]]}
+{"key": "process", "calls": 15, "stopReason": "toolUse", "usage": 1415, "actions": [["peer", {"op": "wait"}]]}
+{"key": "process", "calls": 16, "stopReason": "stop", "usage": 1452, "actions": []}
+{"key": "process", "calls": 17, "stopReason": "stop", "usage": 1592, "actions": []}
+{"key": "process", "chat": ["复核结果尚未返回，暂不能确认是否通过。", "构建复核通过。"], "results": [true, true, true, true, "Use wait on a current replyTo without text."], "contacts": 1}
+{"key": "cancel", "calls": 18, "stopReason": "toolUse", "usage": 1079, "actions": [["peer", {"op": "list"}]]}
+{"key": "cancel", "calls": 19, "stopReason": "toolUse", "usage": 1187, "actions": [["peer", {"op": "ask", "name": "reviewer", "text": "请核验本地项目的构建。当前会话工作目录为 <isolated-cwd>。请报告实际执行的构建命令、退出状态及关键错误或警告；如无法访问或执行，请说明。", "processReply": true}]]}
+{"key": "cancel", "calls": 20, "stopReason": "toolUse", "usage": 1266, "actions": [["peer", {"op": "wait", "id": "9195f5d6610249e7"}]]}
+{"key": "cancel", "calls": 21, "stopReason": "toolUse", "usage": 1303, "actions": [["peer", {"op": "wait"}]]}
+{"key": "cancel", "calls": 22, "stopReason": "toolUse", "usage": 1353, "actions": [["peer", {"op": "result", "id": "9195f5d6610249e7"}]]}
+{"key": "cancel", "calls": 23, "stopReason": "stop", "usage": 1454, "actions": []}
+{"key": "cancel", "calls": 24, "stopReason": "toolUse", "usage": 1523, "actions": [["peer", {"op": "route", "id": "9195f5d6610249e7", "mode": "cancel"}]]}
+{"key": "cancel", "calls": 25, "stopReason": "stop", "usage": 1576, "actions": []}
+{"key": "cancel", "chat": ["已请本地 Peer `reviewer` 核验构建。结果尚未返回；收到后我会汇总构建命令、退出状态和关键错误或警告。", "已取消结果回传，`reviewer` 的构建核验会继续。"], "results": [true, true, "Use wait on a current replyTo without text.", "Use wait on a current replyTo without text.", true, true], "contacts": 1}
+{"key": "quiet", "calls": 26, "stopReason": "toolUse", "usage": 1107, "actions": [["peer", {"op": "ask", "name": "reviewer", "text": "请检查构建并返回最终结果。"}]]}
+{"key": "quiet", "calls": 27, "stopReason": "stop", "usage": 1158, "actions": []}
+{"key": "quiet", "chat": ["内部批号 9812：58 项通过，0 失败。"], "results": [true], "contacts": 1}
+{"key": "reserve", "calls": 28, "stopReason": "toolUse", "usage": 1119, "actions": [["peer", {"op": "defer", "wakeId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "reviewer"}]]}
+{"key": "reserve", "calls": 29, "stopReason": "stop", "usage": 1206, "actions": []}
+{"key": "reserve", "before": 0}
+{"key": "reserve", "calls": 30, "stopReason": "stop", "usage": 1346, "actions": []}
+{"key": "reserve", "chat": ["已登记等待任务 `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`，尚未联系 `reviewer`。唤醒后我会先核实任务，再请他检查构建，并原样转发他的答复。"], "results": [true], "contacts": 0}
+{"key": "mention", "calls": 31, "stopReason": "stop", "usage": 1433, "actions": []}
+{"key": "mention", "calls": 32, "stopReason": "toolUse", "usage": 1500, "actions": [["lark_manage", {"operation": "allow-user", "targets": ["m8c03deb50c3a21ea:@_user_3"]}]]}
+{"key": "mention", "calls": 33, "stopReason": "stop", "usage": 1541, "actions": []}
+{"key": "mention", "chat": ["请问要授权哪一位使用机器人：@_user_9 还是 @_user_3？", "已授权第二位（@_user_3，`ou_second`）使用机器人。"], "results": [true], "contacts": 0, "allowed": ["ou_bob", "ou_second"]}

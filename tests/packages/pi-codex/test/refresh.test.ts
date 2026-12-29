@@ -7,7 +7,7 @@ import timers from "node:timers";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import extension from "../../../../packages/pi-codex/src/index.ts";
 import { creditConnection } from "../../../../packages/pi-codex/src/chrome.ts";
-import { sharedRefresh } from "../../../../packages/pi-codex/src/shared.ts";
+import { accountKey, sharedRefresh } from "../../../../packages/pi-codex/src/shared.ts";
 import { formatResetWindow } from "../../../../packages/pi-codex/src/quota.ts";
 
 async function setup(t: TestContext) {
@@ -55,6 +55,7 @@ async function setup(t: TestContext) {
 		extension({
 			events,
 			on: (name, handler) => handlers.set(name, handler),
+			registerTool() {},
 			registerCommand: (name, command) => commands.set(name, command),
 		} as any);
 		let choices = [paste ? "Import table" : "Check balance"];
@@ -319,7 +320,7 @@ async function spentSession(t: TestContext) {
 	const spent = header + "Oct 24, 2026\tInactive\t$0.00 / $100.00\tNov 24, 2026";
 	chrome.set(spent);
 	let expires = "2026-11-24T12:00:00Z";
-	let usage = 0;
+	let usage = 0, redeemed = false;
 	app.respond(url => {
 		if (url.includes("/benefits/")) return Response.json({ benefit: { currency: "USD", expires_at: expires, period_credit_amount_usd: "100" } });
 		if (url.includes("/product-account-links/")) return Response.json({ links: [
@@ -327,8 +328,8 @@ async function spentSession(t: TestContext) {
 		] });
 		if (url.endsWith("/wham/usage")) return Response.json({ account_id: "acct",
 			rate_limit: { primary_window: { used_percent: ++usage, limit_window_seconds: 18_000 } } });
-		if (url.endsWith("/consume")) return Response.json({ code: "reset" });
-		if (url.endsWith("/rate-limit-reset-credits")) return Response.json({ credits: [{ id: "card", status: "available" }] });
+		if (url.endsWith("/consume")) { redeemed = true; return Response.json({ code: "reset" }); }
+		if (url.endsWith("/rate-limit-reset-credits")) return Response.json({ credits: redeemed ? [] : [{ id: "card", status: "available" }] });
 		return Response.json({ credits: [] });
 	});
 	const first = app.session();
@@ -363,7 +364,7 @@ test("spent grants stay hidden across sessions and quota resets without rechecki
 
 	t.mock.method(first.ui, "select", async (_title: string, options: string[]) => options.at(-1));
 	await first.command("reset");
-	assert.equal(first.notifications.at(-1), "Reset applied.");
+	assert.match(first.notifications.at(-1)!, /^Reset applied\.\n[\s\S]*Available reset cards: 0/);
 	assert.equal(usage(), initialUsage + 4);
 	assert.equal(chrome.calls, 1);
 });
@@ -406,16 +407,17 @@ for (const change of [
 			}
 			if (url.endsWith("/wham/usage")) {
 				if (change === "switch during verification") await login("other");
-				return Response.json({ account_id: change === "different usage" ? "other" : undefined });
+				return Response.json({ account_id: change === "different usage" ? "other" : undefined,
+					rate_limit: { primary_window: { used_percent: 0, limit_window_seconds: 18000 } } });
 			}
-			return Response.json({ credits: [{ id: "card", status: "available" }] });
+			return Response.json({ credits: posts ? [] : [{ id: "card", status: "available" }] });
 		});
 		await s.command("reset");
 		const before = change.endsWith("before");
 		assert.equal(posts, before ? 0 : 1);
 		if (change === "token renewal") {
 			assert.ok(renewed);
-			assert.equal(s.notifications.at(-1), "Reset applied.");
+			assert.match(s.notifications.at(-1)!, /^Reset applied\.\n[\s\S]*Available reset cards: 0/);
 		} else {
 			assert.equal(s.levels.at(-1), "warning");
 			assert.match(s.notifications.at(-1)!, before ? /cancel.*\/codex reset/i : /verify.*original account/i);
@@ -426,7 +428,61 @@ for (const change of [
 	});
 }
 
-for (const failure of ["disconnect", "server error", "invalid response"]) {
+const privateDetail = "private-body acct test-token private-card https://private.invalid";
+function checkRedacted(text: string) {
+	assert.doesNotMatch(text, /private-|acct|test-token|https?:\/\/|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/i);
+}
+
+test("quota and card lookup failures retain separate HTTP statuses without disclosing the response", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	await s.trigger.start(false);
+	let posts = 0;
+	app.respond((url, init) => {
+		if (init?.method === "POST") posts++;
+		return new Response(privateDetail, { status: url.endsWith("/usage") ? 429 : 503 });
+	});
+	let query!: (flow: { account: string }) => Promise<string>;
+	app.events.emit("pi:command:v1", { name: "codex.quota", offer: (run: typeof query) => { query = run; } });
+	const report = await query({ account: accountKey("acct") });
+	await s.command();
+	for (const message of [report, s.notifications.at(-1)!]) {
+		assert.match(message, /(?:5h|limits).*429/i);
+		assert.match(message, /reset.*503/i);
+		checkRedacted(message);
+	}
+	assert.equal(posts, 0);
+});
+
+for (const stage of ["list", "recheck"]) {
+	test(`reset card ${stage} rejection stops before redemption without claiming the card changed`, async t => {
+		const app = await setup(t);
+		const s = app.session();
+		let confirmed = false, posts = 0;
+		t.mock.method(s.ui, "select", async (_title: string, options: string[]) => {
+			confirmed = options.includes("Confirm");
+			return options.at(-1);
+		});
+		app.respond((_url, init) => {
+			if (init?.method === "POST") posts++;
+			if (stage === "list" || confirmed) return new Response(privateDetail, { status: confirmed ? 401 : 429 });
+			return Response.json({ credits: [{ id: "private-card", status: "available" }] });
+		});
+		await s.command("reset");
+		assert.equal(confirmed, stage === "recheck");
+		assert.equal(posts, 0);
+		const message = s.notifications.at(-1)!;
+		assert.match(message, confirmed ? /(?:recheck|verif).*401/i : /reset.*429/i);
+		if (confirmed) assert.match(message, /\/login/);
+		assert.doesNotMatch(message, /card changed|Reset applied|outcome unknown/i);
+		checkRedacted(message);
+	});
+}
+
+for (const [failure, reason] of [
+	["disconnect", /request|network|connection/i], ["server error", /503/], ["invalid response", /invalid response/i],
+	["timeout", /timeout|timed out/i], ["invalid JSON", /invalid JSON/i],
+] as const) {
 	test(`lost redemption result (${failure}) warns and rechecks without repeating the POST`, async t => {
 		const app = await setup(t);
 		const s = app.session();
@@ -436,9 +492,11 @@ for (const failure of ["disconnect", "server error", "invalid response"]) {
 		app.respond((url, init) => {
 			if (url.endsWith("/consume")) {
 				attempts.push(init!);
-				if (failure === "disconnect") throw Error("connection lost");
-				if (failure === "server error") return new Response("", { status: 503 });
-				return Response.json({ code: "unexpected" });
+				if (failure === "disconnect") throw Error(privateDetail);
+				if (failure === "server error") return new Response(privateDetail, { status: 503 });
+				if (failure === "timeout") throw new DOMException(privateDetail, "TimeoutError");
+				if (failure === "invalid JSON") return new Response(privateDetail);
+				return Response.json({ code: privateDetail });
 			}
 			if (url.endsWith("/rate-limit-reset-credits")) {
 				lists++;
@@ -452,16 +510,74 @@ for (const failure of ["disconnect", "server error", "invalid response"]) {
 		});
 		await s.command("reset");
 		assert.equal(s.levels.at(-1), "warning");
-		assert.match(s.notifications.join(" "), /unknown/i);
-		assert.doesNotMatch(s.notifications.join(" "), /Reset applied/i);
-		assert.deepEqual([attempts.length, lists, usages], [1, 2, 1]);
+		const message = s.notifications.join(" ");
+		assert.match(message, /outcome unknown/i);
+		assert.match(message, /redemption|POST/i);
+		assert.match(message, reason);
+		assert.doesNotMatch(message, /Reset applied|no reset (?:was )?used|try again/i);
+		checkRedacted(message);
+		assert.deepEqual([attempts.length, lists, usages], [1, 3, 1]);
 		assert.equal(attempts[0].method, "POST");
 		assert.equal(attempts[0].redirect, "error");
 		assert.match(s.widget()![0], /2%.*1 reset/);
 	});
 }
 
-test("a confirmed redemption and a failed follow-up check are reported separately", async t => {
+for (const status of [403, 429]) {
+	test(`redemption rejection ${status} reports the status without claiming the card was used or unused`, async t => {
+		const app = await setup(t);
+		const s = app.session();
+		t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options.at(-1));
+		let posts = 0;
+		app.respond((url, init) => {
+			if (init?.method === "POST") {
+				posts++;
+				return new Response(privateDetail, { status });
+			}
+			if (url.endsWith("/rate-limit-reset-credits"))
+				return Response.json({ credits: [{ id: "example", status: "available" }] });
+			return Response.json({ events: [] });
+		});
+		await s.command("reset");
+		const message = s.notifications.join(" ");
+		assert.equal(posts, 1);
+		assert.match(message, /reject/i);
+		assert.ok(message.includes("HTTP " + status));
+		assert.match(message, /not confirmed|unconfirmed/i);
+		assert.doesNotMatch(message, /Reset applied|no reset (?:was )?used|try again/i);
+		checkRedacted(message);
+	});
+}
+
+test("redemption feedback preserves both POST and verification failures and blocks a second POST", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options.at(-1));
+	let posts = 0, lists = 0;
+	app.respond((url, init) => {
+		if (init?.method === "POST") {
+			posts++;
+			return new Response(privateDetail, { status: 503 });
+		}
+		if (url.endsWith("/usage")) return new Response(privateDetail, { status: 429 });
+		if (url.endsWith("/rate-limit-reset-credits") && ++lists === 3) return new Response(privateDetail);
+		return Response.json({ credits: [{ id: "private-card", status: "available" }] });
+	});
+	await s.command("reset");
+	const message = s.notifications.at(-1)!;
+	assert.equal(posts, 1);
+	assert.match(message, /outcome unknown/i);
+	assert.match(message, /(?:redemption|POST).*503/i);
+	assert.match(message, /(?:limits|5h).*429/i);
+	assert.match(message, /reset cards.*invalid JSON/i);
+	assert.doesNotMatch(message, /Reset applied|no reset (?:was )?used|try again/i);
+	await s.command("reset");
+	assert.equal(posts, 1);
+	assert.match(s.notifications.at(-1)!, /Not retried/i);
+	checkRedacted(s.notifications.join(" "));
+});
+
+test("an acknowledged redemption with a failed follow-up check remains unverified", async t => {
 	const app = await setup(t);
 	const s = app.session();
 	t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options.at(-1));
@@ -471,13 +587,17 @@ test("a confirmed redemption and a failed follow-up check are reported separatel
 			posts++;
 			return Response.json({ code: "reset" });
 		}
-		return posts ? new Response("", { status: 500 }) : Response.json({ credits: [{ id: "one", status: "available" }] });
+		return posts ? new Response(privateDetail, { status: 500 }) : Response.json({ credits: [{ id: "one", status: "available" }] });
 	});
 	await s.command("reset");
 	assert.equal(posts, 1);
-	assert.match(s.notifications[0], /Reset applied/);
+	assert.doesNotMatch(s.notifications.join(" "), /Reset applied/);
+	assert.match(s.notifications[0], /unknown/);
 	assert.equal(s.levels.at(-1), "warning");
 	assert.match(s.notifications.at(-1)!, /Could not verify/);
+	assert.match(s.notifications.at(-1)!, /(?:limits|5h).*500/i);
+	assert.match(s.notifications.at(-1)!, /reset cards.*500/i);
+	checkRedacted(s.notifications.at(-1)!);
 });
 
 test("/codex detects a top-up and resumes automatic balance checks", async t => {
@@ -627,24 +747,19 @@ test("the connected default checks balance, hides stale data on failure and retr
 	assert.match(first.widget()![0], /\$1\/\$100/);
 });
 
-test("speed menu starts at Standard; escape and cancelled upgrades leave settings untouched", async t => {
+test("speed menu starts at Standard; escape and selecting the current tier leave settings untouched", async t => {
 	const app = await setup(t);
 	const s = app.session();
 	const path = join(app.dir, "codex", "settings.json");
-	const answers = [undefined, "Standard", "Fast", "Cancel", "Ultrafast", "Cancel"];
+	const answers = [undefined, "Standard"];
 	t.mock.method(s.ui, "select", async (title: string, options: string[]) => {
 		const answer = answers.shift();
-		if (answer === "Cancel") {
-			assert.match(title, /all open and future sessions/i);
-			assert.match(title, /cost more/i);
-			assert.deepEqual(options, ["Cancel", "Confirm"]);
-		} else {
-			assert.match(title, /current: Standard/);
-			assert.deepEqual(options, ["Standard", "Fast", "Ultrafast"]);
-		}
+		assert.match(title, /current: Standard/);
+		assert.match(title, /all sessions.*cost more/);
+		assert.deepEqual(options, ["Standard", "Fast", "Ultrafast"]);
 		return answer;
 	});
-	for (let i = 0; i < 4; i++) {
+	for (let i = 0; i < 2; i++) {
 		await s.command("fast");
 		assert.equal(s.request(), undefined);
 		await assert.rejects(readFile(path), { code: "ENOENT" });
@@ -681,7 +796,7 @@ test("fast toggles the animated title and priority tier without fetching quota",
 	await s.start();
 	const standard = s.widget()![0];
 	assert.equal(app.animations(), 0);
-	s.choose("Fast", "Confirm");
+	s.choose("Fast");
 	await s.command("fast");
 	const animated = s.widget()![0];
 	assert.match(animated, /\x1b\[38;2;/);
@@ -725,7 +840,7 @@ test("Ultrafast follows supported models, never falling back to a different paid
 	assert.equal(app.refreshes(), 1);
 });
 
-test("existing Fast users can change speed, cancel an upgrade, and restore Standard across sessions", async t => {
+test("existing Fast users can change speed, keep the current choice, and restore Standard across sessions", async t => {
 	const app = await setup(t);
 	const dir = join(app.dir, "codex");
 	await mkdir(dir, { recursive: true });
@@ -733,6 +848,9 @@ test("existing Fast users can change speed, cancel an upgrade, and restore Stand
 	await writeFile(path, JSON.stringify({ speed: "Fast" }));
 	const first = app.session();
 	await first.start();
+	assert.equal(first.request().service_tier, "priority");
+	first.choose("Fast");
+	await first.command("fast");
 	assert.equal(first.request().service_tier, "priority");
 	first.choose("Ultrafast", "Cancel");
 	await first.command("fast");
@@ -743,7 +861,7 @@ test("existing Fast users can change speed, cancel an upgrade, and restore Stand
 	await second.start();
 	assert.equal(second.request().service_tier, "ultrafast");
 	second.switchModel("gpt-6.3-astra");
-	second.choose("Fast", "Confirm");
+	second.choose("Fast");
 	await second.command("fast");
 	assert.equal(second.request().service_tier, "priority");
 	const third = app.session();
@@ -771,7 +889,7 @@ test("open sessions follow speed changes across atomic replacements without poll
 	limited.switchModel("gpt-6.3-astra");
 	const standard = b.widget()![0];
 	const refreshes = app.refreshes();
-	a.choose("Fast", "Confirm");
+	a.choose("Fast");
 	await a.command("fast");
 	await t.waitFor(() => {
 		assert.equal(b.request()?.service_tier, "priority");
@@ -972,7 +1090,7 @@ test("a pre-redemption flight cannot replace the verification after a reset", as
 	await Promise.all([before, reset]);
 	assert.equal(checks, 2);
 	assert.equal(posts, 1);
-	assert.equal(b.notifications.at(-1), "Reset applied.");
+	assert.match(b.notifications.at(-1)!, /^Reset applied\.\n[\s\S]*Available reset cards: 0/);
 	await t.waitFor(() => assert.match(a.widget()![0], / 0%$/));
 	assert.equal(a.widget()![0], b.widget()![0]);
 });

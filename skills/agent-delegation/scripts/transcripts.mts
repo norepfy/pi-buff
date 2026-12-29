@@ -222,7 +222,8 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
       if (r.isMeta === true || r.isCompactSummary === true) continue;
       if (started && typed(body)) {
         // Esc leaves a marker without an origin. It asks for nothing.
-        if (!r.origin && JSON.stringify(body).includes('[Request interrupted by user')) continue;
+        if (!r.origin && Array.isArray(body) && body.length === 1 && body[0]?.type === 'text' &&
+            (body[0].text === '[Request interrupted by user]' || body[0].text === '[Request interrupted by user for tool use]')) continue;
         added += typed(body);
         reopen();
         continue;

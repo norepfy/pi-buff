@@ -11,7 +11,15 @@ const packages = join(import.meta.dirname, "../../packages");
 test("English and Chinese READMEs link to each other and use tracked local images", () => {
   const root = join(packages, "..");
   const files = new Set(git(root, "ls-files", "--recurse-submodules").split("\n"));
+  // Also validate new skill docs in a working tree before staging them.
+  const newDocs = git(root, "ls-files", "--others", "--exclude-standard", "--", "skills/*/README*.md");
+  if (newDocs) for (const path of newDocs.split("\n")) files.add(path);
   for (const path of files) {
+    // Discover projects even when both translations are missing.
+    if (/^(?:package\.json|packages\/[^/]+\/package\.json|skills\/[^/]+\/SKILL\.md)$/.test(path)) {
+      const readme = posix.join(posix.dirname(path), "README.md");
+      assert.ok(files.has(readme), "Missing README: " + readme);
+    }
     if (!/(^|\/)README(?:\.zh)?\.md$/.test(path)) continue;
     const dir = posix.dirname(path);
     const other = path.endsWith(".zh.md") ? "README.md" : "README.zh.md";

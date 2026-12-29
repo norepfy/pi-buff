@@ -1,11 +1,10 @@
 // Real Pi sessions and SQLite mailboxes. Only model responses and the poll clock are scripted.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall as call } from "@earendil-works/pi-ai";
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage as reply, fauxToolCall as call } from "@earendil-works/pi-ai";
+import { lab } from "./lab.mjs";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
 
 const tool = (name, args) => () => reply(call(name, args), { stopReason: "toolUse" });
@@ -19,62 +18,6 @@ const save = ctx => {
   const answer = incoming(ctx);
   return tool("write", { path: "verdict", content: answer.text })();
 };
-
-async function lab(t) {
-  const root = mkdtempSync(join(tmpdir(), "peer-session-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = root;
-  const sessions = [];
-  t.after(async () => {
-    for (const s of sessions) {
-      await s.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      s.dispose();
-    }
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previous;
-    rmSync(root, { force: true, recursive: true });
-  });
-  return async (name, script, extensions = [peer], file) => {
-    const dir = mkdtempSync(join(root, "client-"));
-    const manager = file ? SessionManager.open(file) : SessionManager.create(dir, dir);
-    const fake = createFauxCore({});
-    let poll, notice, alias;
-    const calls = [], warnings = [];
-    fake.setResponses(script.map(step => ctx => {
-      calls.push({ messages: ctx.messages });
-      return typeof step === "function" ? step(ctx) : reply(step);
-    }));
-    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
-    const resourceLoader = new DefaultResourceLoader({
-      cwd: dir, agentDir: dir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
-      noThemes: true, noContextFiles: true, extensionFactories: extensions,
-    });
-    await resourceLoader.reload();
-    assert.deepEqual(resourceLoader.getExtensions().errors, []);
-    const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
-    await modelRuntime.setRuntimeApiKey("openai", "test");
-    modelRuntime.streamSimple = fake.streamSimple;
-    const { session } = await createAgentSession({
-      cwd: dir, modelRuntime, model: modelRuntime.getModel("openai", "gpt-4o"), thinkingLevel: "low",
-      resourceLoader, settingsManager, sessionManager: manager, tools: ["peer", "write"],
-    });
-    sessions.push(session);
-    const send = async text => { await session.prompt(text); await session.waitForIdle(); };
-    const clock = t.mock.method(globalThis, "setInterval", fn => { poll = fn; return { unref() {} }; });
-    try {
-      await session.bindExtensions({ mode: "tui",
-        uiContext: {
-          getEditorText: () => "", notify(v, level) { notice = v; if (level === "warning") warnings.push(v); },
-          setStatus(k, v) { if (k === "pi-peer") alias = v; },
-        },
-      });
-      if (name) await send("/peer name " + name);
-    } finally { clock.mock.restore(); }
-    assert.ok(poll, "peer listener started");
-    return { session, send, calls, dir, warnings, alias: () => alias, notice: () => notice,
-      poll, receive: async () => { poll(); await session.waitForIdle(); } };
-  };
-}
 
 test("resume reclaims the last alias or warns once and stays unnamed until a new resume", async t => {
   const client = await lab(t);
@@ -328,18 +271,28 @@ test("a recipient quitting does not retry an unanswered review", async t => {
   assert.equal(a.calls.length, 2);
 });
 
-test("a reply cannot start a new ask even on retry", async t => {
-  const client = await lab(t);
-  const b = await client("reviewer", ["Ship"]);
-  const a = await client("requester", [ask, submitted, ask, ask, "No new request."]);
-  await a.send("Get a review and request another");
-  await b.receive();
-  await a.receive();
-  await b.receive();
-  const asks = a.session.messages.filter(m => m.role === "toolResult" && m.toolName === "peer");
-  assert.deepEqual(asks.map(m => m.isError), [false, true, true]);
-  assert.equal(b.calls.length, 1);
-});
+for (const same of [false, true]) {
+  test("a solicited result continues the local task with " + (same ? "the same peer" : "another peer"), async t => {
+    const client = await lab(t);
+    const b = await client("reviewer", ["Ship", "Verified"]);
+    const c = same ? b : await client("verifier", ["Verified"]);
+    const again = same
+      ? ctx => tool("peer", { op: "ask", thread: incoming(ctx).thread, text: "Verify" })()
+      : request("verifier", "Verify");
+    const a = await client("requester", [ask, submitted, again, "Asked", save, "Saved"]);
+    await a.send("Get a review, request verification and save it.");
+    await b.receive();
+    await a.receive();
+    await c.receive();
+    assert.equal(incoming(c.calls.at(-1)).text, "Verify");
+    await a.receive();
+    assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "Verified");
+    await b.receive();
+    await c.receive();
+    assert.equal(b.calls.length, same ? 2 : 1);
+    assert.equal(a.calls.length, 6);
+  });
+}
 
 test("an interrupted review and a manual answer each deliver one input", async t => {
   const client = await lab(t);

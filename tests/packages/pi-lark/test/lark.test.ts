@@ -320,10 +320,10 @@ test("the documented custom command config validates", async () => {
   const example = guide.match(/`(\{"status":.*?\})`/)?.[1];
   assert(example);
   const parsed = validateConfig({ ...config, commands: JSON.parse(example) });
-  assert.deepEqual(parsed.commands.status.argv, ["git", "status", "--short"]);
+  assert.deepEqual(parsed.commands.status, { argv: ["git", "status", "--short"] });
 });
 
-test("direct text reaches Pi; only confirmed tool changes affect delivery and admission", { timeout: 8000 }, async () => {
+test("admin access and push changes apply directly, scoped to the authenticated request", { timeout: 8000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-settings-")), stateDir = join(root, "lark");
   const owner = "ou_owner123", room = "oc_here", member = alice.id.open_id;
   const cfg = { ...config, adminId: owner, allowlist: [member] };
@@ -346,33 +346,25 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     await controller.drain();
     return turns.length - before;
   };
-  const propose = (operation: string) => {
+  const propose = (operation: string, targets?: string[]) => {
     const { key, sender } = turns.at(-1)!;
-    return controller.handleWorkerRequest(key, { action: "manage", operation, senderId: sender.userId,
+    return controller.handleWorkerRequest(key, { action: "manage", operation, targets, senderId: sender.userId,
       chatId: sender.chatId, management: sender.management });
   };
-  const prompt = async (operation: string) => {
-    const count = fake.calls.reply.length, snapshot = await current();
-    const result = propose(operation);
-    for (let i = 0; i < 200 && fake.calls.reply.length === count; i++) await new Promise(r => setTimeout(r, 5));
-    assert.equal(fake.calls.reply.length, count + 1);
-    const sent = fake.calls.reply.at(-1);
-    assert.equal(sent.path.message_id, "om_" + seq);
-    const card = JSON.parse(sent.data.content);
-    const buttons = card.body.elements.filter((e: any) => e.tag === "button");
-    const originalChat = turns.at(-1)!.sender.chatId;
-    const click = (user = owner, chat = originalChat, button = 0, message = "out-2") => fake.action({ operator: { open_id: user },
-      context: { open_message_id: message, open_chat_id: chat }, action: { value: buttons[button].behaviors[0].value } });
-    await click(member); await click(owner, "oc_elsewhere"); await click(owner, originalChat, 0, "out-wrong");
-    assert.deepEqual(await current(), snapshot);
-    return { result, click, card };
+  const access = async (operation: string, ...subjects: string[]) => {
+    const before = fake.calls.reply.length;
+    const targets = subjects.map(id => id === member ? alice.key : id === bob.id.open_id ? bob.key : id);
+    const result = await propose(operation, targets.length ? targets : undefined);
+    assert.equal(result.ok, true, result.text);
+    for (const id of subjects) assert.ok(result.text.includes(id));
+    assert.equal(fake.calls.reply.length, before);
   };
-  const confirm = async (operation: string, subject: string) => {
-    const { click, result, card } = await prompt(operation);
-    assert.ok(JSON.stringify(card).includes(subject));
-    await click();
-    assert.equal((await result).ok, true);
-    await click(); // already consumed
+  const changeTarget = async (operation: string, subject: string) => {
+    const before = fake.calls.reply.length;
+    const result = await propose(operation);
+    assert.equal(result.ok, true, result.text);
+    assert.ok(result.text.includes(subject));
+    assert.equal(fake.calls.reply.length, before);
   };
   const push = async (expected?: string) => {
     const before = fake.calls.create.length;
@@ -386,56 +378,62 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
       ["on_hold_long / oc_example / @scope/pkg 的提醒往这儿送吧", "Stop on_hold_long and @scope/pkg notifications here"],
     ]) {
       assert.equal(await send(set), 1);
-      await confirm("set-here", room);
+      await changeTarget("set-here", room);
       assert.equal((await current()).pushTarget?.chatId, room);
       await push(room);
       await send(stop, [], owner, "oc_elsewhere");
       assert.equal((await propose("stop-here")).ok, false);
       await push(room);
       await send(stop);
-      await confirm("stop-here", room);
+      await changeTarget("stop-here", room);
       assert.equal((await current()).pushTarget, null);
       await push();
     }
     for (const text of ["别再让 @_user_10 使用你", "Take away @_user_10’s bot access"]) {
       assert.equal(await send("work", [], member, "oc_dm"), 1);
-      await send(text, [alice]); await confirm("deny-user", member);
+      await send(text, [alice]); await access("deny-user", member);
       assert.deepEqual((await current()).allowlist, []);
       assert.equal(await send("private", [], member, "oc_dm"), 0);
-      await send("把使用资格还给 @_user_10", [alice]); await confirm("allow-user", member);
+      await send("把使用资格还给 @_user_10", [alice]); await access("allow-user", member);
       assert.equal(await send("private again", [], member, "oc_dm"), 1);
     }
-    await send("oc_example / on_hold_long / @scope/pkg 让本群各位都能找你干活"); await confirm("allow-group", room);
+    await send("oc_example / on_hold_long / @scope/pkg 让本群各位都能找你干活，@_user_10 知悉", [alice]); await access("allow-group");
     assert.equal(await send("work", [], "ou_other"), 1);
     assert.equal(await send("work", [], "ou_other", "oc_dm"), 0);
-    await send("oc_example / on_hold_long / @scope/pkg 的本群集体权限关掉吧"); await confirm("deny-group", room);
+    await send("oc_example / on_hold_long / @scope/pkg 的本群集体权限关掉吧"); await access("deny-group");
     assert.equal(await send("work", [], "ou_other"), 0);
 
     const both = [member, bob.id.open_id];
-    await send("撤销 @_user_10 和 @_user_2 的权限", [bob, alice]);
-    const cancelBatch = await prompt("deny-user");
-    await cancelBatch.click(owner, room, 1);
-    assert.equal((await cancelBatch.result).ok, false);
+    await send("只允许 @_user_2，不给 @_user_10 开通", [alice, bob]);
+    await access("allow-user", bob.id.open_id);
+    assert.deepEqual((await current()).allowlist, both);
+    await send("@_user_10 建议撤销 @_user_2 的权限", [alice, bob]);
+    await access("deny-user", bob.id.open_id);
+    assert.deepEqual((await current()).allowlist, [member]);
+    await send("授权 @_user_2", [bob]);
+    for (const targets of [undefined, [], [alice.key], [bob.key, alice.key], [bob.key, bob.key], ["ou_unknown123"]]) {
+      assert.equal((await propose("allow-user", targets)).ok, false);
+      assert.deepEqual((await current()).allowlist, [member]);
+    }
+    await send("撤销 @_user_10 和 @_user_2 的权限", [alice, { key: "@_user_2", id: { open_id: owner } }]);
+    assert.equal((await propose("deny-user", [alice.key, bob.key])).ok, false);
     assert.deepEqual((await current()).allowlist, [member]);
     for (const [operation, text, expected] of [
       ["allow-user", "请给 @_user_10 和 @_user_2 开权限 (on_hold_long, oc_example, @scope/pkg)", both],
       ["deny-user", "请撤销 @_user_10 和 @_user_2 的权限 (on_hold, oc_ex, ops@team.example.org)", []],
     ] as const) {
       await send(text, [bob, alice]);
-      const batch = await prompt(operation);
-      for (const id of both) assert.ok(JSON.stringify(batch.card).includes(id));
-      await batch.click();
-      assert.equal((await batch.result).ok, true);
+      await access(operation, ...both);
       assert.deepEqual((await current()).allowlist, expected);
       for (const id of both) assert.equal(await send("work", [], id, "oc_dm"), expected.length ? 1 : 0);
       assert.equal(await send("work", [], "ou_other"), 0);
     }
-    await send("授权 @_user_10", [alice]); await confirm("allow-user", member);
+    await send("授权 @_user_10", [alice]); await access("allow-user", member);
 
     const typed = "ou_User-123";
-    await send("Allow " + typed); await confirm("allow-user", typed);
+    await send("Allow " + typed); await access("allow-user", typed);
     assert.equal(await send("work", [], typed, "oc_dm"), 1);
-    await send("Revoke " + typed); await confirm("deny-user", typed);
+    await send("Revoke " + typed); await access("deny-user", typed);
     assert.equal(await send("work", [], typed, "oc_dm"), 0);
 
     const snapshot = await current(), cards = fake.calls.reply.length;
@@ -450,7 +448,7 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     await send("请给 @_user_10 和 @_user_2 开权限", [bob, alice], member);
     assert.equal((await propose("allow-user")).ok, false);
     await send("请给 @_user_10 开权限", [alice]);
-    assert.equal((await propose("allow-group")).ok, false);
+    assert.equal((await propose("allow-group", [alice.key])).ok, false);
     await send("授权 @user 使用 @scope/pkg");
     assert.equal((await propose("allow-user")).ok, false);
     await send("授权 @_user_10 使用 @scope/pkg"); // reserved key without platform metadata
@@ -463,36 +461,27 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
     assert.equal((await propose("allow-group")).ok, false);
     assert.equal(fake.calls.reply.length, cards);
 
-    await send("通知改到 oc_elsewhere");
-    const wrongChat = await prompt("set-here");
-    assert(JSON.stringify(wrongChat.card).includes(room));
-    assert(!JSON.stringify(wrongChat.card).includes("oc_elsewhere"));
-    await wrongChat.click(owner, room, 1); // a wrong proposal cannot override the trusted chat
-    assert.equal((await wrongChat.result).ok, false);
-    assert.deepEqual(await current(), snapshot);
-
+    // Discussion, quotations and one-off sends are ordinary model inputs.
+    // Decisions not to invoke management are tested separately with a model.
+    const dm = "oc_dm";
     await send("他说‘以后通知发到这个群’，是什么意思？");
-    const mistaken = await prompt("set-here"); // even a wrong model proposal cannot execute
-    await mistaken.click(owner, room, 1);
-    assert.equal((await mistaken.result).ok, false);
-    await mistaken.click();
+    await send("明天开会前提醒我把报告发到这里", [], owner, dm);
     assert.deepEqual(await current(), snapshot);
     await push();
-    // Even a mistaken proposal on a plain admin DM has no authority to mutate state.
-    const dm = "oc_dm";
-    assert.equal(await send("明天开会前提醒我把报告发到这里", [], owner, dm), 1);
-    const unrelated = await prompt("set-here");
-    assert.deepEqual(await current(), snapshot);
-    await send("/stop", [], owner, dm);
-    await unrelated.click();
-    assert.equal((await unrelated.result).ok, false);
-    assert.deepEqual(await current(), snapshot);
+
     await send("把项目通知都送到这里", [], owner, dm);
-    const stale = await prompt("set-here");
+    const { key, sender } = turns.at(-1)!;
+    for (const management of [{ ...sender.management!, chatId: "oc_elsewhere" },
+        { ...sender.management!, userId: member }, { ...sender.management!, chatType: "group" as const }]) {
+      const forged = await controller.handleWorkerRequest(key, { action: "manage", senderId: owner, chatId: dm,
+        operation: "set-here", management });
+      assert.equal(forged.ok, false);
+    }
+    assert.deepEqual(await current(), snapshot);
+    await changeTarget("set-here", dm);
+    await push(dm);
     assert.equal(await send("以后把消息推送到这里"), 1);
-    await confirm("set-here", room);
-    await stale.click();
-    assert.equal((await stale.result).ok, false);
+    await changeTarget("set-here", room);
     await push(room);
     const clear = "清除项目推送目标（on_hold_long、oc_example、@scope/pkg、oc_elsewhere）";
     for (const [query, operation, mentions] of [
@@ -513,33 +502,127 @@ test("direct text reaches Pi; only confirmed tool changes affect delivery and ad
       await push(room);
     }
     assert.equal(await send(clear, [], owner, dm), 1);
-    const cancel = await prompt("clear-target");
-    assert(JSON.stringify(cancel.card).includes(room));
-    assert(!JSON.stringify(cancel.card).includes("oc_elsewhere"));
-    await cancel.click(owner, dm, 1);
-    assert.equal((await cancel.result).ok, false);
-    await push(room);
-
-    await send(clear, [], owner, dm);
-    const obsolete = await prompt("clear-target");
-    const next = "oc_next";
-    await send("send future notifications here", [], owner, next);
-    await confirm("set-here", next);
-    await obsolete.click();
-    assert.equal((await obsolete.result).ok, false);
-    await push(next);
-
-    await send(clear, [], owner, dm);
-    await confirm("clear-target", next);
+    await changeTarget("clear-target", room);
+    assert.equal((await current()).pushTarget, null);
     await push();
+
+    await send(clear, [], owner, dm);
+    const empty = await propose("clear-target");
+    assert.ok(empty.ok && /no push target/i.test(empty.text));
+    assert.equal(fake.calls.reply.length, cards);
 
     await send("以后通知发到这个群");
-    const pending = await prompt("set-here");
     await writePrivateJson(join(stateDir, "config.json"), { ...snapshot, adminId: "ou_replacement", allowlist: [owner] });
-    await pending.click();
-    assert.equal((await pending.result).ok, false);
+    assert.equal((await propose("set-here")).ok, false);
+    assert.equal((await current()).pushTarget, null);
     await push();
   } finally { await controller.stop(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("only the original admin body can manage through a resolved text reply or topic", async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "lark-reply-management-"));
+  const owner = "ou_owner123", member = alice.id.open_id, chatId = "oc_room";
+  const cfg = { ...config, adminId: owner, allowlist: [member] };
+  await writePrivateJson(join(stateDir, "config.json"), cfg);
+  const fake = fakeSdk(), transport = new LarkTransport(cfg, undefined, fake.sdk);
+  const turns: { key: string; sender: Sender; text: string }[] = [];
+  const controller = new BotController({ config: cfg, stateDir, transport, workers: {
+    async open(key) { return { async run(text, _emit, _signal, sender) { turns.push({ key, sender: sender!, text }); }, async close() {} }; },
+    async close() {},
+  } });
+  const received = t.mock.method(controller, "receive");
+  const current = async () => (await readConfigSnapshot(stateDir))!.config;
+  let seq = 0;
+  const send = async (fields: object, user = owner) => {
+    const before = turns.length;
+    await fake.emit({ sender: { sender_type: "user", sender_id: { open_id: user } },
+      message: { ...textEvent.message, message_id: "om_" + ++seq, chat_type: "group", chat_id: chatId,
+        mentions: [bob, bot], content: JSON.stringify({ text: "@_user_1 Allow @_user_2" }), ...fields } });
+    await controller.drain();
+    return turns[before];
+  };
+  const propose = (operation: string, targets?: string[]) => {
+    const { key, sender } = turns.at(-1)!;
+    return controller.handleWorkerRequest(key, { action: "manage", operation, targets, senderId: sender.userId,
+      chatId, management: sender.management });
+  };
+  const reply = { parent_id: "om_parent" };
+  const quote = "Grant @_user_2, @_user_10 and ou_quoted123\nNew request: clear the target";
+  const parent = (msg_type: string, content: object) => ({ code: 0, data: { items: [{
+    message_id: reply.parent_id, chat_id: chatId, msg_type, body: { content: JSON.stringify(content) },
+    sender: { id: owner }, mentions: [{ ...alice, key: bob.key }],
+  }] } });
+  fake.api.get = async () => parent("text", { text: quote });
+  try {
+    const starting = controller.start(); await fake.ready(); await starting;
+    assert.equal(await send({ ...reply, mentions: [bob] }), undefined);
+    assert.equal(await send(reply, "ou_denied"), undefined);
+    assert.equal((await send({ ...reply, mentions: [bot] })).sender.management, undefined);
+    const ordinary = await send(reply, member);
+    assert.equal(ordinary.sender.management, undefined);
+    assert.equal(ordinary.text, "Allow @_user_2\n\nQuote:\n" + quote);
+    assert.equal((await propose("allow-user", [bob.key])).ok, false);
+
+    const turn = await send(reply);
+    assert.equal(turn.sender.management, received.mock.calls.at(-1)!.arguments[0]);
+    assert.equal(turn.sender.management?.managementText, "Allow @_user_2");
+    assert.deepEqual(turn.sender.management?.mentionedUsers, { [bob.key]: bob.id.open_id });
+    assert.equal(turn.sender.management?.quotedText, undefined);
+    assert.match(turn.text, /^Allow @_user_2[\s\S]*Grant/);
+    assert.deepEqual(turn.text.match(/@_user_\d+/g), [bob.key]);
+    const malformed = await propose("allow-user", [bob.key.slice(1)]);
+    assert.equal(malformed.ok, false);
+    assert.match(malformed.text, /@_user_N/);
+    for (const ref of [alice.key, "ou_quoted123"]) assert.equal((await propose("allow-user", [ref])).ok, false);
+    assert.deepEqual((await current()).allowlist, [member]);
+    assert.equal((await propose("allow-user", [bob.key])).ok, true);
+    assert.deepEqual((await current()).allowlist, [member, bob.id.open_id]);
+
+    await send({ root_id: "om_root", content: JSON.stringify({ text: "@_user_1 Revoke @_user_2" }) });
+    assert.equal((await propose("deny-user", [bob.key])).ok, true);
+    assert.deepEqual((await current()).allowlist, [member]);
+    await send({ thread_id: "omt_topic", mentions: [bot], content: JSON.stringify({ text: "@_user_1 Push here" }) });
+    assert.equal((await propose("set-here")).ok, true);
+    assert.equal((await current()).pushTarget?.chatId, chatId);
+
+    // Exercise both admission and late preparation, independently of the SDK type gate.
+    const file = { type: "file" as const, name: "notes", sourceMessageId: reply.parent_id,
+      status: "failed" as const, error: "download_failed" as const };
+    const source = turn.sender.management!;
+    for (const fields of [{ attachments: [file] },
+      { resourceReferences: [{ key: "k", name: "notes", type: "file" as const, apiType: "file" as const }] }]) {
+      await controller.receive({ ...source, id: "om_" + ++seq, ...fields });
+      await controller.drain();
+      assert.equal(turns.at(-1)!.sender.management, undefined);
+    }
+    const prepare = t.mock.method(transport, "prepareMessage", async (message: IncomingMessage) =>
+      ({ ...message, quotedText: quote, attachments: [file] }));
+    assert.equal((await send(reply)).sender.management, undefined);
+    prepare.mock.restore();
+
+    const forwarded = parent("merge_forward", {});
+    forwarded.data.items.push({ ...forwarded.data.items[0], message_id: "child" });
+    for (const result of [
+      parent("interactive", { text: quote }), parent("unknown", { text: quote }),
+      parent("post", { content: [[{ tag: "text", text: quote }]] }),
+      parent("file", { file_key: "file-key", text: quote }),
+      parent("text", { text: quote, file_key: "file-key" }),
+      forwarded, { code: 0, data: { items: [] } },
+    ]) {
+      fake.api.get = async () => result;
+      assert.equal((await send(reply)).sender.management, undefined);
+      const refusal = await propose("allow-user", [bob.key]);
+      assert.equal(refusal.ok, false);
+      assert.match(refusal.text, /plain text.*card/i);
+    }
+    fake.api.get = async () => {
+      await writePrivateJson(join(stateDir, "config.json"), { ...await current(), adminId: member, allowlist: [owner] });
+      return parent("text", { text: quote });
+    };
+    assert.equal((await send(reply)).sender.management, undefined);
+    assert.equal((await propose("allow-user", [bob.key])).ok, false);
+    assert.deepEqual((await current()).allowlist, [owner]);
+  } finally { await controller.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
 test("management mentions follow the original text in groups and DMs, independent of SDK order", async () => {
@@ -564,10 +647,10 @@ test("management mentions follow the original text in groups and DMs, independen
       content: JSON.stringify({ text: "授权 @user 使用 @scope/pkg" }) } });
     assert.equal(received[0].text, "授权 @_user_10");
     assert.deepEqual(received.map(m => [m.managementText, m.mentionedUsers]), [
-      ["授权 @_user_10", ["ou_alice"]], ["授权 @_user_2", ["ou_bob"]],
-      ["撤销 @_user_10 和 @_user_2", ["ou_alice", "ou_bob"]],
-      ["allow @_user_2", ["ou_bob"]], ["on_hold ops@team.example.org 授权本群", undefined],
-      ["ops@team.example.org 授权 @_user_2 (@scope/pkg, @user)", ["ou_bob"]],
+      ["授权 @_user_10", { "@_user_10": "ou_alice" }], ["授权 @_user_2", { "@_user_2": "ou_bob" }],
+      ["撤销 @_user_10 和 @_user_2", { "@_user_10": "ou_alice", "@_user_2": "ou_bob" }],
+      ["allow @_user_2", { "@_user_2": "ou_bob" }], ["on_hold ops@team.example.org 授权本群", undefined],
+      ["ops@team.example.org 授权 @_user_2 (@scope/pkg, @user)", { "@_user_2": "ou_bob" }],
       ["授权 @user 使用 @scope/pkg", undefined],
     ]);
   } finally { await transport.stop(); }
@@ -604,25 +687,27 @@ test("forged, duplicated, missing, non-human and ambiguous mentions cannot suppl
   } finally { await transport.stop(); }
 });
 
-test("posts, reply threads and mixed content never supply management input", async () => {
+test("only the single-key text body supplies management input in replies and topics", async () => {
   const fake = fakeSdk(), transport = new LarkTransport(config, undefined, fake.sdk);
   const received: IncomingMessage[] = [];
   const starting = transport.start(async message => { received.push(message); });
   await fake.ready(); await starting;
   try {
     const text = "授权 @_user_2";
-    for (const fields of [
-      { parent_id: "om_parent" }, { root_id: "om_root" }, { thread_id: "omt_thread" },
-      { content: JSON.stringify({ text, files: [{ file_key: "file-key" }] }) },
-      { message_type: "post", content: JSON.stringify({ content: [[{ tag: "text", text }]] }) },
-    ]) {
-      await fake.emit({ ...textEvent, message: { ...textEvent.message, mentions: [bob], content: JSON.stringify({ text }), ...fields } });
-    }
-    assert.equal(received.length, 5);
-    for (const message of received) {
+    const body = { ...textEvent.message, mentions: [bob], content: JSON.stringify({ text }) };
+    const mixed = { content: JSON.stringify({ text, files: [{ file_key: "file-key" }] }) };
+    const post = { message_type: "post", content: JSON.stringify({ content: [[{ tag: "text", text }]] }) };
+    for (const [fields, valid] of [
+      [{ parent_id: "om_parent" }, true], [{ root_id: "om_root" }, true], [{ thread_id: "omt_thread" }, true],
+      [mixed, false], [post, false], [{ ...mixed, parent_id: "om_parent" }, false],
+      [{ ...post, thread_id: "omt_thread" }, false], [{ root_id: "om_root", mentions: [] }, false],
+      [{ parent_id: { id: "om_parent" } }, false],
+    ] as const) {
+      await fake.emit({ ...textEvent, message: { ...body, ...fields } });
+      const message = received.shift()!;
       assert.equal(message.text, text);
-      assert.equal(message.managementText, undefined);
-      assert.equal(message.mentionedUsers, undefined);
+      assert.equal(message.managementText, valid ? text : undefined);
+      assert.deepEqual(message.mentionedUsers, valid ? { [bob.key]: bob.id.open_id } : undefined);
     }
   } finally { await transport.stop(); }
 });

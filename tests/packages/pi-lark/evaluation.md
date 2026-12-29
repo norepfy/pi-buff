@@ -4,6 +4,21 @@
 extra tool or timer. The test measures decisions and worker output, not
 delivery through the Feishu service.
 
+## Managed peer returns and delayed verification
+
+Run `tests/packages/node_modules/.bin/tsx --test tests/packages/pi-lark/test/interop.test.mjs`.
+Two real Pi sessions use scripted providers, real SQLite, the Wake inbox, a worker
+socket and the controller. The terminal launch and chat transport are local doubles.
+Compare the recipient's work and model inputs, the requesting model's actual
+provider input (including after reopening the session), and messages at the chat
+boundary. No real bot, settings or recipients are involved.
+
+Direct return needs no extra model turn. A checked return needs one to inspect
+the result, can move once per answer, and sends only the final synthesis.
+An unmatched notification cannot send. A rejected send and a lost acknowledgement
+look alike to the sender but yield different messages at the chat boundary.
+Recovery does not resubmit work. An accepted API response does not prove a human read it.
+
 ## Scope and controls
 
 Only the top-level description in `src/push-tools.ts` changed. The name,
@@ -65,7 +80,50 @@ with file-only plus automatic text. A used nine more model responses than D:
 three for progress delivery, four in the uncertain-caption cases and two in
 the direct controls. Small synthetic samples do not imply a production rate.
 
-## Bot settings: natural requests vs discussion
+## Optional confirmation and administrator access
+
+GPT-6.3 Astra low, fresh Pi sessions, synthetic Lark messages, worker tool
+definitions with simulated execution. No live Lark, access changes or real
+publishing. One run per scenario and variant; not a reliability estimate.
+
+- With and without an optional confirmation tool, the model published the
+  requested version once when instructed to do so, asked for a missing
+  version, and respected both approval and cancellation after a requested
+  review. The card variant used a simulated button result; plain chat
+  waited for the user's next message. All four DM outcomes matched. This
+  does not establish sender identity in groups. Keep ordinary clarification
+  in chat and retain dedicated approvals where explicitly required.
+- With direct administrator access changes, the model selected the correct
+  operation once for each of a two-person grant, a single revocation, a
+  group grant and a group revocation. Translation, negation and explanation
+  caused no changes. Before target selection, excluded or mixed targets
+  led to clarification. Repeating those nine cases with explicit selection
+  and adding two incidental-mention revocations gave the intended changes
+  in eight cases and no writes in three. The real tool schema and resolver
+  ran against simulated chat data; no live accounts were used. Separate transport and controller tests check
+  real config writes, admission, non-admin rejection and push delivery.
+
+## Direct push-target changes
+
+Fourteen fresh GPT-6.3 Astra low conversations used the worker tool schema
+and a real controller with temporary configs and no live transport. Only
+management calls were executed; outbound tools were inert. Compare the
+chosen operations, saved target and final answer, not exact phrasing.
+
+- Seven requests set or replaced the destination, stopped pushes here,
+  or cleared the project destination. This included a conditional query
+  followed by a stop, and two English instructions. All seven applied the
+  intended change without requesting confirmation.
+- Stopping here with a target elsewhere failed without clearing it. A
+  different named chat could not be set from here. An undecided destination,
+  a discussion, a quotation, a negation and a one-off send did not change
+  the target. No claim is made about actual outbound message delivery.
+
+One sample each, not a reliability estimate. Separate integration tests
+check delivery through a fake SDK, no confirmation callbacks, persistence,
+sender and chat binding, stale settings and admin changes.
+
+## Earlier bot settings comparison (before direct access changes)
 
 Nine fresh synthetic group conversations, GPT-6.3 Astra low, Codemode only.
 The real worker exposed Lark operations alongside an inert peer tool. A local
@@ -81,5 +139,5 @@ other outbound action, and no claim of a change after cancellation.
   revocation and requesting a one-off report proposed no changes (3/3).
 
 15 model responses, estimated $0.146. These are routing examples, not an
-accuracy estimate. The offline event and card tests in `test/lark.test.ts`
+accuracy estimate. The offline event and controller tests in `test/lark.test.ts`
 check actual permissions, configuration and delivery using a fake transport.

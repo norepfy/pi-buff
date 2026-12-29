@@ -52,7 +52,7 @@ export function archiveDelivered(key: string) {
 
 function read(key: string, archived = false) {
   const data = state.read(key) ?? (archived && state.archived(key));
-  if (!data) throw Error('receipt_unavailable');
+  if (!data) throw Error(!archived && state.archived(key)?.delivered ? 'already_collected' : 'receipt_unavailable');
   if (typeof data.receipt !== 'string' || digest(data.receipt) !== key ||
       (data.receipt.split('.')[1] === 'pi' && !data.pi)) throw Error('receipt_damaged');
   return data;

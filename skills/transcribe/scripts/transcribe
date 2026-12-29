@@ -32,7 +32,7 @@ from pathlib import Path
 
 PROVIDER_URL = (
     "https://raw.githubusercontent.com/xifan2333/vinput-registry/"
-    "main/resources/providers/doubaoime/streaming/entry.py"
+    "dea73d6af8db5acc35d8e1afc7610f6943ba6eff/resources/providers/doubaoime/streaming/entry.py"
 )
 PROVIDER_SHA256 = "25aa69c4aaa2c495392a8172cf78fb45deaf4155c257183dc6c7bb18334aacdd"
 DEFAULT_PROVIDER_PATH = Path.home() / ".cache/my-skills/doubaoime-streaming-entry.py"

@@ -34,14 +34,18 @@ if (process.argv[2] === "--child") {
         content: message.text, display: true }) + "\n");
       send({ type: "accepted", id: message.id });
       if (message.text.startsWith("MANAGE ")) {
-        // Test protocol: issue the supplied operations sequentially on one live IPC delivery.
+        // A step can issue concurrent proposals on the same live IPC delivery.
         void (async () => {
           const results = [];
-          for (const operation of message.text.split(" ").slice(1)) {
-            const id = message.id + ":" + results.length;
-            const response = new Promise(resolve => socket.once("response:" + id, resolve));
-            send({ type: "request", id, deliveryId: message.id, action: "manage", operation });
-            results.push(await response);
+          for (const step of message.text.split(" ").slice(1)) {
+            results.push(...await Promise.all(step.split("+").map((call, i) => {
+              const [operation, ...targets] = call.split(",");
+              const id = message.id + ":" + (results.length + i);
+              const response = new Promise(resolve => socket.once("response:" + id, resolve));
+              send({ type: "request", id, deliveryId: message.id, action: "manage", operation,
+                targets: targets.length ? targets : undefined });
+              return response;
+            })));
           }
           send({ type: "release", id: message.id });
           send({ type: "done", text: JSON.stringify(results) });
@@ -49,9 +53,10 @@ if (process.argv[2] === "--child") {
         continue;
       }
       if (message.text === "MANAGE") {
-        const request = { type: "request", action: "manage", operation: "deny-user", senderId: "ou_forged",
+        const request = { type: "request", action: "manage", operation: "deny-user", targets: ["@_user_2"], senderId: "ou_forged",
           chatId: "oc_wrong", management: { mentionedUsers: ["ou_wrong"] } };
         send({ ...request, id: "unknown", deliveryId: "wrong" });
+        send({ ...request, id: "bad-target", deliveryId: message.id, targets: ["@_user_999"] });
         send({ ...request, id: "real", deliveryId: message.id });
         send({ ...request, id: "duplicate", deliveryId: message.id });
         send({ type: "release", id: message.id });
@@ -173,7 +178,18 @@ if (process.argv[2] === "--child") {
       assert.equal(command[0], process.execPath);
       assert.equal(path.basename(command[1]), "launch-worker.cjs");
       record({ action: "run", pane: args[0], args: JSON.parse(fs.readFileSync(command[2], "utf8")).args });
-      const child = spawn(process.execPath, [__filename, "--child", command[2]], { detached: true, stdio: "ignore" });
+      const cfg = JSON.parse(fs.readFileSync(command[2], "utf8"));
+      const env = { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: root,
+        ...Object.fromEntries(Object.entries(cfg.env).filter(([key]) => key.startsWith("PI_LARK_"))) };
+      // The fake pane has no terminal. Keep RPC input open until the controller
+      // closes the worker socket, and reject any accidental external API request.
+      const offline = `import {PassThrough} from "node:stream";
+        Object.defineProperty(process, "stdin", {value: new PassThrough()});
+        Object.defineProperty(globalThis, "fetch", {get: () => () => {throw Error("offline test")}, set() {}});`;
+      const child = process.env.TEST_OFFLINE_PI === "1"
+        ? spawn(process.execPath, ["--import=data:text/javascript," + encodeURIComponent(offline), cfg.cli, "--offline", "--mode", "rpc", "-ne", ...cfg.args],
+          { env, cwd: root, detached: true, stdio: ["ignore", fs.openSync(path.join(root, "offline.log"), "a"), fs.openSync(path.join(root, "offline.log"), "a")] })
+        : spawn(process.execPath, [__filename, "--child", command[2]], { detached: true, stdio: "ignore" });
       child.unref();
       fs.writeFileSync(file(args[0]), JSON.stringify({ ...saved, pid: child.pid }));
     }

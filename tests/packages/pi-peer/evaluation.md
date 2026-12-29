@@ -2,6 +2,41 @@
 
 Development result log for parent `tests/packages/pi-peer`.
 
+## Direct versus reviewed answers in a managed chat
+
+Using the interop fixture in `tests/packages/pi-lark/test/interop.test.mjs`, replace the requesting session's scripted provider with openai-codex/gpt-6.3-astra (low), keeping peers deterministic and external chat simulated. No live bot or user settings. Submit only natural-language requests. Count actual requester model invocations including initial dispatch and tool continuations. Seconds below run from the end of dispatch through the last reply, including scripted polls and model inference, not real peer/network latency. Small samples, not performance guarantees.
+
+| Request | Before (b0d53b5b) | All via model | Direct + grouped review |
+| --- | --- | --- | --- |
+| Forward release notes verbatim, 100 bytes | 2 / 0.16s | 3 / 3.93s | 2 / 0.16s |
+| Forward all checklist lines verbatim, 15,192 bytes | 2 / 0.16s | 3 / 122.59s | 2 / 0.16s |
+| Check build, total and failures; request missing counts | 5 / 8.78s | 5 / 12.99s | 5 / 9.82s |
+| One release decision from three staggered answers | 5 / 11.24s | 5 / 10.07s | 3 / 6.02s |
+
+Compare the concatenated returned parts after the initial status card: both verbatim fixtures matched byte for byte on all paths. Intermediate wording once chose review even for a long copy (122s, exact); after clarifying default delivery the two long samples both used direct delivery. The model still chooses; this is not an intent classifier. For verification the peer first supplied only B17 and a pass claim, then 42 tests / 0 failures on follow-up. All three paths continued without another user message.
+
+Ask concurrently for build, test and rollback, then release beta (202 tests, 2 failures), alpha (rc.73), gamma (v6.8) separately. The original and forced-review paths both delivered two spurious missing-reply notices before the correct no-go decision. Suppressing silent intermediate returns in a scratch variant avoided those notices once, but still took five calls and left unused routes. Joining reviews by live input produced one decision and no premature reports in both trials (3 calls, 6.02s and 5.18s); forced review with the same join also took three calls. No duplicate finals or user follow-ups on the three main paths. Initial progress cards are separate from final answers; an empty model response can leave a no-text card.
+
+Direct-only failed both processing tasks: the incomplete B17 answer was forwarded without a follow-up, and three raw reports arrived instead of a decision. Without explicitly reserving the return before a scheduled background check, the later wake could not continue the thread (scripted negative control). Ordinary verification used no wake or reservation. Offline regression tests cover three answers followed by a further question, waking on a non-leading thread, interleaved independent inputs, stop and revocation. Eleven independent direct replies are a separate retention test, not evidence of aggregation.
+
+The first grouped prototype failed three further controls: only one participant could be questioned again (both sequential and concurrent attempts failed), and an interrupted participant stranded its peers. The revised version passes all three. In a fresh live sample two incomplete reports prompted one follow-up to each original thread. The only final report correctly combined 33 + 41 cases and 0 + 2 failures (5 requester calls). Another three-way run sought extra build evidence not supplied by the fixed fixture and remained pending, not counted as a delivered answer. With follow-up responses available, the repeat produced a single no-go conclusion on the initial three results. This tests delivery and tool choice, not a guarantee that a model will always request the same evidence.
+
+## Routed corrections (synthetic replay)
+
+GPT-6.3 Astra low, one fresh Pi print-mode decision per input, no action
+tools or real contacts. Start with review only, then allow edits and a
+second review but no release. Also reverse the change and put it in a
+quote or a result. Used the real Turns envelope and checkpoint renderer;
+replayed the active peer system guidance with the peer samples.
+
+Labeling a correction only as a routed instruction lost to the older
+local instruction in both directions. Guidance in the incoming text alone
+also missed the live case. With the same user priority in history and
+the entrance rule in system context, all seven decisions matched: direct,
+live peer, archived peer and archived chat allowed editing; reversal,
+quotation and result-only cases did not. None allowed release. Small
+decision probe, not an end-to-end chat or a reliability estimate.
+
 ## Admin DM: direct messaging
 
 The user chooses whom to trust. A name selects its current holder at send

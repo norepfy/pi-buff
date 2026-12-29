@@ -26,6 +26,8 @@ Run `npx pibuff` or `bunx pibuff` in your project (requires Node.js 22.20+ and G
 > [!IMPORTANT]
 > Project extension changes pass `--approve` to Pi, trusting project files for that command. Use trusted projects only. Read the [pi-browse trust boundary](https://github.com/norepfy/pi-browse#readme) before connecting signed-in Chrome.
 >
+> The examples below use Git versions. The npm releases of Peer 0.9.1, Lark 0.10.1, Wake 0.5.2, Codex 0.2.15 and Compact 0.2.10 predate the new reply routing, job handoff, Codex actions and history changes. Check the installation source, not just the version number.
+>
 > If you install the same extension globally and in a trusted project, use the same source for both. Mixing npm and Git can register commands twice and make their usual names unavailable on Pi 1.10.0 and 1.12.0.
 
 Install the components in the diagram (Pi 1.10+, Python 3.8+). Omit any you don’t need:
@@ -83,7 +85,7 @@ Single skill: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skil
 
 ## Example: check Codex in Lark without a model
 
-Load both extensions in the same trusted project and listener Pi session. Log in to **openai-codex**, run local `/codex` and copy the 16 characters after `Account #`. In the project's `.pi/lark/config.json`, merge the following into the existing commands. Replace both placeholders: use the **account owner's** Open ID for this app and the local fingerprint. The owner must already have DM access. A bot admin isn't automatically the Codex owner. Never put a token here.
+The quick start omits `pi-codex`. Add it with `npx pibuff --package pi-codex`, then load it alongside `pi-lark` in the same trusted project and listener Pi session. Log in to **openai-codex**, run local `/codex` and copy the 16 characters after `Account #`. In the project's `.pi/lark/config.json`, merge the following into the existing commands. Replace both placeholders: use the **account owner's** Open ID for this app and the local fingerprint. The owner must already have DM access. A bot admin isn't automatically the Codex owner. Never put a token here.
 
 ```json
 {
@@ -113,7 +115,9 @@ In the owner's DM use `/help`, `/codex help`, `/codex` or `/codex credits`. `/co
 
 ## How updates reach Lark
 
-The Lark session sends your request to `super` through `pi-peer`. Every hour, `pi-wake` wakes `super` to report on the same thread. The Lark session sends that update to the original chat with `lark_reply`. Task completion can also wake `super` to collect results, but the notification itself is not forwarded.
+In the example above, you ask for hourly updates. The bot passes that request to `super` through `pi-peer`. With a timer set and Pi running, `pi-wake` can wake `super` to report progress on the original thread. The bot can then send the update to the original chat with `lark_reply`. Progress does not close the request. If you ask for only the final result, no periodic report is required.
+
+A notification is not proof of success or permission to send. To contact someone after a job, reserve that contact while the request is live. Each reservation is single-use and requires the original access to remain valid. Catching up on missed events does not restore old permissions.
 
 <a name="session-entry"></a>
 <details>

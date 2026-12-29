@@ -22,6 +22,7 @@ before(async () => {
     const { default: register } = await import(`../../packages/pi-${entry}/index.ts`);
     await register({
       registerCommand(name, command) { commands.push({ name, ...command }); },
+      events: { on: () => noop },
       registerTool: noop, registerMessageRenderer: noop, registerFlag: noop, getFlag: noop,
       on(event, handler) {
         if (entry === "peer/extensions") peerEvents[event] = handler;

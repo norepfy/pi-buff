@@ -26,6 +26,8 @@
 > [!IMPORTANT]
 > 项目级扩展操作会传入 `--approve`，在本次命令中信任项目文件。仅在可信项目中操作。连接已登录 Chrome 前，先读 [pi-browse 信任边界](https://github.com/norepfy/pi-browse#readme)。
 >
+> 下文示例使用 Git 版。npm 上的 Peer 0.9.1、Lark 0.10.1、Wake 0.5.2、Codex 0.2.15 和 Compact 0.2.10 还没有本次新增的回信控制、任务联动、Codex 命令和历史保留改进。请核对安装来源，不能只看版本号。
+>
 > 同一扩展在全局和可信项目里都要安装时，请使用相同来源。实测 Pi 1.10.0 和 1.12.0 混用 npm 和 Git 时会重复注册命令，导致原命令名不可用。
 
 安装图中组件（Pi 1.10+、Python 3.8+）。只需部分功能时可删减对应名称：
@@ -83,7 +85,7 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 ## 组合示例：不经过模型，在飞书查 Codex 额度
 
-在同一受信项目、同一监听机器人的 Pi 会话加载两个扩展。登录 **openai-codex** 后在本机执行 `/codex`，复制 `Account #` 后的 16 位指纹。把下例的命令合并到项目 `.pi/lark/config.json` 的 `commands` 中。替换两处占位符：`ownerId` 填 **Codex 账号本人在这个应用下的 Open ID**，`account` 填本机指纹。本人还须已有私聊权限；机器人管理员不自动等于账号本人。不要填写令牌。
+快速开始没有安装 `pi-codex`。先用 `npx pibuff --package pi-codex` 补装，再在同一受信项目、同一监听机器人的 Pi 会话加载 `pi-codex` 和 `pi-lark`。登录 **openai-codex** 后在本机执行 `/codex`，复制 `Account #` 后的 16 位指纹。把下例的命令合并到项目 `.pi/lark/config.json` 的 `commands` 中。替换两处占位符：`ownerId` 填 **Codex 账号本人在这个应用下的 Open ID**，`account` 填本机指纹。本人还须已有私聊权限；机器人管理员不自动等于账号本人。不要填写令牌。
 
 ```json
 {
@@ -113,7 +115,9 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 ## 进展如何回到飞书
 
-飞书会话通过 `pi-peer` 把请求交给 `super`。`pi-wake` 每小时唤醒 `super`，它在原话题回报进展。飞书会话再用 `lark_reply` 把这份汇报发回原聊天。子任务完成也能唤醒 `super` 查收结果，但通知本身不会转发给用户。
+上例中，你要求每小时汇报。机器人通过 `pi-peer` 把请求交给 `super`。设置定时器后，Pi 运行期间，`pi-wake` 可以按时唤醒 `super`，让它在原话题报告进展。机器人可以再用 `lark_reply` 发回原聊天。进度不结束原请求；如果你只要最终结果，就不必定时汇报。
+
+通知不能证明任务成功，也不授予发送权限。若要等任务结束再联系人，需在处理请求时提前预留。每次预留只能联系一次，且原授权仍须有效。补收离线期间的事件不会恢复旧权限。
 
 <a name="session-entry"></a>
 <details>

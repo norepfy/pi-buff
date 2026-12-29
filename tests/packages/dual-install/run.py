@@ -16,6 +16,13 @@ NAMES = "browse codex compact footer lark peer search wake".split()
 NODE = Path(shutil.which("node")).resolve()
 BASE = Path(sys.argv[1]).resolve(strict=True)
 SDKS = {"1.10.0": "110", "1.12.0": "112"}
+# Optional diagnostic, never a substitute for the full release gate.
+if len(sys.argv) == 2:
+    mixed_only = None
+elif len(sys.argv) == 4 and sys.argv[2] == "--mixed-only" and sys.argv[3] in NAMES:
+    mixed_only = sys.argv[3]
+else:
+    sys.exit("Usage: run.py SDK_ROOT [--mixed-only PACKAGE_SUFFIX]")
 
 
 def offline():
@@ -74,6 +81,8 @@ def run(case):
             specs = []
             if source:
                 for name, data in packages.items():
+                    if mixed_only and scope == "G" and name != mixed_only:
+                        continue
                     spec = data[source]
                     specs.append(spec)
                     cache = "npm/node_modules" if source == "npm" else "git"
@@ -114,6 +123,9 @@ cases = [(version, g, p, trust)
          for version in SDKS
          for g in (None, "npm", "git") for p in (None, "npm", "git") if g or p
          for trust in (["untrusted", "trusted", "direct"] if g and p else ["untrusted", "trusted"])]
+if mixed_only:
+    # Keep the project stack constant; add just one cross-source global copy.
+    cases = [case for case in cases if case[2] and case[1] != case[2] and case[3] == "trusted"]
 with TemporaryDirectory(dir="/tmp", prefix="pi-src-") as tmp:
     fixture = Path(tmp)
     packages = snapshot(fixture)
@@ -189,6 +201,8 @@ for result in rows:
         entry["observation"] = ref("observations", obs)
         result["phases"][phase] = entry
 header = {"node": "22.24.0", "packages": packages, "failedPhases": failed, "incompleteCases": incomplete}
+if mixed_only:
+    header["mixedOnly"] = mixed_only
 print(json.dumps(header, indent=2)[:-2], end="")
 for name, entries in {"rows": rows, **tables}.items():
     print(',\n  "' + name + '": [')

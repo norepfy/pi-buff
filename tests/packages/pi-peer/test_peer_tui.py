@@ -578,7 +578,13 @@ else:
             deferred = receive("defer")
             self.assertEqual(deferred["deliveryId"], key)
             remote.wait(done)
-            self.assertIn("B", receive("done")["text"])
+            # Only the model's answer goes to chat. The delivery receipt
+            # (including the resolved contact) belongs in its tool result.
+            self.assertEqual(receive("done")["text"], done)
+            receipts = [r["messages"][-1]["content"] for r in self.requests
+                        if r["messages"][-1].get("tool_call_id") == "call-" + key]
+            self.assertEqual(len(receipts), 1)
+            self.assertIn("→ B · ask", str(receipts[0]))
             receive("release")
             result = receive("request")
             self.assertEqual((result["action"], result["token"], result["text"]),

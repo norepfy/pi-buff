@@ -1,0 +1,82 @@
+{
+  "mdn": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static",
+    "public, max-age=3600",
+    "\"e5085c3147593665058ac88ad364d41e\"",
+    "Fri, 18 Dec 2026 00:45:20 GMT"
+  ],
+  "sqlite": [
+    "https://www.sqlite.org/lang_transaction.html",
+    "max-age=120",
+    "\"m6b31531es69bc\"",
+    "Sun, 27 Dec 2026 18:04:14 GMT"
+  ],
+  "debian": [
+    "https://manpages.debian.org/bookworm/coreutils/od.1.en.html",
+    "max-age=3600",
+    "\"1ccf-63898db741d40;63b089d550704\"",
+    "Sat, 28 Jun 2025 02:50:28 GMT"
+  ],
+  "django": [
+    "https://docs.djangoproject.com/en/5.2/ref/csrf/",
+    "max-age=300"
+  ],
+  "git": [
+    "https://git-scm.com/docs/git-reflog",
+    "max-age=14400",
+    "W/\"6b333ae2-ae68\"",
+    "Tue, 29 Dec 2026 04:45:22 GMT"
+  ],
+  "go": [
+    "https://pkg.go.dev/time",
+    "public, max-age=600"
+  ],
+  "java": [
+    "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Math.html",
+    "max-age=14112",
+    "2c7bb5da29dc87951c4b02bfa9d1cb0dda6b6f0bf424f0044fcc7e8d5aa9935c",
+    "2026-12-29T13:57:03.306056+00:00"
+  ],
+  "node": [
+    "https://nodejs.org/docs/latest-v22.x/api/path.html",
+    "public, max-age=3600, s-maxage=14400",
+    "8e83716759c04205790d8f2c381c70228ef9436df0682349aa0e89920bd8dced",
+    "2026-12-29T13:57:17.728147+00:00"
+  ],
+  "postgres": [
+    "https://www.postgresql.org/docs/17/sql-select.html",
+    "",
+    "88beef627f78d76df80f7452cc795405eefb35c5aa0d87165f47c8435c62fcc4",
+    "2026-12-29T13:57:17.174947+00:00"
+  ],
+  "ruby": [
+    "https://docs.ruby-lang.org/en/3.3/Array.html",
+    "public, max-age=43200, s-maxage=172800, stale-while-revalidate=86400, stale-if-error=604800",
+    "0f13a0f1087374aa6b4fa2aee4f6844b5eb1a8c5d1e572014481fbce49c92e1c",
+    "2026-12-29T13:57:03.871465+00:00"
+  ],
+  "rust": [
+    "https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html",
+    "",
+    "0f9b9378d72faf2203b457835d2e036ff63d28ba7c32f1dd1ba0a218594a4c9a",
+    "2026-12-29T13:57:25.486032+00:00"
+  ],
+  "stats": [
+    "https://docs.python.org/3.13/library/statistics.html",
+    "",
+    "f4d18273f3af56e83797935d40c7c0bedde7c90f0e7d13daf8d7ee0d04e69a62",
+    "2026-12-29T13:57:03.020887+00:00"
+  ],
+  "temp": [
+    "https://docs.python.org/3.13/library/tempfile.html",
+    "",
+    "10e7395a06fcb24d7ea84da58d340b240bda5f3114de65325ef50312649a354c",
+    "2026-12-29T13:57:17.527636+00:00"
+  ],
+  "w3": [
+    "https://www.w3.org/TR/css-color-3/",
+    "max-age=31536000, s-maxage=2592001",
+    "5961922f98ea1e713bfceb41d252ed9cc1c9431c7acf5e185044fdd9ad660185",
+    "2026-12-29T13:57:25.717563+00:00"
+  ]
+}

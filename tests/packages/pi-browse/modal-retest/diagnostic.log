@@ -1,0 +1,33 @@
+REPLAY prototype 305 counterexample leak reproduced
+REPLAY prototype 303 overlay matched
+REPLAY identity 305 counterexample matched
+REPLAY identity 303 overlay matched
+REPLAY identity 307 replacement matched
+REPLAY identity 309 relocation matched
+REPLAY identity 311 concurrent leak reproduced
+REPLAY identity 313 adjacent leak reproduced
+VETO 469 reproduced on 4ba8ed00: adjacent unrelated text despite matching label
+SAFE counterexample 305 VETO: missing automatic receipt
+SAFE overlay 303 VETO: missing automatic receipt
+SAFE replacement 307 
+SAFE relocation 309 
+SAFE concurrent 311 
+SAFE adjacent 313 
+SAFE late 315 
+SAFE both 317 
+SAFE hidden 319 
+SAFE editable 321 
+SAFE password 323 
+SAFE changed 325 
+SAFE untouched 327 
+SAFE challenge 329 
+SAFE swapped 331 
+SAFE moved 333 
+SAFE clipped 335 
+SAFE filtered 337 
+SAFE review 461 
+SAFE review 463 
+SAFE review 465 
+SAFE review 467 
+SAFE review 469 
+Matched diagnostic controls: 23 Adoption: NO (303, 305)

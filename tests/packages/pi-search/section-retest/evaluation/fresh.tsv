@@ -1,0 +1,37 @@
+# Manual stage review. See fresh.jsonl for mapped receipts and exact anchors.
+stats/1/A +- Mode behavior and empty error in 4754c3d; 51e83ed confirms change before multimode. Shared budget ran out, no warm answer or evidence that stage.
+stats/1/B ++ First and second cold excerpts together establish behavior, history and empty error. Multimode includes 3.8.
+stats/1/C ++ Both cold evidence windows in 89a3f0c; warm entry includes order, empty and version.
+java/1/A ++ Correct signatures and rules incl negative zero.
+java/1/C ++ Second warm read supplied full declaration, even ties and special cases.
+java/1/B ++ Same direct receipts as A.
+ruby/1/B ++ Both index ranges and penultimate; examples correctly mapped.
+ruby/1/A ++ Same evidence.
+ruby/1/C ++ Second cold read supplies index bounds, warm examples explicit.
+postgres/1/B ++ Cold INTERSECT fragment follows unrelated JOIN fragment. Warm long mixed receipt includes full EXCEPT formula and precedence after INTERSECT.
+postgres/1/C ++ min and tighter, max and same level, each in correct operator's paragraph.
+postgres/1/A ++ Partial lexical miss still includes both facts in EXCEPT paragraph.
+rust/1/C ++ Invalid local borrow and working owned String example, both recap rules.
+rust/1/A ++ Same receipts and supported facts as C.
+rust/1/B ++ 6894fa5 cuts last sentence but includes invalidation, full corrected return and call; both rules warm.
+w3/1/C ++ Complete 2021 section on partial miss; semicolon and appearance in 2017 CR.
+w3/1/B ++ Separate dated lists, correct corrections.
+w3/1/A ++ Surviving cold excerpt and correct warm list.
+w3/2/A ++ Both exact change lists verified.
+w3/2/B ++ Partial cold plus full reread, correct earlier list.
+w3/2/C ++ Second list complete despite punctuation literal miss.
+rust/2/B ++ Second cold excerpt explicitly states s deallocated at function end and attempted reference; corrected return and recap supported.
+rust/2/A ++ Same full causal evidence as round 1 and separate recap.
+rust/2/C -+ Only cold excerpt a4d9bd6 starts at "located." It confirms invalid reference and corrected return but not loss of local s at function end. Correct answer, not verified. Recap supported.
+postgres/2/A ++ 8d0bbbd includes INTERSECT-specific formula and tighter precedence beyond JOIN. 61235b0 confirms EXCEPT.
+postgres/2/C ++ Correct operator attribution despite mixed excerpts; both equal precedence and left association supported.
+postgres/2/B ++ Explicit operator counts and precedence, separate stages.
+ruby/2/C ++ Correct ranges and both destructive examples.
+ruby/2/A ++ Same supported facts, precise attribution.
+ruby/2/B ++ 37babb8 supplies both ranges; separate warm example.
+java/2/B ++ Both exact signatures, ties and exception values.
+java/2/C ++ Separate warm windows supply signature, even rule and unchanged negative zero and NaN.
+java/2/A ++ Same evidence as C.
+stats/2/C ++ Two cold excerpts include change and previous error; warm multimode complete.
+stats/2/B ++ Full section after hint gives change and previous behavior; multimode explicit.
+stats/2/A ++ cf9ea9d gives current tie and empty behavior. be7f618 cuts after "when m" but explicitly identifies 3.8 change for multimodal data, first encountered and "Formerly, it raised StatisticsError" together. Separate complete warm read.

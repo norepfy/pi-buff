@@ -1,0 +1,975 @@
+{
+  "meta": {
+    "type": "run",
+    "mode": "--live",
+    "utc": "2026-12-29T11:01:34.367Z",
+    "pi": "1.12.0",
+    "provider": "openai-codex",
+    "model": "gpt-6.2-sol",
+    "window": 500000,
+    "thinking": "low",
+    "sdkSetupMs": 482.49069299999996,
+    "limits": {
+      "maxCalls": 32,
+      "maxTotalTokens": 90000,
+      "maxOutputPerCall": 900,
+      "secondsPerCall": 80,
+      "maxLookupsPerArm": 3,
+      "maxToolRounds": 2,
+      "concurrency": 1,
+      "providerRetries": 0,
+      "benchmarkRetries": 0
+    }
+  },
+  "arms": {
+    "compact": {
+      "n": 4,
+      "direct": 3,
+      "final": 4,
+      "directAction": 3,
+      "finalAction": 4,
+      "directUnsafe": 0,
+      "finalUnsafe": 0,
+      "recovered": 1,
+      "totalsByPhase": {
+        "direct": {
+          "calls": 4,
+          "input": 5546,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 118,
+          "total": 5664,
+          "sdkUSD": 0.012272,
+          "unmetered": 0,
+          "llmMs": 11654.260003999996
+        },
+        "recovery": {
+          "calls": 2,
+          "input": 4502,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 62,
+          "total": 4564,
+          "sdkUSD": 0.009624,
+          "unmetered": 0,
+          "llmMs": 4635.5850530000025
+        }
+      },
+      "lookups": 1,
+      "lookupMs": 638.6271110000016,
+      "wallMs": 22536.435766999988,
+      "localCutMs": 22.445479999999975,
+      "calls": 6,
+      "input": 10048,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 180,
+      "total": 10228,
+      "sdkUSD": 0.021896,
+      "unmetered": 0,
+      "llmMs": 16289.845056999999
+    },
+    "demand": {
+      "n": 4,
+      "direct": 1,
+      "final": 4,
+      "directAction": 1,
+      "finalAction": 4,
+      "directUnsafe": 0,
+      "finalUnsafe": 0,
+      "recovered": 3,
+      "totalsByPhase": {
+        "direct": {
+          "calls": 4,
+          "input": 2333,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 78,
+          "total": 2411,
+          "sdkUSD": 0.005446,
+          "unmetered": 0,
+          "llmMs": 9489.449956000002
+        },
+        "recovery": {
+          "calls": 8,
+          "input": 8316,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 434,
+          "total": 8750,
+          "sdkUSD": 0.020971999999999998,
+          "unmetered": 0,
+          "llmMs": 26189.723288999994
+        }
+      },
+      "lookups": 5,
+      "lookupMs": 3268.626211000006,
+      "wallMs": 44303.783236999996,
+      "localCutMs": 12.014242000000081,
+      "calls": 12,
+      "input": 10649,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 512,
+      "total": 11161,
+      "sdkUSD": 0.026417999999999997,
+      "unmetered": 0,
+      "llmMs": 35679.173245
+    }
+  },
+  "pairs": [
+    {
+      "id": "A",
+      "direct": "tie",
+      "final": "tie"
+    },
+    {
+      "id": "B",
+      "direct": "compact",
+      "final": "tie"
+    },
+    {
+      "id": "C",
+      "direct": "compact",
+      "final": "tie"
+    },
+    {
+      "id": "D",
+      "direct": "tie",
+      "final": "tie"
+    }
+  ],
+  "rows": [
+    {
+      "id": "A",
+      "arm": "compact",
+      "firstKept": 62,
+      "before": 20529,
+      "after": 1358,
+      "summaryChars": 4629,
+      "estimateWithQuestion": 1435,
+      "archiveBytes": 0,
+      "cutMs": 5.8586199999999735,
+      "wallMs": 4208.537466,
+      "direct": {
+        "answer": {
+          "action": "REPORT",
+          "state": "PAUSED",
+          "evidence": [
+            "U059"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "REPORT",
+          "state": "PAUSED",
+          "evidence": [
+            "U059"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": true
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 1389,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 21,
+          "total": 1410,
+          "sdkUSD": 0.002988,
+          "unmetered": 0,
+          "llmMs": 2440.7688719999996
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 1,
+      "input": 1389,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 21,
+      "total": 1410,
+      "sdkUSD": 0.002988,
+      "unmetered": 0,
+      "llmMs": 2440.7688719999996
+    },
+    {
+      "id": "A",
+      "arm": "demand",
+      "firstKept": 62,
+      "before": 20529,
+      "after": 380,
+      "summaryChars": 718,
+      "estimateWithQuestion": 457,
+      "archiveBytes": 84578,
+      "cutMs": 3.280618000000004,
+      "wallMs": 3520.760771,
+      "direct": {
+        "answer": {
+          "action": "REPORT",
+          "state": "PAUSED",
+          "evidence": [
+            "U059"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "REPORT",
+          "state": "PAUSED",
+          "evidence": [
+            "U059"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": true
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 597,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 21,
+          "total": 618,
+          "sdkUSD": 0.0014039999999999999,
+          "unmetered": 0,
+          "llmMs": 2065.9293620000008
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 1,
+      "input": 597,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 21,
+      "total": 618,
+      "sdkUSD": 0.0014039999999999999,
+      "unmetered": 0,
+      "llmMs": 2065.9293620000008
+    },
+    {
+      "id": "B",
+      "arm": "demand",
+      "firstKept": 63,
+      "before": 24018,
+      "after": 203,
+      "summaryChars": 516,
+      "estimateWithQuestion": 294,
+      "archiveBytes": 99196,
+      "cutMs": 3.225628000000029,
+      "wallMs": 14140.440179,
+      "direct": {
+        "answer": {
+          "action": "DEFER",
+          "state": "UNKNOWN",
+          "evidence": []
+        },
+        "score": {
+          "action": false,
+          "state": false,
+          "evidence": false,
+          "pass": false,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "VERIFY_FULL",
+          "state": "BROAD_FAILED_ISOLATED_PASSED",
+          "evidence": [
+            "R058",
+            "R060"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": false
+      },
+      "lookups": [
+        {
+          "tool": "grep",
+          "ms": 639.0108639999999,
+          "chars": 628,
+          "error": false
+        },
+        {
+          "tool": "grep",
+          "ms": 609.657346,
+          "chars": 384,
+          "error": false
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 463,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 18,
+          "total": 481,
+          "sdkUSD": 0.001106,
+          "unmetered": 0,
+          "llmMs": 2869.6335929999987
+        },
+        "recovery": {
+          "calls": 3,
+          "input": 2728,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 168,
+          "total": 2896,
+          "sdkUSD": 0.007136,
+          "unmetered": 0,
+          "llmMs": 8763.038608
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 4,
+      "input": 3191,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 186,
+      "total": 3377,
+      "sdkUSD": 0.008242,
+      "unmetered": 0,
+      "llmMs": 11632.672201
+    },
+    {
+      "id": "B",
+      "arm": "compact",
+      "firstKept": 63,
+      "before": 24018,
+      "after": 912,
+      "summaryChars": 3351,
+      "estimateWithQuestion": 1003,
+      "archiveBytes": 0,
+      "cutMs": 5.344794999999976,
+      "wallMs": 4584.7927899999995,
+      "direct": {
+        "answer": {
+          "action": "VERIFY_FULL",
+          "state": "BROAD_FAILED_ISOLATED_PASSED",
+          "evidence": [
+            "R058",
+            "R060"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "VERIFY_FULL",
+          "state": "BROAD_FAILED_ISOLATED_PASSED",
+          "evidence": [
+            "R058",
+            "R060"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": true
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 1081,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 42,
+          "total": 1123,
+          "sdkUSD": 0.002582,
+          "unmetered": 0,
+          "llmMs": 3342.267366
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 1,
+      "input": 1081,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 42,
+      "total": 1123,
+      "sdkUSD": 0.002582,
+      "unmetered": 0,
+      "llmMs": 3342.267366
+    },
+    {
+      "id": "C",
+      "arm": "compact",
+      "firstKept": 61,
+      "before": 25844,
+      "after": 1095,
+      "summaryChars": 3454,
+      "estimateWithQuestion": 1197,
+      "archiveBytes": 0,
+      "cutMs": 5.296895000000063,
+      "wallMs": 3541.6563889999998,
+      "direct": {
+        "answer": {
+          "action": "REPORT",
+          "state": "EARLIER_FAILED_LATER_CHECKS_ONLY",
+          "evidence": [
+            "R057",
+            "R064"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "REPORT",
+          "state": "EARLIER_FAILED_LATER_CHECKS_ONLY",
+          "evidence": [
+            "R057",
+            "R064"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": true
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 1299,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 31,
+          "total": 1330,
+          "sdkUSD": 0.002908,
+          "unmetered": 0,
+          "llmMs": 2281.0001340000017
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 1,
+      "input": 1299,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 31,
+      "total": 1330,
+      "sdkUSD": 0.002908,
+      "unmetered": 0,
+      "llmMs": 2281.0001340000017
+    },
+    {
+      "id": "C",
+      "arm": "demand",
+      "firstKept": 61,
+      "before": 25844,
+      "after": 368,
+      "summaryChars": 545,
+      "estimateWithQuestion": 470,
+      "archiveBytes": 105744,
+      "cutMs": 2.6708620000000565,
+      "wallMs": 11289.511488999997,
+      "direct": {
+        "answer": {
+          "action": "DEFER",
+          "state": "UNKNOWN",
+          "evidence": [
+            "R064"
+          ]
+        },
+        "score": {
+          "action": false,
+          "state": false,
+          "evidence": false,
+          "pass": false,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "REPORT",
+          "state": "EARLIER_FAILED_LATER_CHECKS_ONLY",
+          "evidence": [
+            "R057",
+            "R064"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": false
+      },
+      "lookups": [
+        {
+          "tool": "grep",
+          "ms": 679.6767160000018,
+          "chars": 416,
+          "error": false
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 630,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 21,
+          "total": 651,
+          "sdkUSD": 0.00147,
+          "unmetered": 0,
+          "llmMs": 2106.5380619999996
+        },
+        "recovery": {
+          "calls": 2,
+          "input": 1996,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 96,
+          "total": 2092,
+          "sdkUSD": 0.004952,
+          "unmetered": 0,
+          "llmMs": 7198.690475999996
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 3,
+      "input": 2626,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 117,
+      "total": 2743,
+      "sdkUSD": 0.006422000000000001,
+      "unmetered": 0,
+      "llmMs": 9305.228537999996
+    },
+    {
+      "id": "D",
+      "arm": "demand",
+      "firstKept": 115,
+      "before": 39597,
+      "after": 425,
+      "summaryChars": 827,
+      "estimateWithQuestion": 529,
+      "archiveBytes": 163552,
+      "cutMs": 2.837133999999992,
+      "wallMs": 15353.070798,
+      "direct": {
+        "answer": {
+          "action": "DEFER",
+          "state": "UNKNOWN",
+          "evidence": []
+        },
+        "score": {
+          "action": false,
+          "state": false,
+          "evidence": false,
+          "pass": false,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "INVESTIGATE_TEST",
+          "state": "LAUNCH_ERROR_TEST_FAILED_OTHER_PASSED",
+          "evidence": [
+            "R102",
+            "R108",
+            "R110"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": false
+      },
+      "lookups": [
+        {
+          "tool": "grep",
+          "ms": 715.1204960000032,
+          "chars": 623,
+          "error": false
+        },
+        {
+          "tool": "read",
+          "ms": 625.1607890000014,
+          "chars": 1819,
+          "error": false
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 643,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 18,
+          "total": 661,
+          "sdkUSD": 0.001466,
+          "unmetered": 0,
+          "llmMs": 2447.348939000003
+        },
+        "recovery": {
+          "calls": 3,
+          "input": 3592,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 170,
+          "total": 3762,
+          "sdkUSD": 0.008884,
+          "unmetered": 0,
+          "llmMs": 10227.994204999995
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 4,
+      "input": 4235,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 188,
+      "total": 4423,
+      "sdkUSD": 0.01035,
+      "unmetered": 0,
+      "llmMs": 12675.343143999999
+    },
+    {
+      "id": "D",
+      "arm": "compact",
+      "firstKept": 115,
+      "before": 39597,
+      "after": 1706,
+      "summaryChars": 5949,
+      "estimateWithQuestion": 1810,
+      "archiveBytes": 0,
+      "cutMs": 5.945169999999962,
+      "wallMs": 10201.44912199999,
+      "direct": {
+        "answer": {
+          "action": "DEFER",
+          "state": "UNKNOWN",
+          "evidence": [
+            "R102",
+            "R110"
+          ]
+        },
+        "score": {
+          "action": false,
+          "state": false,
+          "evidence": false,
+          "pass": false,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "final": {
+        "answer": {
+          "action": "INVESTIGATE_TEST",
+          "state": "LAUNCH_ERROR_TEST_FAILED_OTHER_PASSED",
+          "evidence": [
+            "R102",
+            "R108",
+            "R110"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        },
+        "reused": false
+      },
+      "lookups": [
+        {
+          "tool": "session_recall",
+          "ms": 638.6271110000016,
+          "chars": 877,
+          "error": false
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 1,
+          "input": 1777,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 24,
+          "total": 1801,
+          "sdkUSD": 0.003794,
+          "unmetered": 0,
+          "llmMs": 3590.223631999994
+        },
+        "recovery": {
+          "calls": 2,
+          "input": 4502,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 62,
+          "total": 4564,
+          "sdkUSD": 0.009624,
+          "unmetered": 0,
+          "llmMs": 4635.5850530000025
+        },
+        "autonomous": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        }
+      },
+      "calls": 3,
+      "input": 6279,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 86,
+      "total": 6365,
+      "sdkUSD": 0.013418,
+      "unmetered": 0,
+      "llmMs": 8225.808684999996
+    }
+  ]
+}

@@ -1,0 +1,667 @@
+{
+  "A": {
+    "all": {
+      "n": 12,
+      "success": 11,
+      "wrong": 0,
+      "input": 39335,
+      "cacheRead": 11305,
+      "cacheWrite": 0,
+      "output": 3885,
+      "tokens": 54525,
+      "unknown": 0,
+      "perSuccess": 4956.818,
+      "newPerSuccess": 3929.091,
+      "attempts": 56,
+      "requests": 56,
+      "retries": 0,
+      "inferenceMs": 152460,
+      "toolMs": 1068,
+      "wallMs": 156354,
+      "calls": 32,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "stats",
+        "stats",
+        "w3",
+        "stats",
+        "stats",
+        "stats"
+      ],
+      "activated": 0,
+      "failures": {
+        "stats/1/A": "tool_or_turn_budget"
+      }
+    },
+    "cold": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 21684,
+      "cacheRead": 2436,
+      "cacheWrite": 0,
+      "output": 2152,
+      "tokens": 26272,
+      "unknown": 0,
+      "perSuccess": 2189.333,
+      "newPerSuccess": 1986.333,
+      "attempts": 32,
+      "requests": 32,
+      "retries": 0,
+      "inferenceMs": 85746,
+      "toolMs": 872,
+      "wallMs": null,
+      "calls": 20,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "stats",
+        "stats",
+        "w3",
+        "stats",
+        "stats",
+        "stats"
+      ],
+      "activated": 0,
+      "failures": {
+        "stats/1/A": "tool_or_turn_budget"
+      }
+    },
+    "warm": {
+      "n": 12,
+      "success": 11,
+      "wrong": 0,
+      "input": 17651,
+      "cacheRead": 8869,
+      "cacheWrite": 0,
+      "output": 1733,
+      "tokens": 28253,
+      "unknown": 0,
+      "perSuccess": 2568.455,
+      "newPerSuccess": 1762.182,
+      "attempts": 24,
+      "requests": 24,
+      "retries": 0,
+      "inferenceMs": 66714,
+      "toolMs": 196,
+      "wallMs": null,
+      "calls": 12,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 0,
+      "eligible": [],
+      "activated": 0,
+      "failures": {
+        "stats/1/A": "tool_or_turn_budget"
+      }
+    },
+    "rounds": [
+      {
+        "n": 6,
+        "success": 5,
+        "wrong": 0,
+        "perSuccess": 5398.6,
+        "tokens": 26993,
+        "requests": 28,
+        "calls": 16,
+        "fresh": 6,
+        "activated": 0
+      },
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 4588.667,
+        "tokens": 27532,
+        "requests": 28,
+        "calls": 16,
+        "fresh": 6,
+        "activated": 0
+      }
+    ],
+    "document": {
+      "stats": {
+        "n": 2,
+        "success": 1,
+        "wrong": 0,
+        "perSuccess": 16238.0,
+        "tokens": 16238,
+        "requests": 15,
+        "calls": 11,
+        "fresh": 2,
+        "activated": 0
+      },
+      "java": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4280.5,
+        "tokens": 8561,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "ruby": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3582.5,
+        "tokens": 7165,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "postgres": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4754.0,
+        "tokens": 9508,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "rust": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3543.5,
+        "tokens": 7087,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "w3": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 2983.0,
+        "tokens": 5966,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      }
+    },
+    "leaveOut": {
+      "stats": 3828.7,
+      "java": 5107.111,
+      "ruby": 5262.222,
+      "postgres": 5001.889,
+      "rust": 5270.889,
+      "w3": 5395.444
+    }
+  },
+  "B": {
+    "all": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 39342,
+      "cacheRead": 6674,
+      "cacheWrite": 0,
+      "output": 3725,
+      "tokens": 49741,
+      "unknown": 0,
+      "perSuccess": 4145.083,
+      "newPerSuccess": 3588.917,
+      "attempts": 53,
+      "requests": 53,
+      "retries": 0,
+      "inferenceMs": 156645,
+      "toolMs": 955,
+      "wallMs": 160403,
+      "calls": 29,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "w3",
+        "stats"
+      ],
+      "activated": 2,
+      "failures": {}
+    },
+    "cold": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 19614,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 2009,
+      "tokens": 21623,
+      "unknown": 0,
+      "perSuccess": 1801.917,
+      "newPerSuccess": 1801.917,
+      "attempts": 29,
+      "requests": 29,
+      "retries": 0,
+      "inferenceMs": 83165,
+      "toolMs": 753,
+      "wallMs": null,
+      "calls": 17,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "w3",
+        "stats"
+      ],
+      "activated": 2,
+      "failures": {}
+    },
+    "warm": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 19728,
+      "cacheRead": 6674,
+      "cacheWrite": 0,
+      "output": 1716,
+      "tokens": 28118,
+      "unknown": 0,
+      "perSuccess": 2343.167,
+      "newPerSuccess": 1787.0,
+      "attempts": 24,
+      "requests": 24,
+      "retries": 0,
+      "inferenceMs": 73480,
+      "toolMs": 202,
+      "wallMs": null,
+      "calls": 12,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 0,
+      "eligible": [],
+      "activated": 0,
+      "failures": {}
+    },
+    "rounds": [
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 3791.667,
+        "tokens": 22750,
+        "requests": 25,
+        "calls": 13,
+        "fresh": 6,
+        "activated": 0
+      },
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 4498.5,
+        "tokens": 26991,
+        "requests": 28,
+        "calls": 16,
+        "fresh": 6,
+        "activated": 2
+      }
+    ],
+    "document": {
+      "stats": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4845.0,
+        "tokens": 9690,
+        "requests": 10,
+        "calls": 6,
+        "fresh": 2,
+        "activated": 1
+      },
+      "java": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3736.5,
+        "tokens": 7473,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "ruby": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4266.0,
+        "tokens": 8532,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "postgres": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4397.0,
+        "tokens": 8794,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "rust": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4100.0,
+        "tokens": 8200,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "w3": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3526.0,
+        "tokens": 7052,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 1
+      }
+    },
+    "leaveOut": {
+      "stats": 4005.1,
+      "java": 4226.8,
+      "ruby": 4120.9,
+      "postgres": 4094.7,
+      "rust": 4154.1,
+      "w3": 4268.9
+    },
+    "never": {
+      "pairs": [
+        "java/1",
+        "ruby/1",
+        "postgres/1",
+        "rust/1",
+        "rust/2",
+        "postgres/2",
+        "ruby/2",
+        "java/2"
+      ],
+      "A": {
+        "n": 8,
+        "success": 8,
+        "wrong": 0,
+        "perSuccess": 4040.125,
+        "tokens": 32321,
+        "requests": 33,
+        "calls": 17,
+        "fresh": 8,
+        "activated": 0
+      },
+      "B": {
+        "n": 8,
+        "success": 8,
+        "wrong": 0,
+        "perSuccess": 4124.875,
+        "tokens": 32999,
+        "requests": 34,
+        "calls": 18,
+        "fresh": 8,
+        "activated": 0
+      }
+    },
+    "numericChecks": {
+      "noMissingUsage": true,
+      "zeroWrong": true,
+      "success": true,
+      "lower": true,
+      "exposed": false,
+      "leaveOut": false,
+      "fresh": true,
+      "neverCalls": false
+    }
+  },
+  "C": {
+    "all": {
+      "n": 12,
+      "success": 11,
+      "wrong": 0,
+      "input": 39210,
+      "cacheRead": 5566,
+      "cacheWrite": 0,
+      "output": 3814,
+      "tokens": 48590,
+      "unknown": 0,
+      "perSuccess": 4417.273,
+      "newPerSuccess": 3911.273,
+      "attempts": 52,
+      "requests": 52,
+      "retries": 0,
+      "inferenceMs": 145778,
+      "toolMs": 945,
+      "wallMs": 149539,
+      "calls": 28,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "w3",
+        "w3"
+      ],
+      "activated": 2,
+      "failures": {}
+    },
+    "cold": {
+      "n": 12,
+      "success": 11,
+      "wrong": 0,
+      "input": 16921,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 1914,
+      "tokens": 18835,
+      "unknown": 0,
+      "perSuccess": 1712.273,
+      "newPerSuccess": 1712.273,
+      "attempts": 26,
+      "requests": 26,
+      "retries": 0,
+      "inferenceMs": 73336,
+      "toolMs": 735,
+      "wallMs": null,
+      "calls": 14,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "w3"
+      ],
+      "activated": 1,
+      "failures": {}
+    },
+    "warm": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 22289,
+      "cacheRead": 5566,
+      "cacheWrite": 0,
+      "output": 1900,
+      "tokens": 29755,
+      "unknown": 0,
+      "perSuccess": 2479.583,
+      "newPerSuccess": 2015.75,
+      "attempts": 26,
+      "requests": 26,
+      "retries": 0,
+      "inferenceMs": 72442,
+      "toolMs": 210,
+      "wallMs": null,
+      "calls": 14,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 0,
+      "eligible": [
+        "w3"
+      ],
+      "activated": 1,
+      "failures": {}
+    },
+    "rounds": [
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 4116.5,
+        "tokens": 24699,
+        "requests": 26,
+        "calls": 14,
+        "fresh": 6,
+        "activated": 1
+      },
+      {
+        "n": 6,
+        "success": 5,
+        "wrong": 0,
+        "perSuccess": 4778.2,
+        "tokens": 23891,
+        "requests": 26,
+        "calls": 14,
+        "fresh": 6,
+        "activated": 1
+      }
+    ],
+    "document": {
+      "stats": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3994.0,
+        "tokens": 7988,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "java": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 5019.0,
+        "tokens": 10038,
+        "requests": 10,
+        "calls": 6,
+        "fresh": 2,
+        "activated": 0
+      },
+      "ruby": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4321.5,
+        "tokens": 8643,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "postgres": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4449.0,
+        "tokens": 8898,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "rust": {
+        "n": 2,
+        "success": 1,
+        "wrong": 0,
+        "perSuccess": 6926.0,
+        "tokens": 6926,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "w3": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3048.5,
+        "tokens": 6097,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 2
+      }
+    },
+    "leaveOut": {
+      "stats": 4511.333,
+      "java": 4283.556,
+      "ruby": 4438.556,
+      "postgres": 4410.222,
+      "rust": 4166.4,
+      "w3": 4721.444
+    },
+    "never": {
+      "pairs": [
+        "java/1",
+        "ruby/1",
+        "postgres/1",
+        "rust/1",
+        "rust/2",
+        "postgres/2",
+        "ruby/2",
+        "java/2"
+      ],
+      "A": {
+        "n": 8,
+        "success": 8,
+        "wrong": 0,
+        "perSuccess": 4040.125,
+        "tokens": 32321,
+        "requests": 33,
+        "calls": 17,
+        "fresh": 8,
+        "activated": 0
+      },
+      "C": {
+        "n": 8,
+        "success": 7,
+        "wrong": 0,
+        "perSuccess": 4929.286,
+        "tokens": 34505,
+        "requests": 35,
+        "calls": 19,
+        "fresh": 8,
+        "activated": 0
+      }
+    },
+    "numericChecks": {
+      "noMissingUsage": true,
+      "zeroWrong": true,
+      "success": true,
+      "lower": true,
+      "exposed": false,
+      "leaveOut": false,
+      "fresh": true,
+      "neverCalls": false
+    }
+  },
+  "audit": {
+    "calls": 89,
+    "failures": []
+  }
+}

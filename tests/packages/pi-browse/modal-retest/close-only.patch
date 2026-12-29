@@ -1,0 +1,55 @@
+--- a/chrome/page.js
++++ b/chrome/page.js
+@@ -9,7 +9,7 @@
+   // Native controls share a small optional surface; narrow to a concrete
+   // element before mutation. Types disappear when Chrome serializes page().
+   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
+-   * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, overlay?:WeakRef<HTMLElement>, opening?:boolean, takeChange?:()=>HTMLDetailsElement|undefined, reveal?:{node:WeakRef<HTMLInputElement>,until:number}, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
++   * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, overlay?:WeakRef<HTMLElement>, opening?:boolean, closedPanel?:{panel:WeakRef<HTMLDialogElement>,until:number}, takeChange?:()=>HTMLDetailsElement|undefined, reveal?:{node:WeakRef<HTMLInputElement>,until:number}, recheck?:boolean, trustedEdit?:{seen:boolean,signal:AbortSignal}, partial?:{line:string, end:number}, fields:Control[]}} Entry
+    * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
+    * @typedef {{next:number, selections?:WeakMap<HTMLSelectElement,HTMLOptionElement|null>, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, upload?:{ticket:string,node:WeakRef<HTMLInputElement>,session:string,ref:string,changes:number,signal:AbortSignal}, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+   class PageError extends Error {}
+@@ -794,6 +794,17 @@
+       // prose from the exact newly opened panel. Do not inspect neighboring
+       // forms, publish its refs, or clear a covered opener's write barrier.
+       const entry = anchor && cmd.checkRef === ref && !needle && !offset ? nodes.get(anchor) : undefined;
++      // A hidden control cannot be inspected. Report only the observed
++      // transition of its own native modal; do not read background text,
++      // mint refs, infer an effect or clear the outstanding write check.
++      const closed = entry?.closedPanel;
++      if (entry) delete entry.closedPanel;
++      const dialog = closed?.panel.deref();
++      if (anchor && entry?.recheck && closed && Date.now() <= closed.until &&
++          dialog && connected(dialog) && dialog.contains(anchor) && !dialog.open &&
++          !visible(dialog) && !modal(document) && !covered && samePage())
++        return {text:"Modal closed. Outcome unknown; verify with see. Do not repeat.".slice(0,limit),
++          checked:false, stopped:false, complete:false};
+       const reveal = entry?.reveal;
+       if (entry) delete entry.reveal;
+       const field = reveal?.node.deref();
+@@ -1008,6 +1019,7 @@
+       return {text:"File selected; server upload not confirmed."};
+     }
+     if (op === "click" && (!cmd.trusted || cmd.phase === "armClick")) {
++      delete entry.closedPanel;
+       watchDisclosure(el,entry);
+       const field = adjacentInput(el,entry);
+       entry.reveal = field && !visible(field) ? {node:new WeakRef(field),until:Date.now()+1800} : undefined;
+@@ -1101,6 +1113,8 @@
+       const table = target && is(target,"table") ? target : null;
+       const number = nav && table && pageNumber(nav,table);
+       const rows = number && table && new WeakSet(table.rows);
++      const panel = el.ownerDocument === document ? modal(document) : undefined;
++      const inside = panel?.contains(el);
+       /** @param {MouseEvent} e */
+       const capture = e => { captureResult.event = e; };
+       el.addEventListener("click", capture, true);
+@@ -1110,6 +1124,8 @@
+       entry.recheck = true;
+       const { event } = captureResult;
+       if (!event) return { error: "Click not observed; check with see before retrying." };
++      if (panel && inside && !panel.open && connected(panel) && panel.contains(el))
++        entry.closedPanel = {panel:new WeakRef(panel),until:Date.now()+2500};
+       // Let queued microtasks update verification UI without waiting through navigation.
+       await Promise.resolve();
+       if (!el.isConnected) {

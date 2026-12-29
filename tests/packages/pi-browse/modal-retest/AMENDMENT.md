@@ -1,0 +1,3 @@
+# 2026-12-29 14:00 UTC — anchor only, before inference
+
+Per explicit user clarification after PLAN.sha256: ignore the anonymous anchor adaptation in PLAN.md; anchor.mjs remains hashed for the original freeze but unused. Import the original ../bench/fixture.mjs directly, unchanged, including its temporary local test cookie and 401 guard. Assert anonymous GET /desk returns 401 before seeding, count this setup probe separately outside task traffic. No personal, real, third-party or persisted credentials. No other scoring, tasks, budgets, seeds or ordering changes. Only the offline reproduction of the synthetic picker had started. No inference.

@@ -1,0 +1,37 @@
+v26.12.1
+Pi coding agent 1.12.0
+pi-search 0.2.0
+278cbcc552163ad30d649d239a9df1191bba962d
+@mozilla/readability 0.6.0
+linkedom 0.18.15
+ipaddr.js 2.5.0
+htmlparser2 10.1.0
+unpdf 3.1.0
+typebox 1.4.10
+css-select 7.0.0
+cssomnom 0.1.12
+html-escaper 3.0.3
+uhyphen 0.2.0
+boolbase 2.0.0
+css-what 8.1.0
+nth-check 3.0.1
+domhandler 6.0.1
+domutils 4.1.2
+domelementtype 3.0.0
+dom-serializer 3.2.0
+entities 9.0.0
+355a5df82794ec0d2b75a02dfc3176590dca5043326be79c3be3a7fcc7c90d22  packages/pi-search/index.ts
+df1dea172a37bea8213c0e8283e5874c35c7bae3fd98e033c5189ca4f71dfffb  packages/pi-search/src/page.mjs
+c2ba117669edec6c72cfa8d96f63c15b17e59871c79abe90b6b71a4c9a03d801  packages/pi-search/src/semantic.mjs
+71a6e6dd82218ad9360e628a5d743cc2a40a76911406e69dd6a683a4c1b1a9e8  packages/pi-search/src/cache.mjs
+790645e259530bc45d71b6ef17302d61456d8d9afa2e5e30d0d3cb80fef17a17  packages/pi-search/src/boundary.mjs
+03cf5be87478999f69d6e794b2e4a26f3a28a99d0be2125db3aa41bffac89e04  tests/packages/pi-search/section-abc/../heldout-current/worker.mjs
+bc8c83440e8ac7417f486ef2b3fa27cabf68db0d8b9ccae6037fb9a1fe21efa5  tests/packages/pi-search/section-abc/../heldout-current/cache-prototype.mjs
+9255dbb0f0a60469c07981b597f06a2cfe87f96716e6b29d7bd39c3b286dea21  tests/packages/pi-search/section-abc/arms.mjs
+084d76764ecb3307540c438e12b06560d217c77cc27abf74c8803c4cfcd45a29  tests/packages/pi-search/section-abc/clips.mjs
+6dda5cf812936829fa18daf31563eaf2450ece3edd8bda2749bb3f4b6f5062b7  tests/packages/pi-search/section-abc/compact.mjs
+11de76df03d2873b181dc6e101533f448e41de9046dba1a4c340dbec3786ef2b  tests/packages/pi-search/section-abc/probes.mjs
+680666ac90fe310e60857d86629ef5a9106e95fe39efdaa915aac5fa61d743c3  tests/packages/pi-search/section-abc/run.mjs
+63e986e4b0f99c70051cfbeb33da0b436e0962da3a7bd401650f84505ec5c194  tests/packages/pi-search/section-abc/stats.mjs
+29add25426f9767bca67df748b962cfcc39e1e60bff91379fb06dd125079290d  tests/packages/pi-search/section-abc/tasks.mjs
+d915344fdee83519db0933811ec4201205cb5b70d043eb32c45718f68c48bd8f  tests/packages/pi-search/section-abc/sources.json

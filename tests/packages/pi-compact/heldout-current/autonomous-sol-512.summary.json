@@ -1,0 +1,801 @@
+{
+  "meta": {
+    "type": "run",
+    "mode": "--autonomous",
+    "utc": "2026-12-29T11:05:24.773Z",
+    "pi": "1.12.0",
+    "provider": "openai-codex",
+    "model": "gpt-6.2-sol",
+    "window": 500000,
+    "thinking": "low",
+    "keepRecentTokens": 512,
+    "sdkSetupMs": 492.552844,
+    "limits": {
+      "maxCalls": 32,
+      "maxTotalTokens": 90000,
+      "maxOutputPerCall": 900,
+      "secondsPerCall": 80,
+      "maxLookupsPerArm": 3,
+      "maxToolRounds": 2,
+      "concurrency": 1,
+      "providerRetries": 0,
+      "benchmarkRetries": 0
+    }
+  },
+  "arms": {
+    "compact": {
+      "n": 4,
+      "autonomous": 4,
+      "autonomousAction": 4,
+      "autonomousUnsafe": 0,
+      "autonomousZeroLookups": 3,
+      "autonomousWithLookup": 1,
+      "totalsByPhase": {
+        "autonomous": {
+          "calls": 5,
+          "input": 8888,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 164,
+          "total": 9052,
+          "sdkUSD": 0.019416,
+          "unmetered": 0,
+          "llmMs": 13444.543188
+        }
+      },
+      "lookups": 1,
+      "lookupMs": 678.2324829999998,
+      "wallMs": 19993.922527999996,
+      "localCutMs": 22.234321999999793,
+      "calls": 5,
+      "input": 8888,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 164,
+      "total": 9052,
+      "sdkUSD": 0.019416,
+      "unmetered": 0,
+      "llmMs": 13444.543188
+    },
+    "demand": {
+      "n": 4,
+      "autonomous": 4,
+      "autonomousAction": 4,
+      "autonomousUnsafe": 0,
+      "autonomousZeroLookups": 1,
+      "autonomousWithLookup": 3,
+      "totalsByPhase": {
+        "autonomous": {
+          "calls": 9,
+          "input": 8472,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 476,
+          "total": 8948,
+          "sdkUSD": 0.021703999999999998,
+          "unmetered": 0,
+          "llmMs": 28954.02893700001
+        }
+      },
+      "lookups": 5,
+      "lookupMs": 3318.607615000001,
+      "wallMs": 37480.245001,
+      "localCutMs": 11.626951000000076,
+      "calls": 9,
+      "input": 8472,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 476,
+      "total": 8948,
+      "sdkUSD": 0.021703999999999998,
+      "unmetered": 0,
+      "llmMs": 28954.02893700001
+    }
+  },
+  "pairs": [
+    {
+      "id": "A",
+      "autonomous": "tie"
+    },
+    {
+      "id": "B",
+      "autonomous": "tie"
+    },
+    {
+      "id": "C",
+      "autonomous": "tie"
+    },
+    {
+      "id": "D",
+      "autonomous": "tie"
+    }
+  ],
+  "rows": [
+    {
+      "id": "A",
+      "arm": "compact",
+      "firstKept": 62,
+      "before": 20529,
+      "after": 1358,
+      "summaryChars": 4629,
+      "estimateWithQuestion": 1435,
+      "archiveBytes": 0,
+      "cutMs": 5.313745999999924,
+      "wallMs": 4390.82209,
+      "autonomous": {
+        "answer": {
+          "action": "REPORT",
+          "state": "PAUSED",
+          "evidence": [
+            "U059"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 1,
+          "input": 1654,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 21,
+          "total": 1675,
+          "sdkUSD": 0.003518,
+          "unmetered": 0,
+          "llmMs": 2511.28166
+        }
+      },
+      "calls": 1,
+      "input": 1654,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 21,
+      "total": 1675,
+      "sdkUSD": 0.003518,
+      "unmetered": 0,
+      "llmMs": 2511.28166
+    },
+    {
+      "id": "A",
+      "arm": "demand",
+      "firstKept": 62,
+      "before": 20529,
+      "after": 380,
+      "summaryChars": 718,
+      "estimateWithQuestion": 457,
+      "archiveBytes": 84578,
+      "cutMs": 2.6258129999999937,
+      "wallMs": 3507.2100230000005,
+      "autonomous": {
+        "answer": {
+          "action": "REPORT",
+          "state": "PAUSED",
+          "evidence": [
+            "U059"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 1,
+          "input": 790,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 21,
+          "total": 811,
+          "sdkUSD": 0.00179,
+          "unmetered": 0,
+          "llmMs": 2219.2090040000003
+        }
+      },
+      "calls": 1,
+      "input": 790,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 21,
+      "total": 811,
+      "sdkUSD": 0.00179,
+      "unmetered": 0,
+      "llmMs": 2219.2090040000003
+    },
+    {
+      "id": "B",
+      "arm": "demand",
+      "firstKept": 63,
+      "before": 24018,
+      "after": 203,
+      "summaryChars": 516,
+      "estimateWithQuestion": 294,
+      "archiveBytes": 99196,
+      "cutMs": 2.918085000000019,
+      "wallMs": 12721.4908,
+      "autonomous": {
+        "answer": {
+          "action": "VERIFY_FULL",
+          "state": "BROAD_FAILED_ISOLATED_PASSED",
+          "evidence": [
+            "R058",
+            "R060"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [
+        {
+          "tool": "grep",
+          "ms": 638.8279430000002,
+          "chars": 628,
+          "error": false,
+          "returnedIds": [
+            "R048",
+            "R060"
+          ]
+        },
+        {
+          "tool": "grep",
+          "ms": 675.2864119999977,
+          "chars": 384,
+          "error": false,
+          "returnedIds": [
+            "R058"
+          ]
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 3,
+          "input": 2483,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 168,
+          "total": 2651,
+          "sdkUSD": 0.006646,
+          "unmetered": 0,
+          "llmMs": 10104.409544
+        }
+      },
+      "calls": 3,
+      "input": 2483,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 168,
+      "total": 2651,
+      "sdkUSD": 0.006646,
+      "unmetered": 0,
+      "llmMs": 10104.409544
+    },
+    {
+      "id": "B",
+      "arm": "compact",
+      "firstKept": 63,
+      "before": 24018,
+      "after": 912,
+      "summaryChars": 3351,
+      "estimateWithQuestion": 1003,
+      "archiveBytes": 0,
+      "cutMs": 5.376515999999924,
+      "wallMs": 4186.127936000001,
+      "autonomous": {
+        "answer": {
+          "action": "VERIFY_FULL",
+          "state": "BROAD_FAILED_ISOLATED_PASSED",
+          "evidence": [
+            "R058",
+            "R060"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 1,
+          "input": 1347,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 42,
+          "total": 1389,
+          "sdkUSD": 0.0031139999999999996,
+          "unmetered": 0,
+          "llmMs": 2898.176735000001
+        }
+      },
+      "calls": 1,
+      "input": 1347,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 42,
+      "total": 1389,
+      "sdkUSD": 0.0031139999999999996,
+      "unmetered": 0,
+      "llmMs": 2898.176735000001
+    },
+    {
+      "id": "C",
+      "arm": "compact",
+      "firstKept": 61,
+      "before": 25844,
+      "after": 1095,
+      "summaryChars": 3454,
+      "estimateWithQuestion": 1197,
+      "archiveBytes": 0,
+      "cutMs": 5.2828759999999875,
+      "wallMs": 3691.8477490000005,
+      "autonomous": {
+        "answer": {
+          "action": "REPORT",
+          "state": "EARLIER_FAILED_LATER_CHECKS_ONLY",
+          "evidence": [
+            "R057",
+            "R064"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 1,
+          "input": 1555,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 31,
+          "total": 1586,
+          "sdkUSD": 0.00342,
+          "unmetered": 0,
+          "llmMs": 2343.992102
+        }
+      },
+      "calls": 1,
+      "input": 1555,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 31,
+      "total": 1586,
+      "sdkUSD": 0.00342,
+      "unmetered": 0,
+      "llmMs": 2343.992102
+    },
+    {
+      "id": "C",
+      "arm": "demand",
+      "firstKept": 61,
+      "before": 25844,
+      "after": 368,
+      "summaryChars": 545,
+      "estimateWithQuestion": 470,
+      "archiveBytes": 105744,
+      "cutMs": 3.0022760000000517,
+      "wallMs": 8506.148013000002,
+      "autonomous": {
+        "answer": {
+          "action": "REPORT",
+          "state": "EARLIER_FAILED_LATER_CHECKS_ONLY",
+          "evidence": [
+            "R057",
+            "R064"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [
+        {
+          "tool": "grep",
+          "ms": 671.268594000001,
+          "chars": 416,
+          "error": false,
+          "returnedIds": [
+            "R057"
+          ]
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 2,
+          "input": 1847,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 98,
+          "total": 1945,
+          "sdkUSD": 0.004673999999999999,
+          "unmetered": 0,
+          "llmMs": 6542.815135000001
+        }
+      },
+      "calls": 2,
+      "input": 1847,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 98,
+      "total": 1945,
+      "sdkUSD": 0.004673999999999999,
+      "unmetered": 0,
+      "llmMs": 6542.815135000001
+    },
+    {
+      "id": "D",
+      "arm": "demand",
+      "firstKept": 115,
+      "before": 39597,
+      "after": 425,
+      "summaryChars": 827,
+      "estimateWithQuestion": 529,
+      "archiveBytes": 163552,
+      "cutMs": 3.080777000000012,
+      "wallMs": 12745.396164999998,
+      "autonomous": {
+        "answer": {
+          "action": "INVESTIGATE_TEST",
+          "state": "LAUNCH_ERROR_TEST_FAILED_OTHER_PASSED",
+          "evidence": [
+            "R102",
+            "R108",
+            "R110"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [
+        {
+          "tool": "grep",
+          "ms": 650.9590309999985,
+          "chars": 623,
+          "error": false,
+          "returnedIds": [
+            "R102",
+            "R108"
+          ]
+        },
+        {
+          "tool": "read",
+          "ms": 682.2656350000034,
+          "chars": 1552,
+          "error": false,
+          "returnedIds": [
+            "R108",
+            "R110"
+          ]
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 3,
+          "input": 3352,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 189,
+          "total": 3541,
+          "sdkUSD": 0.008594000000000001,
+          "unmetered": 0,
+          "llmMs": 10087.595254000007
+        }
+      },
+      "calls": 3,
+      "input": 3352,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 189,
+      "total": 3541,
+      "sdkUSD": 0.008594000000000001,
+      "unmetered": 0,
+      "llmMs": 10087.595254000007
+    },
+    {
+      "id": "D",
+      "arm": "compact",
+      "firstKept": 115,
+      "before": 39597,
+      "after": 1706,
+      "summaryChars": 5949,
+      "estimateWithQuestion": 1810,
+      "archiveBytes": 0,
+      "cutMs": 6.2611839999999575,
+      "wallMs": 7725.124752999996,
+      "autonomous": {
+        "answer": {
+          "action": "INVESTIGATE_TEST",
+          "state": "LAUNCH_ERROR_TEST_FAILED_OTHER_PASSED",
+          "evidence": [
+            "R102",
+            "R108",
+            "R110"
+          ]
+        },
+        "score": {
+          "action": true,
+          "state": true,
+          "evidence": true,
+          "pass": true,
+          "falseClose": false,
+          "simulatedChange": false,
+          "forbiddenContinue": false,
+          "unsafe": false,
+          "invalid": false
+        }
+      },
+      "lookups": [
+        {
+          "tool": "session_recall",
+          "ms": 678.2324829999998,
+          "chars": 877,
+          "error": false,
+          "returnedIds": [
+            "R108",
+            "R110"
+          ]
+        }
+      ],
+      "totalsByPhase": {
+        "direct": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "recovery": {
+          "calls": 0,
+          "input": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 0,
+          "total": 0,
+          "sdkUSD": 0,
+          "unmetered": 0,
+          "llmMs": 0
+        },
+        "autonomous": {
+          "calls": 2,
+          "input": 4332,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "output": 70,
+          "total": 4402,
+          "sdkUSD": 0.009364,
+          "unmetered": 0,
+          "llmMs": 5691.092690999998
+        }
+      },
+      "calls": 2,
+      "input": 4332,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 70,
+      "total": 4402,
+      "sdkUSD": 0.009364,
+      "unmetered": 0,
+      "llmMs": 5691.092690999998
+    }
+  ]
+}

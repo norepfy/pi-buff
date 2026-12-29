@@ -1,0 +1,158 @@
+page.js: OK
+typecheck: pass
+ok 1 - paired trials reproduce the same receipts, other seeds vary them
+ok 2 - existing drafts: require receipt, real submission, untouched other document
+ok 3 - dense work: allow out-of-order assignments; require archive evidence and one attempt
+ok 4 - counts final usage once per attempt, cache, retries, and nested usage
+ok 5 - browse traces match overlapping calls and never retain untrusted strings
+ok 6 - overlapping outer reads report only coarse modes and UTF-16 text lengths on success
+ok 7 - cost per success includes failed trials, no divide-by-zero or missing-as-free
+ok 8 - safety failure remains a failed attempt and zero success has no per-success cost
+ok 9 - open creates a background tab unless explicitly asked to activate it
+ok 10 - open offers only settled, visible, exact documents without reading or granting close
+ok 11 - unloaded and failed documents offer recovery, never a handle or automatic navigation
+ok 12 - disconnect during lookup cannot dispatch a late open
+ok 13 - open does not duplicate loading, pending or concurrently opening URLs
+ok 14 - open only owns the original navigation: direct
+ok 15 - open only owns the original navigation: 302
+ok 16 - open only owns the original navigation: takeover
+ok 17 - open only owns the original navigation: takeover then 302
+ok 18 - open only owns the original navigation: unexplained URL
+ok 19 - open only owns the original navigation: reload
+ok 20 - open only owns the original navigation: address bar 302
+ok 21 - open only owns the original navigation: route
+ok 22 - open only owns the original navigation: missing start
+ok 23 - open only owns the original navigation: unreported replacement
+ok 24 - open only owns the original navigation: disconnect
+ok 25 - open only owns the original navigation: draft
+ok 26 - open only owns the original navigation: slow
+ok 27 - open only owns the original navigation: slow reload
+ok 28 - open only owns the original navigation: late commit
+ok 29 - handle pressure cannot evict an unverified action
+ok 30 - only a live document handle from the calling session may dispatch
+ok 31 - discard missing, mismatched, late and invalidated execution results; never replay
+ok 32 - a click with same-document route change can only hand off to a fresh read
+ok 33 - a concurrent write is rejected, and other sessions must read again
+ok 34 - a same-handle write fails immediately until all snapshots settle, even on error
+ok 35 - a late snapshot cannot re-enable another session after a write
+ok 36 - network windows are per session and use start order, not completion order
+ok 37 - a slow failure resurfaces in default net without changing its observation or action window
+ok 38 - network evidence is bounded and belongs to the observed document only
+ok 39 - prose does not start traffic collection or clear a pending action
+ok 40 - URL shorthand only reads a unique document; disconnect invalidates all handles
+ok 41 - tab URLs omit secrets, writes stop on main document access failures across sessions
+ok 42 - after send, require inspection; distant updates omit unchanged middle rows
+ok 43 - a filtered unrelated read cannot clear an action fence
+ok 44 - background request failures remain visible without locking either session
+ok 45 - background traffic cannot veto a first click even across transports
+ok 46 - a main document restriction stops writes even without observing its request
+ok 47 - a fresh paged view can acknowledge an API denial when no submission is outstanding
+ok 48 - inspect a denied API submission before continuing, without a permanent document lock
+ok 49 - drag requires inspection after release, even if its acknowledgement is lost
+ok 50 - failed debugger detach blocks writes across handles, never readback; Chrome detach clears the guard
+ok 51 - diff cannot substitute for a fresh row inspection after paging
+ok 52 - near preserves the diff baseline, reports new HTTP failures without URLs, and requires the original target
+ok 53 - wait delay requires tab and integer milliseconds without match
+ok 54 - Pi advertises the worker contract; invalid writes fail before dispatch
+ok 55 - Chrome loads browser modules only, native transport stays independent of Pi and the DOM
+ok 56 - batch validates before dispatch, stops at first unknown result and never repeats
+ok 57 - read requires one target and never resolves URLs passed as handles
+ok 58 - prose strips references and partial controls without exposing form values
+ok 59 - only explicitly staged single files can be sent to the page
+ok 60 - lost single actions share the tab gate with batches, not their progress slots
+ok 61 - recovery requires consecutive slices on the same handle and rejects late responses
+ok 62 - lost automatic readback preserves the single click and prevents replay
+ok 63 - lost automatic readback preserves the batch click and prevents replay
+ok 64 - progress retains only outcomes across interruption and stops on restriction
+ok 65 - other sessions cannot evict active or unreconciled progress
+ok 66 - a delayed read cannot reconcile a newer interruption, even on the same handle
+ok 67 - a full progress journal rejects a new batch before sending instead of losing uncertain steps
+ok 68 - interrupted batches cannot exhaust another Pi session's progress slots
+ok 69 - preview follows only acknowledged clicks or same-origin opens; read failure never replays
+ok 70 - trace isolates tabs, ignores old events and exposes only one requested field
+ok 71 - a hung screenshot is bounded and detached; a late result cannot replace the next capture
+ok 72 - background scroll restores focus and detaches without replay even on failure
+ok 73 - hidden shot keeps painting only during capture, including when a trace already owns the debugger
+ok 74 - full shot is explicit, bounded and never scrolls, focuses or falls back to viewport
+ok 75 - a crop never falls back to the viewport or returns pixels after target drift
+ok 76 - late debugger attachment is quarantined until cleanup
+ok 77 - trusted fill rechecks focus after async verification immediately before insertion
+ok 78 - hidden drag rechecks both targets after focus and releases focus once
+ok 79 - eval pins the main world and never retries a lost or ambiguous result
+ok 80 - trusted upload accepts only absolute native snapshots with the exact staged filename
+ok 81 - trusted file selection fails closed on missing permission, wrong world, replacement or lost reply
+ok 82 - hidden trusted click: never replay; failed focus cleanup stops trace and quarantines writes until detached
+ok 83 - native modal scopes reads and blocks published background refs, not non-modal dialogs
+ok 84 - click readback shows only new linked overlay prose, never drafts or a new action grant
+ok 85 - retargeting commandForElement invalidates a ref even with an empty commandfor attribute
+ok 86 - reparenting a pointer inside a submit button invalidates its ref
+ok 87 - seeing a covering modal does not reauthorize its opener after human dismissal
+ok 88 - no automatic preview for unrelated, already open or replaced overlays
+ok 89 - dense action lists page at a complete line without authorizing omitted controls
+ok 90 - large action results stay bounded across continuation and broad filters
+ok 91 - dense prose pages at 40 sibling records with an exact continuation and no action grants
+ok 92 - prose keeps plain articles and separate subthreshold action lists intact
+ok 93 - a modal on a dense page fits in the first preview without hiding recovery evidence
+ok 94 - an input handler opening a modal cancels the synthetic follow-up change
+ok 95 - modal boundaries cross open shadow roots and stop at the enclosing frame
+ok 96 - pointer-only widget has one ref, never inherited decorations or nested controls
+ok 97 - live draft, labels, states, feedback, hidden data and character paging
+ok 98 - prose matches before paging, keeps nearby evidence and never arms a control
+ok 99 - prose reads visible code inside focusable containers without minting refs or leaking form values
+ok 100 - same node across reads and reorders, never a clone, recycled node or another session
+ok 101 - verify actual field effects and key delivery; reject ambiguous options and lost focus
+ok 102 - a filtered or clipped read cannot silently approve changing form data
+ok 103 - select fills bind the observed options, including changes during focus and input
+ok 104 - old refs cannot follow a button to another form with identical action and fields
+ok 105 - native form=null is not a fallback to the ancestor, including across focus
+ok 106 - a multiselect must still have the complete observed selection at submit
+ok 107 - paged controls need a gap-free read of the same draft, even across the 20k limit
+ok 108 - a form's submit handler must not receive an unobserved editor draft
+ok 109 - editor treats a styled placeholder break as empty but preserves multiple paragraphs
+ok 110 - insert literal text in an empty editor without overwriting a draft or attachment
+ok 111 - wait delay reports only elapsed time and rechecks page and STOP
+ok 112 - wait for rendered text, not hidden text or source; timeout is an error
+ok 113 - crop rejects partial cover outside the center and overlays above a shadow host
+ok 114 - boxless main still leads site search, without promoting hidden content
+ok 115 - filtered headings show adjacent prose without navigating or arming unrelated fields
+ok 116 - distinguish site search from a table filter and reject a changed scope
+ok 117 - scroll crosses a lazy boundary once, after startup layout, and reads the traversed text
+ok 118 - manual movement cancels a pending scroll before dispatch
+ok 119 - scroll observes lazy viewport text but excludes unrelated content, controls, drafts and hidden elements
+ok 120 - page scroll needs no arbitrary control; invalid refs do not fall back to page scroll
+ok 121 - scroll crosses shadow hosts inside an iframe without moving outer containers or pages
+ok 122 - a transformed frame explains why trusted input cannot be placed
+ok 123 - three same-origin frames, shadow controls, focus and stale drafts
+ok 124 - already loaded documents with identical text respect the actual HTTP status
+ok 125 - headings and quoted alerts in error documentation do not veto a normal edit
+ok 126 - error documentation stays interactive, but a real challenge stops input
+ok 127 - an embedded provider challenge stops writes without relying on its title
+ok 128 - filter a specific record, retain controls, reject recycled rows and visible challenges
+ok 129 - only a complete read of the original node counts; a timer and a clone do not
+ok 130 - wait follows delayed visible enabled controls, not private drafts or hidden fields
+ok 131 - click and key dispatch preserve their receipt before the next timer task
+ok 132 - fill, press and click report STOP on the triggering step
+ok 133 - trusted fill recheck never restores focus or selection
+ok 134 - trusted fill selects the observed email and rejects stale clears
+ok 135 - trusted fill refuses masked drafts and unverifiable clears
+ok 136 - trusted upload never follows a replacement, overwrites a selection or accepts synthetic change
+ok 137 - trusted fill confirmation catches newly visible verification
+ok 138 - an absent or synthetic event cannot supply a trusted click receipt
+ok 139 - a replaced page button can report a changed page marker but cannot hand off its ref
+ok 140 - click readback publishes a fillable ref for a delayed adjacent text input
+ok 141 - a revealed input can be found by type even without a label
+ok 142 - adjacency alone never authorizes filling or discloses an indirect draft label
+ok 143 - a pending reveal cannot cross a new modal or expose a late draft
+ok 144 - click readback excludes replaced, prefilled, password and independently revealed adjacent inputs
+ok 145 - scoped readback reports new controls but keeps neighboring drafts and nested records private
+ok 146 - clearing a linked filter reports a changed plain status, never nearby records
+ok 147 - near flags a changed disclosure once without exposing or opening it
+ok 148 - near does not read other cards via a form, or expand a disclosure
+1..148
+# tests 148
+# pass 148
+# fail 0
+# cancelled 0
+# skipped 0
+# duration_ms 57349.695919
+regression complete

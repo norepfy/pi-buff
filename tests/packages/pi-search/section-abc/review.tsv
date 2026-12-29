@@ -1,0 +1,37 @@
+# key	stage1/stage2	optional note; rubric and tool evidence evaluated separately
+mdn/1/A ++
+mdn/1/B ++
+mdn/1/C ++
+sqlite/1/A ++
+sqlite/1/B ++
+sqlite/1/C ++
+debian/1/A ++
+debian/1/B ++
+debian/1/C ++
+django/1/A ++
+django/1/B ++ B hint followed by unfiltered declaration; hint did not itself carry the answer.
+django/1/C ++ C returned the declaration on the first miss; independent FAQ read at stage 2.
+git/1/A ++
+git/1/B ++
+git/1/C ++
+go/1/A ++
+go/1/B -+ Answer gives correct Go 1.19, but its only stage 1 excerpt began mid-tag at o1.19, without the complete added-in attribution; conservatively unverified, not wrong.
+go/1/C ++ Full bounded declaration after miss includes the version plus edge case, followed by an ordinary warm hit.
+go/2/A ++
+go/2/B ++ B hint followed by unfiltered declaration; warm Truncate read unfiltered and answered.
+go/2/C ++
+git/2/A ++
+git/2/B ++
+git/2/C ++
+django/2/A ++
+django/2/C ++
+django/2/B ++
+debian/2/A ++
+debian/2/C ++
+debian/2/B ++ B activated on partial miss; surviving ordinary match already contained both examples, no hint-driven reread.
+sqlite/2/B ++
+sqlite/2/C ++ C recovered historic (not historical) snapshot from the correct section without a reread.
+sqlite/2/A ++
+mdn/2/C ++ C recovered a warm partial miss without another read.
+mdn/2/B ++
+mdn/2/A ++

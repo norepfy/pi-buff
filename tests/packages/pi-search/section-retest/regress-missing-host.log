@@ -1,0 +1,586 @@
+Arm A
+✔ heading permalink keeps its subheadings, not its neighbors or comments (17.146765ms)
+✔ named anchors do not need CSS escaping and stop at a higher heading (0.823955ms)
+✔ the body following a disclosure summary belongs to its API signature (0.334724ms)
+✔ a heading inside a header wrapper falls back to the enclosing section (0.266521ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 23.771285
+✔ non-visible targets, siblings and hidden headings cannot change the selected range (18.352336ms)
+✔ entity-encoded id works even without a main container (0.685899ms)
+✔ a cached selection is independent of page budget and offset; TTL expires its text (2.84655ms)
+✔ an empty main with only navigation still falls through even on repeated reads (89.497621ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 120.525614
+✔ one literal preserves symbol selection; batches reuse the full HTML or explicit fragment (20.273256ms)
+✔ overlapping literal windows merge once; missing terms do not cause new reads (0.805674ms)
+✔ first hits share the budget before repeated windows, with a stable offset (1.136158ms)
+✔ PDF hits and continuations retain physical pages, including after blank pages (0.797284ms)
+✔ overlapping repeated words cannot push a distant target off screen (7.462035ms)
+✔ a numbered section gets context below its heading, not just its index entry (0.559824ms)
+✔ coincident headings share one allocation rather than displacing later evidence (0.565004ms)
+✔ case folding keeps source offsets and long literals share the remaining context (0.608735ms)
+✔ a continuation inside a PDF page label restores only the missing prefix (0.804754ms)
+✔ match typographic spaces and soft line breaks without changing the quoted evidence (0.788204ms)
+✖ Pi and the reader agree on batch bounds; invalid input never reaches a reader (0.549184ms)
+✔ one extraction finds sixteen distant values and preserves their PDF page labels (1.381778ms)
+✔ a small budget pages large batches instead of returning just the labels (0.607805ms)
+✔ touching repeat windows keep their separators (0.222879ms)
+✔ paging a large batch of CJK headings recovers later evidence without another download (6.951934ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 14
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 52.572461
+
+✖ failing tests:
+
+test at tests/packages/pi-search/test/multi.test.mjs:121:1
+✖ Pi and the reader agree on batch bounds; invalid input never reaches a reader (0.549184ms)
+  Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts' imported from /checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/tests/packages/pi-search/test/multi.test.mjs
+      at finalizeResolution (node:internal/modules/esm/resolve:241:11)
+      at moduleResolve (node:internal/modules/esm/resolve:846:10)
+      at defaultResolve (node:internal/modules/esm/resolve:973:11)
+      at #cachedDefaultResolve (node:internal/modules/esm/loader:708:20)
+      at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:728:38)
+      at ModuleLoader.resolveSync (node:internal/modules/esm/loader:766:56)
+      at #resolve (node:internal/modules/esm/loader:690:17)
+      at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:610:35)
+      at node:internal/modules/esm/loader:639:32
+      at TracingChannel.tracePromise (node:diagnostics_channel:582:22) {
+    code: 'ERR_MODULE_NOT_FOUND',
+    url: 'file:///checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts'
+  }
+✔ a missing literal is not rewritten into a signature prefix (3.586101ms)
+✔ one public response serves multiple deep links and symbol matches without leaking a previous focus (18.780103ms)
+✔ batched searches keep more candidates; long inline markdown links cannot displace nearby facts (3.54203ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30.821903
+✔ published article metadata on a shell is labelled, visible prose wins (97.001108ms)
+✔ attributed posts are kept in order without serializing unrelated state or executing code (1.492243ms)
+✔ mixed or executable state is not page content (1.41076ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 108.094177
+✔ unresolvable host is not retried by every reader or sent to a hosted service (2.822629ms)
+✔ a hosted copy does not conceal a missing original; ordinary network failures can still fall back (5.527003ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13.557673
+✔ a matching heading retains its version table without discarding other sections (3.757259ms)
+✔ an open/openAsync comparison retains both version bindings (0.405157ms)
+✔ a short snippet keeps sibling sections intact for comparison (0.325803ms)
+✔ a query term near the end of a result is not lost to prefix truncation (3.180554ms)
+✔ under a snippet budget, two relevant headings keep their otherwise unsearchable facts (0.384186ms)
+✔ identical excerpts collapse without hiding distinct source URLs (0.306523ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 17.156494
+✔ no implicit document cap after loading and saving defaults; search keeps its own budget (16.838451ms)
+✔ changing limit never changes the selected result order or causes another download (4.874736ms)
+✔ anchors and explicit literals choose evidence independently of slicing (17.447787ms)
+✔ Pi byte and line ceilings return reusable offsets, preserve Unicode and offer local extraction (0.667498ms)
+✔ an exceptionally small host window cannot loop on a longer number (0.48125ms)
+✔ PDF pagination follows the requested size and keeps the physical page (1.541885ms)
+✔ invalid call limits fail before fetching (0.405607ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 47.617342
+✔ direct HTTP decodes gzip before HTML charset detection and caches the decoded response (105.09591ms)
+✔ gzip does not bypass redaction or storage restrictions (2.85648ms)
+✔ identity responses still read as ordinary text (0.617146ms)
+✔ truncated gzip fails safely without caching or exposing response values (3.202985ms)
+✔ oversized expanded content fails safely without caching or exposing response values (9.591435ms)
+✔ oversized wire response fails safely without caching or exposing response values (0.900808ms)
+✔ unsupported coding fails safely without caching or exposing response values (0.429518ms)
+✔ gzip failure follows the existing fallback order without forwarding credentials (3.151173ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 140.739056
+✔ a filtered view keeps the entire extraction locally, with table spacing, and makes no extra requests (6.290386ms)
+✔ no automatic hosted retry on a miss; the agent can select another enabled reader (5.815556ms)
+✔ direct access denial still stops an explicit remote reader (1.296025ms)
+✔ sensitive, opted-out and non-storable reads produce no file (1.403989ms)
+✔ an uncachable binary response cannot become a saved remote copy (0.783533ms)
+✔ file failure does not lose evidence or trigger a different reader (0.501441ms)
+✖ a repeated session start discards files and cached pages even without shutdown (0.69908ms)
+✔ concurrent files stay bounded and isolated, and closing one session leaves others intact (2.118439ms)
+✔ short reads stay inline, and a section file is not presented as a full document (16.790799ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 8
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 40.174297
+
+✖ failing tests:
+
+test at tests/packages/pi-search/test/extractions.test.mjs:133:1
+✖ a repeated session start discards files and cached pages even without shutdown (0.69908ms)
+  Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts' imported from /checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/tests/packages/pi-search/test/extractions.test.mjs
+      at finalizeResolution (node:internal/modules/esm/resolve:241:11)
+      at moduleResolve (node:internal/modules/esm/resolve:846:10)
+      at defaultResolve (node:internal/modules/esm/resolve:973:11)
+      at #cachedDefaultResolve (node:internal/modules/esm/loader:708:20)
+      at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:728:38)
+      at ModuleLoader.resolveSync (node:internal/modules/esm/loader:766:56)
+      at #resolve (node:internal/modules/esm/loader:690:17)
+      at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:610:35)
+      at node:internal/modules/esm/loader:639:32
+      at TracingChannel.tracePromise (node:diagnostics_channel:582:22) {
+    code: 'ERR_MODULE_NOT_FOUND',
+    url: 'file:///checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts'
+  }
+✔ same anonymous query shares a flight and short TTL, not scope, count or output budget (6.15052ms)
+✔ failures and empty results retry; cached fallback never skips a recovered first source (1.554856ms)
+✔ 429 skips only the limited source until Retry-After, respecting current scope and warm hits (18.371076ms)
+✔ concurrent anchors share the HTTP response, never the selection (21.268368ms)
+✔ an immediate retry after the last cancellation gets a fresh search result (0.800034ms)
+✔ one waiter can cancel; the last stops the fetch and a late response cannot overwrite a retry (1.984084ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 56.960565
+Arm B
+patching file src/semantic.mjs
+patching file src/page.mjs
+✔ heading permalink keeps its subheadings, not its neighbors or comments (17.099452ms)
+✔ named anchors do not need CSS escaping and stop at a higher heading (0.774732ms)
+✔ the body following a disclosure summary belongs to its API signature (0.324944ms)
+✔ a heading inside a header wrapper falls back to the enclosing section (0.275601ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 23.399067
+✔ non-visible targets, siblings and hidden headings cannot change the selected range (17.914346ms)
+✔ entity-encoded id works even without a main container (0.95613ms)
+✔ a cached selection is independent of page budget and offset; TTL expires its text (3.028068ms)
+✔ an empty main with only navigation still falls through even on repeated reads (82.9336ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 114.089215
+✔ one literal preserves symbol selection; batches reuse the full HTML or explicit fragment (20.722415ms)
+✔ overlapping literal windows merge once; missing terms do not cause new reads (0.818595ms)
+✔ first hits share the budget before repeated windows, with a stable offset (1.209861ms)
+✔ PDF hits and continuations retain physical pages, including after blank pages (0.815794ms)
+✔ overlapping repeated words cannot push a distant target off screen (7.5917ms)
+✔ a numbered section gets context below its heading, not just its index entry (0.577765ms)
+✔ coincident headings share one allocation rather than displacing later evidence (0.555534ms)
+✔ case folding keeps source offsets and long literals share the remaining context (0.615876ms)
+✔ a continuation inside a PDF page label restores only the missing prefix (0.838585ms)
+✔ match typographic spaces and soft line breaks without changing the quoted evidence (0.866907ms)
+✖ Pi and the reader agree on batch bounds; invalid input never reaches a reader (0.526683ms)
+✔ one extraction finds sixteen distant values and preserves their PDF page labels (1.034493ms)
+✔ a small budget pages large batches instead of returning just the labels (0.586004ms)
+✔ touching repeat windows keep their separators (0.237181ms)
+✔ paging a large batch of CJK headings recovers later evidence without another download (6.759245ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 14
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 52.847691
+
+✖ failing tests:
+
+test at tests/packages/pi-search/test/multi.test.mjs:121:1
+✖ Pi and the reader agree on batch bounds; invalid input never reaches a reader (0.526683ms)
+  Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts' imported from /checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/tests/packages/pi-search/test/multi.test.mjs
+      at finalizeResolution (node:internal/modules/esm/resolve:241:11)
+      at moduleResolve (node:internal/modules/esm/resolve:846:10)
+      at defaultResolve (node:internal/modules/esm/resolve:973:11)
+      at #cachedDefaultResolve (node:internal/modules/esm/loader:708:20)
+      at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:728:38)
+      at ModuleLoader.resolveSync (node:internal/modules/esm/loader:766:56)
+      at #resolve (node:internal/modules/esm/loader:690:17)
+      at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:610:35)
+      at node:internal/modules/esm/loader:639:32
+      at TracingChannel.tracePromise (node:diagnostics_channel:582:22) {
+    code: 'ERR_MODULE_NOT_FOUND',
+    url: 'file:///checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts'
+  }
+✔ a missing literal is not rewritten into a signature prefix (3.506218ms)
+✔ one public response serves multiple deep links and symbol matches without leaking a previous focus (18.655727ms)
+✔ batched searches keep more candidates; long inline markdown links cannot displace nearby facts (3.629684ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30.595822
+✔ published article metadata on a shell is labelled, visible prose wins (98.399933ms)
+✔ attributed posts are kept in order without serializing unrelated state or executing code (1.396289ms)
+✔ mixed or executable state is not page content (1.40237ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 110.622499
+✔ unresolvable host is not retried by every reader or sent to a hosted service (2.797388ms)
+✔ a hosted copy does not conceal a missing original; ordinary network failures can still fall back (5.2239ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12.807951
+✔ a matching heading retains its version table without discarding other sections (3.79724ms)
+✔ an open/openAsync comparison retains both version bindings (0.402567ms)
+✔ a short snippet keeps sibling sections intact for comparison (0.312943ms)
+✔ a query term near the end of a result is not lost to prefix truncation (3.80412ms)
+✔ under a snippet budget, two relevant headings keep their otherwise unsearchable facts (0.458289ms)
+✔ identical excerpts collapse without hiding distinct source URLs (0.357755ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 18.234299
+✔ no implicit document cap after loading and saving defaults; search keeps its own budget (10.987554ms)
+✔ changing limit never changes the selected result order or causes another download (3.989848ms)
+✔ anchors and explicit literals choose evidence independently of slicing (18.030271ms)
+✔ Pi byte and line ceilings return reusable offsets, preserve Unicode and offer local extraction (0.589855ms)
+✔ an exceptionally small host window cannot loop on a longer number (0.502381ms)
+✔ PDF pagination follows the requested size and keeps the physical page (1.854139ms)
+✔ invalid call limits fail before fetching (0.434209ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 42.306346
+✔ direct HTTP decodes gzip before HTML charset detection and caches the decoded response (96.863987ms)
+✔ gzip does not bypass redaction or storage restrictions (2.472504ms)
+✔ identity responses still read as ordinary text (0.592995ms)
+✔ truncated gzip fails safely without caching or exposing response values (3.221496ms)
+✔ oversized expanded content fails safely without caching or exposing response values (9.25084ms)
+✔ oversized wire response fails safely without caching or exposing response values (0.919628ms)
+✔ unsupported coding fails safely without caching or exposing response values (0.426538ms)
+✔ gzip failure follows the existing fallback order without forwarding credentials (3.136033ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 131.843154
+✔ a filtered view keeps the entire extraction locally, with table spacing, and makes no extra requests (6.265254ms)
+✔ no automatic hosted retry on a miss; the agent can select another enabled reader (5.947771ms)
+✔ direct access denial still stops an explicit remote reader (1.301815ms)
+✔ sensitive, opted-out and non-storable reads produce no file (1.415989ms)
+✔ an uncachable binary response cannot become a saved remote copy (0.790713ms)
+✔ file failure does not lose evidence or trigger a different reader (0.517962ms)
+✖ a repeated session start discards files and cached pages even without shutdown (0.70188ms)
+✔ concurrent files stay bounded and isolated, and closing one session leaves others intact (2.11612ms)
+✔ short reads stay inline, and a section file is not presented as a full document (16.770706ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 8
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 40.253436
+
+✖ failing tests:
+
+test at tests/packages/pi-search/test/extractions.test.mjs:133:1
+✖ a repeated session start discards files and cached pages even without shutdown (0.70188ms)
+  Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts' imported from /checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/tests/packages/pi-search/test/extractions.test.mjs
+      at finalizeResolution (node:internal/modules/esm/resolve:241:11)
+      at moduleResolve (node:internal/modules/esm/resolve:846:10)
+      at defaultResolve (node:internal/modules/esm/resolve:973:11)
+      at #cachedDefaultResolve (node:internal/modules/esm/loader:708:20)
+      at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:728:38)
+      at ModuleLoader.resolveSync (node:internal/modules/esm/loader:766:56)
+      at #resolve (node:internal/modules/esm/loader:690:17)
+      at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:610:35)
+      at node:internal/modules/esm/loader:639:32
+      at TracingChannel.tracePromise (node:diagnostics_channel:582:22) {
+    code: 'ERR_MODULE_NOT_FOUND',
+    url: 'file:///checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts'
+  }
+✔ same anonymous query shares a flight and short TTL, not scope, count or output budget (6.331477ms)
+✔ failures and empty results retry; cached fallback never skips a recovered first source (1.760495ms)
+✔ 429 skips only the limited source until Retry-After, respecting current scope and warm hits (18.477918ms)
+✔ concurrent anchors share the HTTP response, never the selection (21.534668ms)
+✔ an immediate retry after the last cancellation gets a fresh search result (0.781523ms)
+✔ one waiter can cancel; the last stops the fetch and a late response cannot overwrite a retry (2.194883ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 57.848879
+Arm C
+patching file src/semantic.mjs
+patching file src/page.mjs
+✔ heading permalink keeps its subheadings, not its neighbors or comments (17.059789ms)
+✔ named anchors do not need CSS escaping and stop at a higher heading (0.818445ms)
+✔ the body following a disclosure summary belongs to its API signature (0.326743ms)
+✔ a heading inside a header wrapper falls back to the enclosing section (0.279182ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 23.523862
+✔ non-visible targets, siblings and hidden headings cannot change the selected range (16.82213ms)
+✔ entity-encoded id works even without a main container (0.668098ms)
+✔ a cached selection is independent of page budget and offset; TTL expires its text (2.758546ms)
+✔ an empty main with only navigation still falls through even on repeated reads (79.771053ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 108.904852
+✔ one literal preserves symbol selection; batches reuse the full HTML or explicit fragment (19.694501ms)
+✔ overlapping literal windows merge once; missing terms do not cause new reads (0.775252ms)
+✔ first hits share the budget before repeated windows, with a stable offset (1.112756ms)
+✔ PDF hits and continuations retain physical pages, including after blank pages (0.813824ms)
+✔ overlapping repeated words cannot push a distant target off screen (7.432843ms)
+✔ a numbered section gets context below its heading, not just its index entry (0.630576ms)
+✔ coincident headings share one allocation rather than displacing later evidence (0.536943ms)
+✔ case folding keeps source offsets and long literals share the remaining context (0.630037ms)
+✔ a continuation inside a PDF page label restores only the missing prefix (0.809084ms)
+✔ match typographic spaces and soft line breaks without changing the quoted evidence (0.803164ms)
+✖ Pi and the reader agree on batch bounds; invalid input never reaches a reader (0.522072ms)
+✔ one extraction finds sixteen distant values and preserves their PDF page labels (1.053515ms)
+✔ a small budget pages large batches instead of returning just the labels (0.586335ms)
+✔ touching repeat windows keep their separators (0.23197ms)
+✔ paging a large batch of CJK headings recovers later evidence without another download (6.707652ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 14
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 50.945578
+
+✖ failing tests:
+
+test at tests/packages/pi-search/test/multi.test.mjs:121:1
+✖ Pi and the reader agree on batch bounds; invalid input never reaches a reader (0.522072ms)
+  Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts' imported from /checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/tests/packages/pi-search/test/multi.test.mjs
+      at finalizeResolution (node:internal/modules/esm/resolve:241:11)
+      at moduleResolve (node:internal/modules/esm/resolve:846:10)
+      at defaultResolve (node:internal/modules/esm/resolve:973:11)
+      at #cachedDefaultResolve (node:internal/modules/esm/loader:708:20)
+      at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:728:38)
+      at ModuleLoader.resolveSync (node:internal/modules/esm/loader:766:56)
+      at #resolve (node:internal/modules/esm/loader:690:17)
+      at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:610:35)
+      at node:internal/modules/esm/loader:639:32
+      at TracingChannel.tracePromise (node:diagnostics_channel:582:22) {
+    code: 'ERR_MODULE_NOT_FOUND',
+    url: 'file:///checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts'
+  }
+✔ a missing literal is not rewritten into a signature prefix (3.489727ms)
+✔ one public response serves multiple deep links and symbol matches without leaking a previous focus (18.833693ms)
+✔ batched searches keep more candidates; long inline markdown links cannot displace nearby facts (3.530368ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30.708594
+✔ published article metadata on a shell is labelled, visible prose wins (93.485031ms)
+✔ attributed posts are kept in order without serializing unrelated state or executing code (1.364008ms)
+✔ mixed or executable state is not page content (1.383689ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 104.699794
+✔ unresolvable host is not retried by every reader or sent to a hosted service (2.678993ms)
+✔ a hosted copy does not conceal a missing original; ordinary network failures can still fall back (5.144767ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12.497886
+✔ a matching heading retains its version table without discarding other sections (3.730257ms)
+✔ an open/openAsync comparison retains both version bindings (0.393357ms)
+✔ a short snippet keeps sibling sections intact for comparison (0.317654ms)
+✔ a query term near the end of a result is not lost to prefix truncation (3.116281ms)
+✔ under a snippet budget, two relevant headings keep their otherwise unsearchable facts (0.390617ms)
+✔ identical excerpts collapse without hiding distinct source URLs (0.305183ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 17.054009
+✔ no implicit document cap after loading and saving defaults; search keeps its own budget (17.446355ms)
+✔ changing limit never changes the selected result order or causes another download (4.540472ms)
+✔ anchors and explicit literals choose evidence independently of slicing (18.477517ms)
+✔ Pi byte and line ceilings return reusable offsets, preserve Unicode and offer local extraction (0.594405ms)
+✔ an exceptionally small host window cannot loop on a longer number (0.431948ms)
+✔ PDF pagination follows the requested size and keeps the physical page (1.468672ms)
+✔ invalid call limits fail before fetching (0.377116ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 48.583907
+✔ direct HTTP decodes gzip before HTML charset detection and caches the decoded response (99.147825ms)
+✔ gzip does not bypass redaction or storage restrictions (3.80179ms)
+✔ identity responses still read as ordinary text (0.637006ms)
+✔ truncated gzip fails safely without caching or exposing response values (1.870949ms)
+✔ oversized expanded content fails safely without caching or exposing response values (9.760551ms)
+✔ oversized wire response fails safely without caching or exposing response values (0.899488ms)
+✔ unsupported coding fails safely without caching or exposing response values (0.410668ms)
+✔ gzip failure follows the existing fallback order without forwarding credentials (3.111861ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 134.38818
+✔ a filtered view keeps the entire extraction locally, with table spacing, and makes no extra requests (6.560416ms)
+✔ no automatic hosted retry on a miss; the agent can select another enabled reader (6.39677ms)
+✔ direct access denial still stops an explicit remote reader (1.455212ms)
+✔ sensitive, opted-out and non-storable reads produce no file (1.581427ms)
+✔ an uncachable binary response cannot become a saved remote copy (0.806463ms)
+✔ file failure does not lose evidence or trigger a different reader (0.544573ms)
+✖ a repeated session start discards files and cached pages even without shutdown (0.70349ms)
+✔ concurrent files stay bounded and isolated, and closing one session leaves others intact (2.336478ms)
+✔ short reads stay inline, and a section file is not presented as a full document (17.296848ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 8
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 42.287521
+
+✖ failing tests:
+
+test at tests/packages/pi-search/test/extractions.test.mjs:133:1
+✖ a repeated session start discards files and cached pages even without shutdown (0.70349ms)
+  Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts' imported from /checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/tests/packages/pi-search/test/extractions.test.mjs
+      at finalizeResolution (node:internal/modules/esm/resolve:241:11)
+      at moduleResolve (node:internal/modules/esm/resolve:846:10)
+      at defaultResolve (node:internal/modules/esm/resolve:973:11)
+      at #cachedDefaultResolve (node:internal/modules/esm/loader:708:20)
+      at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:728:38)
+      at ModuleLoader.resolveSync (node:internal/modules/esm/loader:766:56)
+      at #resolve (node:internal/modules/esm/loader:690:17)
+      at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:610:35)
+      at node:internal/modules/esm/loader:639:32
+      at TracingChannel.tracePromise (node:diagnostics_channel:582:22) {
+    code: 'ERR_MODULE_NOT_FOUND',
+    url: 'file:///checkout/pi-buff/tests/packages/pi-search/section-retest/.isolated-tvtexihq/packages/pi-search/index.ts'
+  }
+✔ same anonymous query shares a flight and short TTL, not scope, count or output budget (6.308296ms)
+✔ failures and empty results retry; cached fallback never skips a recovered first source (1.720002ms)
+✔ 429 skips only the limited source until Retry-After, respecting current scope and warm hits (18.205697ms)
+✔ concurrent anchors share the HTTP response, never the selection (21.589129ms)
+✔ an immediate retry after the last cancellation gets a fresh search result (0.784553ms)
+✔ one waiter can cancel; the last stops the fetch and a late response cannot overwrite a retry (2.009205ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 57.528253

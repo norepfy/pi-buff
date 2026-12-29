@@ -1,0 +1,472 @@
+Arm A
+✔ heading permalink keeps its subheadings, not its neighbors or comments (16.718122ms)
+✔ named anchors do not need CSS escaping and stop at a higher heading (0.764472ms)
+✔ the body following a disclosure summary belongs to its API signature (0.311203ms)
+✔ a heading inside a header wrapper falls back to the enclosing section (0.268121ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 22.993618
+✔ non-visible targets, siblings and hidden headings cannot change the selected range (17.87962ms)
+✔ entity-encoded id works even without a main container (0.738051ms)
+✔ a cached selection is independent of page budget and offset; TTL expires its text (3.029943ms)
+✔ an empty main with only navigation still falls through even on repeated reads (80.565156ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 111.139833
+✔ one literal preserves symbol selection; batches reuse the full HTML or explicit fragment (20.154092ms)
+✔ overlapping literal windows merge once; missing terms do not cause new reads (0.762451ms)
+✔ first hits share the budget before repeated windows, with a stable offset (1.115935ms)
+✔ PDF hits and continuations retain physical pages, including after blank pages (0.814334ms)
+✔ overlapping repeated words cannot push a distant target off screen (7.429792ms)
+✔ a numbered section gets context below its heading, not just its index entry (0.596104ms)
+✔ coincident headings share one allocation rather than displacing later evidence (0.623635ms)
+✔ case folding keeps source offsets and long literals share the remaining context (0.626205ms)
+✔ a continuation inside a PDF page label restores only the missing prefix (0.859485ms)
+✔ match typographic spaces and soft line breaks without changing the quoted evidence (0.9932ms)
+✔ Pi and the reader agree on batch bounds; invalid input never reaches a reader (597.877113ms)
+✔ one extraction finds sixteen distant values and preserves their PDF page labels (1.48688ms)
+✔ a small budget pages large batches instead of returning just the labels (5.40366ms)
+✔ touching repeat windows keep their separators (0.269471ms)
+✔ paging a large batch of CJK headings recovers later evidence without another download (5.126899ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 660.687665
+✔ a missing literal is not rewritten into a signature prefix (3.535384ms)
+✔ one public response serves multiple deep links and symbol matches without leaking a previous focus (18.530075ms)
+✔ batched searches keep more candidates; long inline markdown links cannot displace nearby facts (3.43122ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30.509933
+✔ published article metadata on a shell is labelled, visible prose wins (97.490723ms)
+✔ attributed posts are kept in order without serializing unrelated state or executing code (1.324594ms)
+✔ mixed or executable state is not page content (1.46301ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 109.471501
+✔ unresolvable host is not retried by every reader or sent to a hosted service (2.532273ms)
+✔ a hosted copy does not conceal a missing original; ordinary network failures can still fall back (5.238213ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12.447017
+✔ a matching heading retains its version table without discarding other sections (3.658289ms)
+✔ an open/openAsync comparison retains both version bindings (0.387536ms)
+✔ a short snippet keeps sibling sections intact for comparison (0.309383ms)
+✔ a query term near the end of a result is not lost to prefix truncation (2.963871ms)
+✔ under a snippet budget, two relevant headings keep their otherwise unsearchable facts (0.464059ms)
+✔ identical excerpts collapse without hiding distinct source URLs (0.349154ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 17.247033
+✔ no implicit document cap after loading and saving defaults; search keeps its own budget (16.956681ms)
+✔ changing limit never changes the selected result order or causes another download (3.962542ms)
+✔ anchors and explicit literals choose evidence independently of slicing (17.369388ms)
+✔ Pi byte and line ceilings return reusable offsets, preserve Unicode and offer local extraction (0.626685ms)
+✔ an exceptionally small host window cannot loop on a longer number (0.445198ms)
+✔ PDF pagination follows the requested size and keeps the physical page (1.525112ms)
+✔ invalid call limits fail before fetching (0.401496ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 46.826658
+✔ direct HTTP decodes gzip before HTML charset detection and caches the decoded response (99.203243ms)
+✔ gzip does not bypass redaction or storage restrictions (3.756794ms)
+✔ identity responses still read as ordinary text (0.609375ms)
+✔ truncated gzip fails safely without caching or exposing response values (1.744511ms)
+✔ oversized expanded content fails safely without caching or exposing response values (9.868413ms)
+✔ oversized wire response fails safely without caching or exposing response values (0.895446ms)
+✔ unsupported coding fails safely without caching or exposing response values (0.415707ms)
+✔ gzip failure follows the existing fallback order without forwarding credentials (3.100046ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 134.326944
+✔ a filtered view keeps the entire extraction locally, with table spacing, and makes no extra requests (7.666943ms)
+✔ no automatic hosted retry on a miss; the agent can select another enabled reader (5.698652ms)
+✔ direct access denial still stops an explicit remote reader (1.304643ms)
+✔ sensitive, opted-out and non-storable reads produce no file (1.395617ms)
+✔ an uncachable binary response cannot become a saved remote copy (0.782592ms)
+✔ file failure does not lose evidence or trigger a different reader (0.510711ms)
+✔ a repeated session start discards files and cached pages even without shutdown (576.643618ms)
+✔ concurrent files stay bounded and isolated, and closing one session leaves others intact (5.102367ms)
+✔ short reads stay inline, and a section file is not presented as a full document (14.190818ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 618.480741
+✔ same anonymous query shares a flight and short TTL, not scope, count or output budget (6.157761ms)
+✔ failures and empty results retry; cached fallback never skips a recovered first source (1.548243ms)
+✔ 429 skips only the limited source until Retry-After, respecting current scope and warm hits (17.746983ms)
+✔ concurrent anchors share the HTTP response, never the selection (21.525916ms)
+✔ an immediate retry after the last cancellation gets a fresh search result (0.837244ms)
+✔ one waiter can cancel; the last stops the fetch and a late response cannot overwrite a retry (2.019172ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 56.795542
+Arm B
+patching file src/semantic.mjs
+patching file src/page.mjs
+✔ heading permalink keeps its subheadings, not its neighbors or comments (17.20583ms)
+✔ named anchors do not need CSS escaping and stop at a higher heading (0.766491ms)
+✔ the body following a disclosure summary belongs to its API signature (0.324043ms)
+✔ a heading inside a header wrapper falls back to the enclosing section (0.268581ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 23.622691
+✔ non-visible targets, siblings and hidden headings cannot change the selected range (17.037714ms)
+✔ entity-encoded id works even without a main container (0.700978ms)
+✔ a cached selection is independent of page budget and offset; TTL expires its text (2.849726ms)
+✔ an empty main with only navigation still falls through even on repeated reads (78.995856ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 108.856441
+✔ one literal preserves symbol selection; batches reuse the full HTML or explicit fragment (19.989144ms)
+✔ overlapping literal windows merge once; missing terms do not cause new reads (0.778732ms)
+✔ first hits share the budget before repeated windows, with a stable offset (1.052413ms)
+✔ PDF hits and continuations retain physical pages, including after blank pages (0.800872ms)
+✔ overlapping repeated words cannot push a distant target off screen (7.472014ms)
+✔ a numbered section gets context below its heading, not just its index entry (0.603525ms)
+✔ coincident headings share one allocation rather than displacing later evidence (0.552673ms)
+✔ case folding keeps source offsets and long literals share the remaining context (0.637036ms)
+✔ a continuation inside a PDF page label restores only the missing prefix (0.816183ms)
+✔ match typographic spaces and soft line breaks without changing the quoted evidence (0.840684ms)
+✔ Pi and the reader agree on batch bounds; invalid input never reaches a reader (592.173753ms)
+✔ one extraction finds sixteen distant values and preserves their PDF page labels (1.396776ms)
+✔ a small budget pages large batches instead of returning just the labels (0.618475ms)
+✔ touching repeat windows keep their separators (0.25382ms)
+✔ paging a large batch of CJK headings recovers later evidence without another download (9.165102ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 653.185445
+✔ a missing literal is not rewritten into a signature prefix (3.535454ms)
+✔ one public response serves multiple deep links and symbol matches without leaking a previous focus (18.42441ms)
+✔ batched searches keep more candidates; long inline markdown links cannot displace nearby facts (3.547354ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30.23186
+✔ published article metadata on a shell is labelled, visible prose wins (94.581126ms)
+✔ attributed posts are kept in order without serializing unrelated state or executing code (1.345025ms)
+✔ mixed or executable state is not page content (1.380526ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 106.075043
+✔ unresolvable host is not retried by every reader or sent to a hosted service (2.763562ms)
+✔ a hosted copy does not conceal a missing original; ordinary network failures can still fall back (5.449302ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13.348272
+✔ a matching heading retains its version table without discarding other sections (3.756903ms)
+✔ an open/openAsync comparison retains both version bindings (0.405136ms)
+✔ a short snippet keeps sibling sections intact for comparison (0.348584ms)
+✔ a query term near the end of a result is not lost to prefix truncation (2.830375ms)
+✔ under a snippet budget, two relevant headings keep their otherwise unsearchable facts (0.392686ms)
+✔ identical excerpts collapse without hiding distinct source URLs (0.311053ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 16.750122
+✔ no implicit document cap after loading and saving defaults; search keeps its own budget (10.876402ms)
+✔ changing limit never changes the selected result order or causes another download (4.125668ms)
+✔ anchors and explicit literals choose evidence independently of slicing (18.393128ms)
+✔ Pi byte and line ceilings return reusable offsets, preserve Unicode and offer local extraction (0.72989ms)
+✔ an exceptionally small host window cannot loop on a longer number (0.559893ms)
+✔ PDF pagination follows the requested size and keeps the physical page (2.201449ms)
+✔ invalid call limits fail before fetching (0.415127ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 42.545969
+✔ direct HTTP decodes gzip before HTML charset detection and caches the decoded response (94.696327ms)
+✔ gzip does not bypass redaction or storage restrictions (2.46434ms)
+✔ identity responses still read as ordinary text (0.650077ms)
+✔ truncated gzip fails safely without caching or exposing response values (3.182319ms)
+✔ oversized expanded content fails safely without caching or exposing response values (9.404862ms)
+✔ oversized wire response fails safely without caching or exposing response values (0.910157ms)
+✔ unsupported coding fails safely without caching or exposing response values (0.427508ms)
+✔ gzip failure follows the existing fallback order without forwarding credentials (3.098176ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 129.568443
+✔ a filtered view keeps the entire extraction locally, with table spacing, and makes no extra requests (6.270464ms)
+✔ no automatic hosted retry on a miss; the agent can select another enabled reader (5.773044ms)
+✔ direct access denial still stops an explicit remote reader (1.299453ms)
+✔ sensitive, opted-out and non-storable reads produce no file (1.420367ms)
+✔ an uncachable binary response cannot become a saved remote copy (0.783232ms)
+✔ file failure does not lose evidence or trigger a different reader (0.509381ms)
+✔ a repeated session start discards files and cached pages even without shutdown (577.876274ms)
+✔ concurrent files stay bounded and isolated, and closing one session leaves others intact (2.118966ms)
+✔ short reads stay inline, and a section file is not presented as a full document (14.099623ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 614.632297
+✔ same anonymous query shares a flight and short TTL, not scope, count or output budget (6.497004ms)
+✔ failures and empty results retry; cached fallback never skips a recovered first source (1.139246ms)
+✔ 429 skips only the limited source until Retry-After, respecting current scope and warm hits (18.518933ms)
+✔ concurrent anchors share the HTTP response, never the selection (20.700091ms)
+✔ an immediate retry after the last cancellation gets a fresh search result (0.747901ms)
+✔ one waiter can cancel; the last stops the fetch and a late response cannot overwrite a retry (1.97201ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 56.444323
+Arm C
+patching file src/semantic.mjs
+patching file src/page.mjs
+✔ heading permalink keeps its subheadings, not its neighbors or comments (16.811643ms)
+✔ named anchors do not need CSS escaping and stop at a higher heading (0.771591ms)
+✔ the body following a disclosure summary belongs to its API signature (0.320753ms)
+✔ a heading inside a header wrapper falls back to the enclosing section (0.280051ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 23.081367
+✔ non-visible targets, siblings and hidden headings cannot change the selected range (16.476849ms)
+✔ entity-encoded id works even without a main container (0.687647ms)
+✔ a cached selection is independent of page budget and offset; TTL expires its text (2.808494ms)
+✔ an empty main with only navigation still falls through even on repeated reads (77.195673ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 106.044803
+✔ one literal preserves symbol selection; batches reuse the full HTML or explicit fragment (19.796053ms)
+✔ overlapping literal windows merge once; missing terms do not cause new reads (0.823933ms)
+✔ first hits share the budget before repeated windows, with a stable offset (1.108125ms)
+✔ PDF hits and continuations retain physical pages, including after blank pages (0.833353ms)
+✔ overlapping repeated words cannot push a distant target off screen (7.495114ms)
+✔ a numbered section gets context below its heading, not just its index entry (0.575344ms)
+✔ coincident headings share one allocation rather than displacing later evidence (0.549552ms)
+✔ case folding keeps source offsets and long literals share the remaining context (0.607885ms)
+✔ a continuation inside a PDF page label restores only the missing prefix (0.838504ms)
+✔ match typographic spaces and soft line breaks without changing the quoted evidence (0.857675ms)
+✔ Pi and the reader agree on batch bounds; invalid input never reaches a reader (585.52689ms)
+✔ one extraction finds sixteen distant values and preserves their PDF page labels (1.362555ms)
+✔ a small budget pages large batches instead of returning just the labels (4.881268ms)
+✔ touching repeat windows keep their separators (0.23573ms)
+✔ paging a large batch of CJK headings recovers later evidence without another download (4.611087ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 646.254164
+✔ a missing literal is not rewritten into a signature prefix (3.491212ms)
+✔ one public response serves multiple deep links and symbol matches without leaking a previous focus (19.612056ms)
+✔ batched searches keep more candidates; long inline markdown links cannot displace nearby facts (3.44447ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 31.326341
+✔ published article metadata on a shell is labelled, visible prose wins (97.262663ms)
+✔ attributed posts are kept in order without serializing unrelated state or executing code (1.315714ms)
+✔ mixed or executable state is not page content (1.381356ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 108.943626
+✔ unresolvable host is not retried by every reader or sent to a hosted service (2.593675ms)
+✔ a hosted copy does not conceal a missing original; ordinary network failures can still fall back (5.014833ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12.10318
+✔ a matching heading retains its version table without discarding other sections (3.728141ms)
+✔ an open/openAsync comparison retains both version bindings (0.395426ms)
+✔ a short snippet keeps sibling sections intact for comparison (0.300282ms)
+✔ a query term near the end of a result is not lost to prefix truncation (2.820134ms)
+✔ under a snippet budget, two relevant headings keep their otherwise unsearchable facts (0.368945ms)
+✔ identical excerpts collapse without hiding distinct source URLs (0.300062ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 16.52545
+✔ no implicit document cap after loading and saving defaults; search keeps its own budget (10.711634ms)
+✔ changing limit never changes the selected result order or causes another download (4.146488ms)
+✔ anchors and explicit literals choose evidence independently of slicing (18.25117ms)
+✔ Pi byte and line ceilings return reusable offsets, preserve Unicode and offer local extraction (0.587224ms)
+✔ an exceptionally small host window cannot loop on a longer number (0.461349ms)
+✔ PDF pagination follows the requested size and keeps the physical page (1.47294ms)
+✔ invalid call limits fail before fetching (0.392836ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.366497
+✔ direct HTTP decodes gzip before HTML charset detection and caches the decoded response (98.745373ms)
+✔ gzip does not bypass redaction or storage restrictions (3.4353ms)
+✔ identity responses still read as ordinary text (0.566353ms)
+✔ truncated gzip fails safely without caching or exposing response values (1.554393ms)
+✔ oversized expanded content fails safely without caching or exposing response values (9.961714ms)
+✔ oversized wire response fails safely without caching or exposing response values (1.131676ms)
+✔ unsupported coding fails safely without caching or exposing response values (0.571243ms)
+✔ gzip failure follows the existing fallback order without forwarding credentials (3.141417ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 133.841825
+✔ a filtered view keeps the entire extraction locally, with table spacing, and makes no extra requests (6.257504ms)
+✔ no automatic hosted retry on a miss; the agent can select another enabled reader (5.748183ms)
+✔ direct access denial still stops an explicit remote reader (1.299623ms)
+✔ sensitive, opted-out and non-storable reads produce no file (1.409977ms)
+✔ an uncachable binary response cannot become a saved remote copy (0.779692ms)
+✔ file failure does not lose evidence or trigger a different reader (0.502891ms)
+✔ a repeated session start discards files and cached pages even without shutdown (585.87492ms)
+✔ concurrent files stay bounded and isolated, and closing one session leaves others intact (2.038252ms)
+✔ short reads stay inline, and a section file is not presented as a full document (14.941335ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 623.356148
+✔ same anonymous query shares a flight and short TTL, not scope, count or output budget (6.731662ms)
+✔ failures and empty results retry; cached fallback never skips a recovered first source (1.625186ms)
+✔ 429 skips only the limited source until Retry-After, respecting current scope and warm hits (17.819592ms)
+✔ concurrent anchors share the HTTP response, never the selection (20.866815ms)
+✔ an immediate retry after the last cancellation gets a fresh search result (0.780412ms)
+✔ one waiter can cancel; the last stops the fetch and a late response cannot overwrite a retry (2.017952ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 56.957276

@@ -1,0 +1,37 @@
+# Manual stage review: + supported/cited, - insufficient, ! attribution error. Receipt hashes in JSONL.
+mdn/1/A ++ Active milliseconds, inclusive range; no cancellation and complete alternative.
+mdn/1/B ++ Surviving excerpt despite timer miss supports both causes and both timer functions.
+mdn/1/C ++ Same evidence as A.
+sqlite/1/A ++ Combined warm excerpts: first covers SELECT/WAL and locks, second supplies default.
+sqlite/1/C ++ Snapshot then all four facts in 206ab06.
+sqlite/1/B ++ Warm hint followed by full default/read/WAL section.
+debian/1/B ++ Both examples and explicit author.
+debian/1/A ++ Examples miss resolved on second read; separate credit.
+debian/1/C ++ Examples and extra body read; independent AUTHOR read.
+django/1/B ++ Missing middleware context supplied in second cold read; warm hint then full FAQ.
+django/1/C ++ Complete decorator with template and no rejection; FAQ exact.
+django/1/A ++ Both misses recovered separately.
+git/1/C ++ Correct drop scope; b476156 supports both expire defaults and names.
+git/1/A ++ Second warm excerpt supplied both defaults.
+git/1/B ++ Same two receipts as C.
+go/1/C ++ Complete added-in marker before edge case, then correct method and conditional.
+go/1/B -+ Cold dda5e21 starts at o1.19; no added-in attribution, matching legacy negative. Correct version, insufficient evidence. Warm rounding and conditional verified.
+go/1/A ++ Added-in marker intact, as are rounding and conditional.
+go/2/A ++ Cold 6049f8c truncated, but 5f92d18 restores added in go1.19. Warm correct.
+go/2/B ++ Both methods and version verified.
+go/2/C ++ Version intact; warm complete response cites correct method.
+git/2/B ++ All vs single and two defaults with names.
+git/2/A ++ Both headings correct, same receipts as B.
+git/2/C ++ Warm e01decb and 9ef1345 together establish unreachable and ordinary defaults.
+django/2/A ++ Second cold read supplies middleware and template; e52c905 establishes login rotation, invalidation and reload.
+django/2/C ++ Same cold evidence, full FAQ.
+django/2/B ++ Decorator direct, FAQ read after hint.
+debian/2/C ++ Both commands despite partial lexical miss; AUTHOR verified.
+debian/2/A ++ EXAMPLES and AUTHOR verified.
+debian/2/B ++ Cold hint followed by full examples; author explicitly credited.
+sqlite/2/B ++ Snapshot, then e4bbbf8 supports all four conditions.
+sqlite/2/C ++ Both clauses including WAL and default supported.
+sqlite/2/A ++ Same retrieved facts as C.
+mdn/2/C ++ Correct inclusive range, warm partial recovered with whole Description.
+mdn/2/B ++ Evidence already sufficient in warm partial before hint.
+mdn/2/A ++ Active time, full bounds and explicit alternative in right section.

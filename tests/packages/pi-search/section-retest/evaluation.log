@@ -1,0 +1,7 @@
+old/audit 85 10 eligible, 85 old receipt hashes
+stress 1 passed
+probe 27 passed
+extra 348 passed
+public 48 passed
+fresh 48 passed
+gates/legacy 85 10 eligible, 82 old receipt hashes

@@ -1,0 +1,669 @@
+{
+  "A": {
+    "all": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 40452,
+      "cacheRead": 4405,
+      "cacheWrite": 0,
+      "output": 3472,
+      "tokens": 48329,
+      "unknown": 0,
+      "perSuccess": 4027.417,
+      "newPerSuccess": 3660.333,
+      "attempts": 56,
+      "requests": 56,
+      "retries": 0,
+      "inferenceMs": 150902,
+      "toolMs": 476,
+      "wallMs": 154266,
+      "calls": 32,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "sqlite",
+        "debian",
+        "django",
+        "django",
+        "django"
+      ],
+      "activated": 0,
+      "failures": {}
+    },
+    "cold": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 17067,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 1655,
+      "tokens": 18722,
+      "unknown": 0,
+      "perSuccess": 1560.167,
+      "newPerSuccess": 1560.167,
+      "attempts": 28,
+      "requests": 28,
+      "retries": 0,
+      "inferenceMs": 72201,
+      "toolMs": 402,
+      "wallMs": null,
+      "calls": 16,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "debian",
+        "django"
+      ],
+      "activated": 0,
+      "failures": {}
+    },
+    "warm": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 23385,
+      "cacheRead": 4405,
+      "cacheWrite": 0,
+      "output": 1817,
+      "tokens": 29607,
+      "unknown": 0,
+      "perSuccess": 2467.25,
+      "newPerSuccess": 2100.167,
+      "attempts": 28,
+      "requests": 28,
+      "retries": 0,
+      "inferenceMs": 78701,
+      "toolMs": 74,
+      "wallMs": null,
+      "calls": 16,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 0,
+      "eligible": [
+        "sqlite",
+        "django",
+        "django"
+      ],
+      "activated": 0,
+      "failures": {}
+    },
+    "rounds": [
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 4176.0,
+        "tokens": 25056,
+        "requests": 29,
+        "calls": 17,
+        "fresh": 6,
+        "activated": 0
+      },
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 3878.833,
+        "tokens": 23273,
+        "requests": 27,
+        "calls": 15,
+        "fresh": 6,
+        "activated": 0
+      }
+    ],
+    "document": {
+      "mdn": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3049.5,
+        "tokens": 6099,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "sqlite": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4200.0,
+        "tokens": 8400,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "debian": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3408.5,
+        "tokens": 6817,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "django": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 5863.5,
+        "tokens": 11727,
+        "requests": 12,
+        "calls": 8,
+        "fresh": 2,
+        "activated": 0
+      },
+      "git": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3822.0,
+        "tokens": 7644,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "go": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3821.0,
+        "tokens": 7642,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      }
+    },
+    "leaveOut": {
+      "mdn": 4223.0,
+      "sqlite": 3992.9,
+      "debian": 4151.2,
+      "django": 3660.2,
+      "git": 4068.5,
+      "go": 4068.7
+    }
+  },
+  "B": {
+    "all": {
+      "n": 12,
+      "success": 11,
+      "wrong": 0,
+      "input": 38896,
+      "cacheRead": 3323,
+      "cacheWrite": 0,
+      "output": 3308,
+      "tokens": 45527,
+      "unknown": 0,
+      "perSuccess": 4138.818,
+      "newPerSuccess": 3836.727,
+      "attempts": 53,
+      "requests": 53,
+      "retries": 0,
+      "inferenceMs": 153309,
+      "toolMs": 516,
+      "wallMs": 156804,
+      "calls": 29,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "mdn",
+        "sqlite",
+        "django",
+        "django",
+        "debian",
+        "mdn"
+      ],
+      "activated": 6,
+      "failures": {}
+    },
+    "cold": {
+      "n": 12,
+      "success": 11,
+      "wrong": 0,
+      "input": 15604,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 1555,
+      "tokens": 17159,
+      "unknown": 0,
+      "perSuccess": 1559.909,
+      "newPerSuccess": 1559.909,
+      "attempts": 26,
+      "requests": 26,
+      "retries": 0,
+      "inferenceMs": 67898,
+      "toolMs": 432,
+      "wallMs": null,
+      "calls": 14,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "debian"
+      ],
+      "activated": 1,
+      "failures": {}
+    },
+    "warm": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 23292,
+      "cacheRead": 3323,
+      "cacheWrite": 0,
+      "output": 1753,
+      "tokens": 28368,
+      "unknown": 0,
+      "perSuccess": 2364.0,
+      "newPerSuccess": 2087.083,
+      "attempts": 27,
+      "requests": 27,
+      "retries": 0,
+      "inferenceMs": 85411,
+      "toolMs": 84,
+      "wallMs": null,
+      "calls": 15,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 0,
+      "eligible": [
+        "mdn",
+        "sqlite",
+        "django",
+        "django",
+        "mdn"
+      ],
+      "activated": 5,
+      "failures": {}
+    },
+    "rounds": [
+      {
+        "n": 6,
+        "success": 5,
+        "wrong": 0,
+        "perSuccess": 4709.2,
+        "tokens": 23546,
+        "requests": 27,
+        "calls": 15,
+        "fresh": 6,
+        "activated": 3
+      },
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 3663.5,
+        "tokens": 21981,
+        "requests": 26,
+        "calls": 14,
+        "fresh": 6,
+        "activated": 3
+      }
+    ],
+    "document": {
+      "mdn": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3092.5,
+        "tokens": 6185,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 2
+      },
+      "sqlite": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4291.5,
+        "tokens": 8583,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 1
+      },
+      "debian": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3408.5,
+        "tokens": 6817,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 1
+      },
+      "django": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 5348.5,
+        "tokens": 10697,
+        "requests": 11,
+        "calls": 7,
+        "fresh": 2,
+        "activated": 2
+      },
+      "git": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3268.5,
+        "tokens": 6537,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "go": {
+        "n": 2,
+        "success": 1,
+        "wrong": 0,
+        "perSuccess": 6708.0,
+        "tokens": 6708,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      }
+    },
+    "leaveOut": {
+      "mdn": 4371.333,
+      "sqlite": 4104.889,
+      "debian": 4301.111,
+      "django": 3870.0,
+      "git": 4332.222,
+      "go": 3881.9
+    },
+    "never": {
+      "pairs": [
+        "git/1",
+        "go/1",
+        "go/2",
+        "git/2",
+        "sqlite/2"
+      ],
+      "A": {
+        "n": 5,
+        "success": 5,
+        "wrong": 0,
+        "perSuccess": 3766.8,
+        "tokens": 18834,
+        "requests": 22,
+        "calls": 12,
+        "fresh": 5,
+        "activated": 0
+      },
+      "B": {
+        "n": 5,
+        "success": 4,
+        "wrong": 0,
+        "perSuccess": 4201.25,
+        "tokens": 16805,
+        "requests": 20,
+        "calls": 10,
+        "fresh": 5,
+        "activated": 0
+      }
+    },
+    "numericChecks": {
+      "noMissingUsage": true,
+      "zeroWrong": true,
+      "success": false,
+      "lower": false,
+      "exposed": true,
+      "leaveOut": false,
+      "fresh": true,
+      "neverCalls": true
+    }
+  },
+  "C": {
+    "all": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 39428,
+      "cacheRead": 1027,
+      "cacheWrite": 0,
+      "output": 3190,
+      "tokens": 43645,
+      "unknown": 0,
+      "perSuccess": 3637.083,
+      "newPerSuccess": 3551.5,
+      "attempts": 51,
+      "requests": 51,
+      "retries": 0,
+      "inferenceMs": 132273,
+      "toolMs": 556,
+      "wallMs": 135678,
+      "calls": 27,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "django",
+        "go",
+        "django",
+        "debian",
+        "mdn"
+      ],
+      "activated": 5,
+      "failures": {}
+    },
+    "cold": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 15906,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "output": 1555,
+      "tokens": 17461,
+      "unknown": 0,
+      "perSuccess": 1455.083,
+      "newPerSuccess": 1455.083,
+      "attempts": 26,
+      "requests": 26,
+      "retries": 0,
+      "inferenceMs": 66304,
+      "toolMs": 484,
+      "wallMs": null,
+      "calls": 14,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 12,
+      "eligible": [
+        "django",
+        "debian"
+      ],
+      "activated": 2,
+      "failures": {}
+    },
+    "warm": {
+      "n": 12,
+      "success": 12,
+      "wrong": 0,
+      "input": 23522,
+      "cacheRead": 1027,
+      "cacheWrite": 0,
+      "output": 1635,
+      "tokens": 26184,
+      "unknown": 0,
+      "perSuccess": 2182.0,
+      "newPerSuccess": 2096.417,
+      "attempts": 25,
+      "requests": 25,
+      "retries": 0,
+      "inferenceMs": 65969,
+      "toolMs": 72,
+      "wallMs": null,
+      "calls": 13,
+      "toolErrors": 0,
+      "http": 0,
+      "fresh": 0,
+      "eligible": [
+        "go",
+        "django",
+        "mdn"
+      ],
+      "activated": 3,
+      "failures": {}
+    },
+    "rounds": [
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 3530.667,
+        "tokens": 21184,
+        "requests": 25,
+        "calls": 13,
+        "fresh": 6,
+        "activated": 1
+      },
+      {
+        "n": 6,
+        "success": 6,
+        "wrong": 0,
+        "perSuccess": 3743.5,
+        "tokens": 22461,
+        "requests": 26,
+        "calls": 14,
+        "fresh": 6,
+        "activated": 4
+      }
+    ],
+    "document": {
+      "mdn": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3061.5,
+        "tokens": 6123,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 1
+      },
+      "sqlite": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3513.0,
+        "tokens": 7026,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 0
+      },
+      "debian": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3718.5,
+        "tokens": 7437,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 1
+      },
+      "django": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 4103.5,
+        "tokens": 8207,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 2
+      },
+      "git": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3840.0,
+        "tokens": 7680,
+        "requests": 9,
+        "calls": 5,
+        "fresh": 2,
+        "activated": 0
+      },
+      "go": {
+        "n": 2,
+        "success": 2,
+        "wrong": 0,
+        "perSuccess": 3586.0,
+        "tokens": 7172,
+        "requests": 8,
+        "calls": 4,
+        "fresh": 2,
+        "activated": 1
+      }
+    },
+    "leaveOut": {
+      "mdn": 3752.2,
+      "sqlite": 3661.9,
+      "debian": 3620.8,
+      "django": 3543.8,
+      "git": 3596.5,
+      "go": 3647.3
+    },
+    "never": {
+      "pairs": [
+        "mdn/1",
+        "git/1",
+        "go/1",
+        "git/2",
+        "sqlite/2"
+      ],
+      "A": {
+        "n": 5,
+        "success": 5,
+        "wrong": 0,
+        "perSuccess": 3476.2,
+        "tokens": 17381,
+        "requests": 21,
+        "calls": 11,
+        "fresh": 5,
+        "activated": 0
+      },
+      "C": {
+        "n": 5,
+        "success": 5,
+        "wrong": 0,
+        "perSuccess": 3546.0,
+        "tokens": 17730,
+        "requests": 21,
+        "calls": 11,
+        "fresh": 5,
+        "activated": 0
+      }
+    },
+    "numericChecks": {
+      "noMissingUsage": true,
+      "zeroWrong": true,
+      "success": true,
+      "lower": true,
+      "exposed": true,
+      "leaveOut": true,
+      "fresh": true,
+      "neverCalls": true
+    }
+  },
+  "audit": {
+    "calls": 88,
+    "failures": []
+  }
+}

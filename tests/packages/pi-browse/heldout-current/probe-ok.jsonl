@@ -1,0 +1,1 @@
+{"stage":"probe","seed":303,"kind":"overlay","provider":"openai-codex","model":"gpt-6.2-sol","thinking":"low","piVersion":"1.12.0","git":"d872fabe107f720b44a9363c21f9c64806fda818","version":"0.2.14","order":"AB","arm":"baseline","error":"evaluation-harness-error"}

@@ -1,0 +1,21 @@
+baseline overlay 401 task PASS 23284 11 23122
+prototype overlay 401 task PASS 19950 10 19352
+baseline dynamic 401 task PASS 14883 8 18957
+prototype dynamic 401 task PASS 14813 8 15725
+baseline long 401 task PASS 9766 5 11294
+prototype long 401 task PASS 14981 6 15423
+baseline multi 401 task PASS 15177 8 19099
+prototype multi 401 task PASS 17375 9 20062
+prototype overlay 402 task PASS 23005 9 20177
+baseline overlay 402 task PASS 37859 13 24967
+prototype dynamic 402 task PASS 14908 8 15945
+baseline dynamic 402 task PASS 14841 8 16998
+prototype long 402 task PASS 9301 5 13102
+baseline long 402 task PASS 9409 5 14362
+prototype multi 402 task PASS 15114 8 15851
+baseline multi 402 task PASS 17297 9 21575
+baseline anchor 403 first PASS 7449 4 8403
+baseline anchor 403 continuous PASS 32484 10 22280
+prototype anchor 403 first PASS 7469 4 9263
+prototype anchor 403 continuous PASS 39773 12 27686
+COMPLETED

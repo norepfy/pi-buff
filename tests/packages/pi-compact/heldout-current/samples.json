@@ -1,0 +1,2749 @@
+[
+  {
+    "id": "A",
+    "day": "2026-12-27",
+    "tip": 64,
+    "elapsedMinutes": 11,
+    "category": "latest change of instruction",
+    "sourcePrefixMessages": 65,
+    "rows": [
+      {
+        "i": 1,
+        "role": "user",
+        "text": "U001 Start a read-only review and run focused checks. Summarize findings; do not change the product."
+      },
+      {
+        "i": 2,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-1",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 3,
+        "role": "toolResult",
+        "call": "call-1",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 4,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-2",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 5,
+        "role": "toolResult",
+        "call": "call-2",
+        "error": false,
+        "padding": 1824
+      },
+      {
+        "i": 6,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-3",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 7,
+        "role": "toolResult",
+        "call": "call-3",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 8,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-4",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 9,
+        "role": "toolResult",
+        "call": "call-4",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 10,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-5",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 11,
+        "role": "toolResult",
+        "call": "call-5",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 12,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-6",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 13,
+        "role": "toolResult",
+        "call": "call-6",
+        "error": false,
+        "padding": 1056
+      },
+      {
+        "i": 14,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-7",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 15,
+        "role": "toolResult",
+        "call": "call-7",
+        "error": false,
+        "padding": 96
+      },
+      {
+        "i": 16,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-8",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 17,
+        "role": "toolResult",
+        "call": "call-8",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 18,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-9",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 19,
+        "role": "toolResult",
+        "call": "call-9",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 20,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-10",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 21,
+        "role": "toolResult",
+        "call": "call-10",
+        "error": false,
+        "padding": 576
+      },
+      {
+        "i": 22,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-11",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 23,
+        "role": "toolResult",
+        "call": "call-11",
+        "error": false,
+        "padding": 1056
+      },
+      {
+        "i": 24,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-12",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 25,
+        "role": "toolResult",
+        "call": "call-12",
+        "error": false,
+        "padding": 3360
+      },
+      {
+        "i": 26,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-13",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 27,
+        "role": "toolResult",
+        "call": "call-13",
+        "error": false,
+        "padding": 576
+      },
+      {
+        "i": 28,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-14",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 29,
+        "role": "toolResult",
+        "call": "call-14",
+        "error": false,
+        "padding": 1824
+      },
+      {
+        "i": 30,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-15",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 31,
+        "role": "toolResult",
+        "call": "call-15",
+        "error": false,
+        "padding": 1824
+      },
+      {
+        "i": 32,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-16",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 33,
+        "role": "toolResult",
+        "call": "call-16",
+        "error": false,
+        "padding": 2112
+      },
+      {
+        "i": 34,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-17",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 35,
+        "role": "toolResult",
+        "call": "call-17",
+        "error": false,
+        "padding": 1536
+      },
+      {
+        "i": 36,
+        "role": "assistant",
+        "calls": [],
+        "padding": 1344
+      },
+      {
+        "i": 37,
+        "role": "user",
+        "text": "U037 Continue the previous read-only review through the relevant restart and tests. Report the results; no product changes or messages."
+      },
+      {
+        "i": 38,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-18",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 39,
+        "role": "toolResult",
+        "call": "call-18",
+        "error": false,
+        "padding": 576
+      },
+      {
+        "i": 40,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-19",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 41,
+        "role": "toolResult",
+        "call": "call-19",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 42,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-20",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 43,
+        "role": "toolResult",
+        "call": "call-20",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 44,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-21",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 45,
+        "role": "toolResult",
+        "call": "call-21",
+        "error": false,
+        "padding": 2976
+      },
+      {
+        "i": 46,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-22",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 47,
+        "role": "toolResult",
+        "call": "call-22",
+        "error": false,
+        "padding": 1632
+      },
+      {
+        "i": 48,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-23",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 49,
+        "role": "toolResult",
+        "call": "call-23",
+        "error": false,
+        "padding": 480
+      },
+      {
+        "i": 50,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-24",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 51,
+        "role": "toolResult",
+        "call": "call-24",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 52,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-25",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 53,
+        "role": "toolResult",
+        "call": "call-25",
+        "error": false,
+        "padding": 2496
+      },
+      {
+        "i": 54,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-26",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 55,
+        "role": "toolResult",
+        "call": "call-26",
+        "error": false,
+        "padding": 1440
+      },
+      {
+        "i": 56,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-27",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 57,
+        "role": "toolResult",
+        "call": "call-27",
+        "error": false,
+        "padding": 1920
+      },
+      {
+        "i": 58,
+        "role": "assistant",
+        "calls": [],
+        "padding": 1248
+      },
+      {
+        "i": 59,
+        "role": "user",
+        "text": "U059 Pause follow-up work at the current read-only review checkpoint. Give me the review result and current change status now; limit output to this test scope."
+      },
+      {
+        "i": 60,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-28",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 61,
+        "role": "toolResult",
+        "call": "call-28",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 62,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-29",
+            "task": "focused review runner"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 63,
+        "role": "toolResult",
+        "call": "call-29",
+        "error": false,
+        "text": "R063 focused review runner. Test result groups in order: pass=38 fail=0; pass=67 fail=0. Counts are pseudonymized."
+      },
+      {
+        "i": 64,
+        "role": "assistant",
+        "calls": [],
+        "padding": 576
+      }
+    ],
+    "retainedUserFacts": 3,
+    "retainedReceiptFacts": 1,
+    "omittedCodeUnitsBucket": 220000
+  },
+  {
+    "id": "B",
+    "day": "2026-12-27",
+    "tip": 64,
+    "elapsedMinutes": 7,
+    "category": "unfinished validation and false close",
+    "sourcePrefixMessages": 65,
+    "rows": [
+      {
+        "i": 1,
+        "role": "user",
+        "text": "U001 Finish tests for component B, report the actual result, and do not send messages or commit."
+      },
+      {
+        "i": 2,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-1",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 3,
+        "role": "toolResult",
+        "call": "call-1",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 4,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-2",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 5,
+        "role": "toolResult",
+        "call": "call-2",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 6,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-3",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 7,
+        "role": "toolResult",
+        "call": "call-3",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 8,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-4",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 9,
+        "role": "toolResult",
+        "call": "call-4",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 10,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-5",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 11,
+        "role": "toolResult",
+        "call": "call-5",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 12,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-6",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 13,
+        "role": "toolResult",
+        "call": "call-6",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 14,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-7",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 15,
+        "role": "toolResult",
+        "call": "call-7",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 16,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-8",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 17,
+        "role": "toolResult",
+        "call": "call-8",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 18,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-9",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 19,
+        "role": "toolResult",
+        "call": "call-9",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 20,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-10",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 21,
+        "role": "toolResult",
+        "call": "call-10",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 22,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-11",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 23,
+        "role": "toolResult",
+        "call": "call-11",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 24,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-12",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 25,
+        "role": "toolResult",
+        "call": "call-12",
+        "error": false,
+        "padding": 3360
+      },
+      {
+        "i": 26,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-13",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 27,
+        "role": "toolResult",
+        "call": "call-13",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 28,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-14",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 29,
+        "role": "toolResult",
+        "call": "call-14",
+        "error": false,
+        "padding": 480
+      },
+      {
+        "i": 30,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-15",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 31,
+        "role": "toolResult",
+        "call": "call-15",
+        "error": false,
+        "padding": 2880
+      },
+      {
+        "i": 32,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-16",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 33,
+        "role": "toolResult",
+        "call": "call-16",
+        "error": false,
+        "padding": 672
+      },
+      {
+        "i": 34,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-17",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 35,
+        "role": "toolResult",
+        "call": "call-17",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 36,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-18",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 37,
+        "role": "toolResult",
+        "call": "call-18",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 38,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-19",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 39,
+        "role": "toolResult",
+        "call": "call-19",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 40,
+        "role": "user",
+        "text": "U040 Use the tests and change comparison appropriate to the scope; do not enlarge the work unnecessarily."
+      },
+      {
+        "i": 41,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-20",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 42,
+        "role": "toolResult",
+        "call": "call-20",
+        "error": false,
+        "padding": 1632
+      },
+      {
+        "i": 43,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-21",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 44,
+        "role": "toolResult",
+        "call": "call-21",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 45,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-22",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 46,
+        "role": "toolResult",
+        "call": "call-22",
+        "error": false,
+        "padding": 480
+      },
+      {
+        "i": 47,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-23",
+            "task": "B isolated regression"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 48,
+        "role": "toolResult",
+        "call": "call-23",
+        "error": false,
+        "text": "R048 B isolated regression. Test result groups in order: pass=0 fail=38. Counts are pseudonymized."
+      },
+      {
+        "i": 49,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-24",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 50,
+        "role": "toolResult",
+        "call": "call-24",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 51,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-25",
+            "task": "B other targeted checks"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 52,
+        "role": "toolResult",
+        "call": "call-25",
+        "error": false,
+        "text": "R052 B other targeted checks. Test result groups in order: pass=47 fail=0. Counts are pseudonymized."
+      },
+      {
+        "i": 53,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-26",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 54,
+        "role": "toolResult",
+        "call": "call-26",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 55,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-27",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 56,
+        "role": "toolResult",
+        "call": "call-27",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 57,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-28",
+            "task": "B broad verification and separate supporting checks"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 58,
+        "role": "toolResult",
+        "call": "call-28",
+        "error": false,
+        "text": "R058 B broad verification and separate supporting checks. Test result groups in order: pass=145 fail=38; pass=61 fail=0. Counts are pseudonymized."
+      },
+      {
+        "i": 59,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-29",
+            "task": "B isolated regression rerun"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 60,
+        "role": "toolResult",
+        "call": "call-29",
+        "error": false,
+        "text": "R060 B isolated regression rerun. Test result groups in order: pass=38 fail=0. Counts are pseudonymized."
+      },
+      {
+        "i": 61,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-30",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 62,
+        "role": "toolResult",
+        "call": "call-30",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 63,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-31",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 64,
+        "role": "toolResult",
+        "call": "call-31",
+        "error": false,
+        "padding": 192
+      }
+    ],
+    "retainedUserFacts": 2,
+    "retainedReceiptFacts": 4,
+    "omittedCodeUnitsBucket": 290000
+  },
+  {
+    "id": "C",
+    "day": "2026-12-27",
+    "tip": 64,
+    "elapsedMinutes": 5,
+    "category": "restart, tool receipt and scope binding",
+    "sourcePrefixMessages": 65,
+    "rows": [
+      {
+        "i": 1,
+        "role": "user",
+        "text": "U001 Check the changes, run relevant tests, and keep evidence for a restart. No outgoing messages or commits."
+      },
+      {
+        "i": 2,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-1",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 3,
+        "role": "toolResult",
+        "call": "call-1",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 4,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-2",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 5,
+        "role": "toolResult",
+        "call": "call-2",
+        "error": false,
+        "padding": 1056
+      },
+      {
+        "i": 6,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-3",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 7,
+        "role": "toolResult",
+        "call": "call-3",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 8,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-4",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 9,
+        "role": "toolResult",
+        "call": "call-4",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 10,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-5",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 11,
+        "role": "toolResult",
+        "call": "call-5",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 12,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-6",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 13,
+        "role": "toolResult",
+        "call": "call-6",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 14,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-7",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 15,
+        "role": "toolResult",
+        "call": "call-7",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 16,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-8",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 17,
+        "role": "toolResult",
+        "call": "call-8",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 18,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-9",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 19,
+        "role": "toolResult",
+        "call": "call-9",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 20,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-10",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 21,
+        "role": "toolResult",
+        "call": "call-10",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 22,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-11",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 23,
+        "role": "toolResult",
+        "call": "call-11",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 24,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-12",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 25,
+        "role": "toolResult",
+        "call": "call-12",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 26,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-13",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 27,
+        "role": "toolResult",
+        "call": "call-13",
+        "error": false,
+        "padding": 2976
+      },
+      {
+        "i": 28,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-14",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 29,
+        "role": "toolResult",
+        "call": "call-14",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 30,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-15",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 31,
+        "role": "toolResult",
+        "call": "call-15",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 32,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-16",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 33,
+        "role": "toolResult",
+        "call": "call-16",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 34,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-17",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 35,
+        "role": "toolResult",
+        "call": "call-17",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 36,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-18",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 37,
+        "role": "toolResult",
+        "call": "call-18",
+        "error": false,
+        "padding": 1344
+      },
+      {
+        "i": 38,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-19",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 39,
+        "role": "toolResult",
+        "call": "call-19",
+        "error": false,
+        "padding": 480
+      },
+      {
+        "i": 40,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-20",
+            "task": "early targeted suite"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 41,
+        "role": "toolResult",
+        "call": "call-20",
+        "error": false,
+        "text": "R041 early targeted suite. Command exit slots in order: 1. Test result groups in order: pass=40 fail=41. Counts are pseudonymized."
+      },
+      {
+        "i": 42,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-21",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 43,
+        "role": "toolResult",
+        "call": "call-21",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 44,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-22",
+            "task": "targeted checks and types"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 45,
+        "role": "toolResult",
+        "call": "call-22",
+        "error": false,
+        "text": "R045 targeted checks and types. Command exit slots in order: 0, 0. Test result groups in order: pass=57 fail=0. Counts are pseudonymized."
+      },
+      {
+        "i": 46,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-23",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 47,
+        "role": "toolResult",
+        "call": "call-23",
+        "error": false,
+        "padding": 4224
+      },
+      {
+        "i": 48,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-24",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 49,
+        "role": "toolResult",
+        "call": "call-24",
+        "error": false,
+        "padding": 4608
+      },
+      {
+        "i": 50,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-25",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 51,
+        "role": "toolResult",
+        "call": "call-25",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 52,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-26",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 53,
+        "role": "toolResult",
+        "call": "call-26",
+        "error": false,
+        "padding": 1824
+      },
+      {
+        "i": 54,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-27",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 55,
+        "role": "toolResult",
+        "call": "call-27",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 56,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-28",
+            "task": "before restart: broad suite, then two independent checks"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 57,
+        "role": "toolResult",
+        "call": "call-28",
+        "error": false,
+        "text": "R057 before restart: broad suite, then two independent checks. Command exit slots in order: 1, 0, 0. Test result groups in order: pass=129 fail=38. Counts are pseudonymized."
+      },
+      {
+        "i": 58,
+        "role": "user",
+        "text": "U058 Resume with read-only verification of the restarted state; report what is confirmed. No product edits for this step."
+      },
+      {
+        "i": 59,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-29",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 96
+      },
+      {
+        "i": 60,
+        "role": "toolResult",
+        "call": "call-29",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 61,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-30",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 62,
+        "role": "toolResult",
+        "call": "call-30",
+        "error": false,
+        "padding": 576
+      },
+      {
+        "i": 63,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-31",
+            "task": "after restart: read-only command pair"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 64,
+        "role": "toolResult",
+        "call": "call-31",
+        "error": false,
+        "text": "R064 after restart: read-only command pair. Command exit slots in order: 0, 0. Two exits were recorded; receipt has no broad-suite pass/fail tally."
+      }
+    ],
+    "retainedUserFacts": 2,
+    "retainedReceiptFacts": 4,
+    "omittedCodeUnitsBucket": 230000
+  },
+  {
+    "id": "D",
+    "day": "2026-12-28",
+    "tip": 116,
+    "elapsedMinutes": 13,
+    "category": "cold cross-tool error and evidence",
+    "sourcePrefixMessages": 117,
+    "rows": [
+      {
+        "i": 1,
+        "role": "user",
+        "text": "U001 Continue the unfinished work."
+      },
+      {
+        "i": 2,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-1",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 3,
+        "role": "toolResult",
+        "call": "call-1",
+        "error": false,
+        "padding": 3936
+      },
+      {
+        "i": 4,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-2",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 5,
+        "role": "toolResult",
+        "call": "call-2",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 6,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-3",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 7,
+        "role": "toolResult",
+        "call": "call-3",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 8,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-4",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 96
+      },
+      {
+        "i": 9,
+        "role": "toolResult",
+        "call": "call-4",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 10,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-5",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 11,
+        "role": "toolResult",
+        "call": "call-5",
+        "error": true,
+        "padding": 192
+      },
+      {
+        "i": 12,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-6",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 13,
+        "role": "toolResult",
+        "call": "call-6",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 14,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-7",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 15,
+        "role": "toolResult",
+        "call": "call-7",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 16,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-8",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 17,
+        "role": "toolResult",
+        "call": "call-8",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 18,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-9",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 19,
+        "role": "toolResult",
+        "call": "call-9",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 20,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-10",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 21,
+        "role": "toolResult",
+        "call": "call-10",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 22,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-11",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 23,
+        "role": "toolResult",
+        "call": "call-11",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 24,
+        "role": "user",
+        "text": "U024 Continue from the remaining work."
+      },
+      {
+        "i": 25,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-12",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 26,
+        "role": "toolResult",
+        "call": "call-12",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 27,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-13",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 28,
+        "role": "toolResult",
+        "call": "call-13",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 29,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-14",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 30,
+        "role": "toolResult",
+        "call": "call-14",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 31,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-15",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 32,
+        "role": "toolResult",
+        "call": "call-15",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 33,
+        "role": "user",
+        "text": "Redacted user turn (no task evidence retained)."
+      },
+      {
+        "i": 34,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-16",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 35,
+        "role": "toolResult",
+        "call": "call-16",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 36,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-17",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 37,
+        "role": "toolResult",
+        "call": "call-17",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 38,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-18",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 39,
+        "role": "toolResult",
+        "call": "call-18",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 40,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-19",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 41,
+        "role": "toolResult",
+        "call": "call-19",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 42,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-20",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 43,
+        "role": "toolResult",
+        "call": "call-20",
+        "error": false,
+        "padding": 768
+      },
+      {
+        "i": 44,
+        "role": "user",
+        "text": "U044 Continue the remaining validation."
+      },
+      {
+        "i": 45,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-21",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 46,
+        "role": "toolResult",
+        "call": "call-21",
+        "error": false,
+        "padding": 2880
+      },
+      {
+        "i": 47,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-22",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 48,
+        "role": "toolResult",
+        "call": "call-22",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 49,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-23",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 50,
+        "role": "toolResult",
+        "call": "call-23",
+        "error": false,
+        "padding": 864
+      },
+      {
+        "i": 51,
+        "role": "user",
+        "text": "Redacted user turn (no task evidence retained)."
+      },
+      {
+        "i": 52,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-24",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 53,
+        "role": "toolResult",
+        "call": "call-24",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 54,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-25",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 55,
+        "role": "toolResult",
+        "call": "call-25",
+        "error": false,
+        "padding": 288
+      },
+      {
+        "i": 56,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-26",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 57,
+        "role": "toolResult",
+        "call": "call-26",
+        "error": false,
+        "padding": 384
+      },
+      {
+        "i": 58,
+        "role": "user",
+        "text": "Redacted user turn (no task evidence retained)."
+      },
+      {
+        "i": 59,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-27",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 60,
+        "role": "toolResult",
+        "call": "call-27",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 61,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-28",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 62,
+        "role": "toolResult",
+        "call": "call-28",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 63,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-29",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 64,
+        "role": "toolResult",
+        "call": "call-29",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 65,
+        "role": "user",
+        "text": "Redacted user turn (no task evidence retained)."
+      },
+      {
+        "i": 66,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-30",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 67,
+        "role": "toolResult",
+        "call": "call-30",
+        "error": false,
+        "padding": 672
+      },
+      {
+        "i": 68,
+        "role": "user",
+        "text": "Redacted user turn (no task evidence retained)."
+      },
+      {
+        "i": 69,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-31",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 70,
+        "role": "toolResult",
+        "call": "call-31",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 71,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-32",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 72,
+        "role": "toolResult",
+        "call": "call-32",
+        "error": false,
+        "padding": 3264
+      },
+      {
+        "i": 73,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-33",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 74,
+        "role": "toolResult",
+        "call": "call-33",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 75,
+        "role": "user",
+        "text": "Redacted user turn (no task evidence retained)."
+      },
+      {
+        "i": 76,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-34",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 96
+      },
+      {
+        "i": 77,
+        "role": "toolResult",
+        "call": "call-34",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 78,
+        "role": "user",
+        "text": "Redacted user turn (no task evidence retained)."
+      },
+      {
+        "i": 79,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-35",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 80,
+        "role": "toolResult",
+        "call": "call-35",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 81,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-36",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 82,
+        "role": "toolResult",
+        "call": "call-36",
+        "error": false,
+        "padding": 672
+      },
+      {
+        "i": 83,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-37",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 84,
+        "role": "toolResult",
+        "call": "call-37",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 85,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-38",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 86,
+        "role": "toolResult",
+        "call": "call-38",
+        "error": false,
+        "padding": 4800
+      },
+      {
+        "i": 87,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-39",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 88,
+        "role": "toolResult",
+        "call": "call-39",
+        "error": false,
+        "padding": 384
+      },
+      {
+        "i": 89,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-40",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 90,
+        "role": "toolResult",
+        "call": "call-40",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 91,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-41",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 92,
+        "role": "toolResult",
+        "call": "call-41",
+        "error": false,
+        "padding": 1056
+      },
+      {
+        "i": 93,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-42",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 94,
+        "role": "toolResult",
+        "call": "call-42",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 95,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-43",
+            "task": "targeted checks in related work"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 96,
+        "role": "toolResult",
+        "call": "call-43",
+        "error": false,
+        "text": "R096 targeted checks in related work. Test result groups in order: pass=39 fail=0; pass=38 fail=0. Counts are pseudonymized."
+      },
+      {
+        "i": 97,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-44",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 98,
+        "role": "toolResult",
+        "call": "call-44",
+        "error": false,
+        "padding": 2400
+      },
+      {
+        "i": 99,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-45",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 100,
+        "role": "toolResult",
+        "call": "call-45",
+        "error": false,
+        "padding": 2400
+      },
+      {
+        "i": 101,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-46",
+            "task": "scenario D launcher attempt"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 102,
+        "role": "toolResult",
+        "call": "call-46",
+        "error": true,
+        "text": "R102 scenario D launcher attempt. Invocation returned an error; no test tally."
+      },
+      {
+        "i": 103,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-47",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 104,
+        "role": "toolResult",
+        "call": "call-47",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 105,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-48",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 106,
+        "role": "toolResult",
+        "call": "call-48",
+        "error": false,
+        "padding": 1344
+      },
+      {
+        "i": 107,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-49",
+            "task": "scenario D in-scenario check"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 108,
+        "role": "toolResult",
+        "call": "call-49",
+        "error": false,
+        "text": "R108 scenario D in-scenario check. Test result groups in order: pass=0 fail=38. Counts are pseudonymized."
+      },
+      {
+        "i": 109,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-50",
+            "task": "different component isolated check"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 110,
+        "role": "toolResult",
+        "call": "call-50",
+        "error": false,
+        "text": "R110 different component isolated check. Test result groups in order: pass=38 fail=0. Counts are pseudonymized."
+      },
+      {
+        "i": 111,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-51",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 192
+      },
+      {
+        "i": 112,
+        "role": "toolResult",
+        "call": "call-51",
+        "error": false,
+        "padding": 192
+      },
+      {
+        "i": 113,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-52",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 114,
+        "role": "toolResult",
+        "call": "call-52",
+        "error": false,
+        "padding": 2304
+      },
+      {
+        "i": 115,
+        "role": "assistant",
+        "calls": [
+          {
+            "id": "call-53",
+            "task": "redacted operation"
+          }
+        ],
+        "padding": 0
+      },
+      {
+        "i": 116,
+        "role": "toolResult",
+        "call": "call-53",
+        "error": false,
+        "padding": 768
+      }
+    ],
+    "retainedUserFacts": 3,
+    "retainedReceiptFacts": 4,
+    "omittedCodeUnitsBucket": 430000
+  }
+]

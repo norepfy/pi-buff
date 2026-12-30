@@ -449,28 +449,20 @@ else:
 
     def test_name_tool_on_first_prompt(self):
         a = Terminal(self, "left")
-        self.calls["name"] = dict(op="name", name="小蓝")
-        a.submit("provider-call-name", "Publish this peer name?")
-        a.submit("", "tool-finished-2")
-        self.assertEqual(self.rows("SELECT name FROM contacts"), [])
-        a.submit("provider-call-name", "Publish this peer name?")
-        a.submit("\x1b[B", "tool-finished-4")
+        self.call(a, "name", op="name", name="小蓝")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("小蓝",)])
+        self.call(a, "rename", op="name", name="Blue")
+        self.assertEqual(self.rows("SELECT name FROM contacts"), [("Blue",)])
 
-    def call(self, terminal, key, choice=None, **request):
-        """Have the provider call peer; answer its dialog; return (dialog, tool result)."""
+    def call(self, terminal, key, **request):
         self.calls[key] = request
         before = len(self.requests)
         prompt, done = "provider-call-" + key, f"tool-finished-{before + 2}"
-        dialog = terminal.submit(prompt, "Allow" if choice else done)
-        if choice:
-            self.assertEqual(len(self.requests), before + 1)  # Nothing continues before the user decides.
-            os.write(terminal.master, choice)
-            terminal.wait(done)
+        output = terminal.submit(prompt, done)
         self.assertEqual(len(self.requests), before + 2)
         result = self.requests[-1]["messages"][-1]
         self.assertEqual((result["role"], result["tool_call_id"]), ("tool", "call-" + key))
-        return dialog, str(result["content"])
+        return output, str(result["content"])
 
     def rows(self, query):
         database = sqlite3.connect(self.home / ".pi/agent/pi-peer/mail.db", timeout=5)
@@ -537,7 +529,7 @@ else:
         self.assertEqual(receive("hello")["token"], "test")
         receive("ready")
 
-        def begin(key, request, preview=None, allow=True, user="guest", chat="group"):
+        def begin(key, request, allow=True, user="guest", chat="group"):
             self.calls[key] = request
             done = f"tool-finished-{len(self.requests) + 2}"
             send(type="prompt", id=key, text="provider-call-" + key,
@@ -545,10 +537,7 @@ else:
             receive("accepted")
             auth = receive("request")
             self.assertEqual((auth["action"], auth["deliveryId"]), ("entry", key))
-            if preview:
-                self.assertIn(preview, auth["preview"])
-            else:
-                self.assertNotIn("preview", auth)
+            self.assertEqual(set(auth), {"type", "id", "action", "deliveryId"})
             send(type="response", id=auth["id"], ok=allow, text="cancelled")
             return done
 
@@ -559,7 +548,7 @@ else:
             self.assertIn("Alice", str(self.requests[-1]["messages"][-1]["content"]))
 
         def name(key, alias, allow=True):
-            remote.wait(begin(key, dict(op="name", name=alias), alias, allow))
+            remote.wait(begin(key, dict(op="name", name=alias), allow=allow))
             receive("done")
             receive("release")
             return str(self.requests[-1]["messages"][-1]["content"])

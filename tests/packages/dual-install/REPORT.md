@@ -1,6 +1,12 @@
 # F · 双安装离线 SDK 对照
 
-**同来源已修复，跨来源仍未通过，阻止发布。** 这是离线 SDK 对照，不是完整终端或聊天验收。Pi 1.10.0、1.12.0 的观察一致。两轮各 40 个场景，分别测启动、恢复、重载，无中途缺失。
+**单装和同来源双装必须通过；受信任项目混用 npm 与 Git 的已知上游冲突单列为失败，不计通过。** 仍须查看全矩阵，其他失败、漏测或越权均不能按此例外处理。
+
+## 当前验收（Codex 0.3.0、Lark 0.11.0、Peer 0.10.0）
+
+- Pi 1.10.0 和 1.12.0，均测启动、恢复和重载。`--supported` 共 32 个场景、96 个阶段：单装 48/48、同来源双装 36/36、跨来源的不受信任项目隔离 12/12 通过。未改任何单阶段判定。
+- 默认全矩阵仍以非零退出：40 个场景，**24/120 失败**，0 个不完整。失败限于受信任的 npm/Git 混装（含直接信任对照）。Pi 按 npm 包名和 Git 仓库分别确定身份，同一版本也会重复加载；即使只有同名技能、没有扩展代码也会冲突。
+- 另用隔离 HOME、真实 Pi 伪终端和 Lark worker 验证三个候选包一起加载。两版 Pi × npm/Git × 仅全局/仅项目/同来源双装 × 终端/聊天 × 启动/恢复/重载，72/72 阶段通过。核对命令来源、动作提供方数量、Peer 列表调用、聊天授权和结果次数。使用回环模型和模拟控制端的 Unix 套接字，未连接线上飞书或真实消费。离线 SDK 结果本身不能替代入口测试。
 
 ## 发版复核：逐包排除干扰
 
@@ -20,7 +26,7 @@
 
 - 选中的会话启动时才为 `example.pick` 和 `example.source` 订阅事件。被信任检查淘汰的副本不再注册；重绑先取消旧订阅，关闭时注销。复制出的示例也使用相同的生命周期。没有修改 Lark 对多个提供方的拒绝规则。
 - [修复后原始记录](after.json)：主矩阵 **12/96 失败**，直接指定信任状态的额外诊断 **12/24 失败**。同来源双装共 **36/36 通过**（主矩阵 24，额外诊断 12）。每个同来源双装阶段两个演示动作均只有一个提供方，选饮品执行一次、提示两次。所有单装和不受信任场景与各自预期一致。
-- 剩余 **24/120 失败**全部是受信任的跨来源双装。两个方向的 npm 与 Git 包均被当作不同身份。直到两版宿主、两个方向在信任/不信任项目下均与正确的单装行为一致，且在真实终端和受支持聊天中验证启动、恢复、重载，不能宣布双安装通过。不能隐藏报错、绕过项目权限或放宽会话锁。
+- 剩余 **24/120 失败**全部是受信任的跨来源双装。两个方向的 npm 与 Git 包均被当作不同身份。这些结果不能称为跨来源兼容。不能隐藏报错、绕过项目权限或放宽会话锁。
 - 两轮结果均记录 `packages` 下各扩展实际复制内容的哈希。后一次判定额外检查演示提示次数和源码提供方数量。
 
 ## 修复前：[原始记录](results.json)
@@ -48,11 +54,14 @@
 ```sh
 base=/path/to/isolated-sdk-copies
 out=$(mktemp -d /tmp/pi-dual.XXXXXXXX)
-echo "$out/results.json"
+env -i HOME="$out" PATH="$base/bin:$PATH" python3 -ISB tests/packages/dual-install/run.py "$base" --supported > "$out/supported.json"
+# Terminal and worker (requires Linux PTY and loopback)
+env -i HOME="$out" PATH="$base/bin:$PATH" python3 -ISB tests/packages/dual-install/entry.py "$base"
+# Full diagnostics: inspect every failure independently of the supported run.
 env -i HOME="$out" PATH="$base/bin:$PATH" python3 -ISB tests/packages/dual-install/run.py "$base" > "$out/results.json"
 ```
 
-退出 1 表示检测到差异或失败（本次如此），2 表示子进程异常或阶段不完整。先保留输出再核对，不要把失败转成成功。检查生成的 JSON：
+两次运行分别记录退出码：0 表示该次所测范围通过，1 表示检测到差异或失败，2 表示子进程异常或阶段不完整。先保留输出再核对，不要把失败转成成功。检查生成的 JSON：
 
 - `packages` 记录两个来源的真实标识、版本、入口和各包所复制文件的 SHA-256 汇总。两处同一份代码快照，分别预置到 Pi 管理的 npm 或 Git 缓存。两级 settings 只配包标识，不传扩展路径；按实际 `sourceInfo` 的来源、作用域、origin 及解析路径核对。
 - `rows[].case` 是 [SDK, 全局来源, 项目来源, 信任方式]；`direct` 是额外诊断。各阶段的 `bootstrap`（预加载路径）、`loaded`（最终路径和包身份）是 `paths` 的零基索引；`observation` 索引 `observations`，标准流索引 `logs`。G/P 为全局/项目。相同值共用记录，未合并试验；临时根、依赖路径和 PID 已归一化。双装的 `issues.vsSingle`（issues 数组中的对象）列出相对同版本首选单装的差异，预加载输入不参与差异判定。例：`rows[7]` 同源、`rows[10]` 跨源。

@@ -41,7 +41,7 @@ async function setup(t) {
         async confirm(title, text) { s.confirms.push([title, text]); return true; },
         async select(title, labels, options) {
           s.choices.push({ title, options });
-          return s.agree ? labels.at(-1) : labels[0];
+          return labels[0];
         } },
     };
     s.emit = (name, event = {}) => events[name]?.(event, ctx);
@@ -387,7 +387,7 @@ test("inbound mail cannot borrow a managed worker's credentials or bypass its en
   const chat = [], checks = [];
   const worker = await session("worker", true, () => ({
     signal: new AbortController().signal,
-    async authorize(preview) { checks.push(preview); },
+    async authorize(signal) { checks.push(signal); },
     defer: () => async text => chat.push(text),
   }));
   const c = await session("lab");
@@ -714,13 +714,12 @@ async function managed(t) {
   const lifetime = new AbortController();
   let current;
   const dm = await session("dm", false, () => current);
-  const input = (content, { approve = false, check, send } = {}) => {
+  const input = (content, { check, send } = {}) => {
     current = {
       signal: lifetime.signal,
-      async authorize(preview) {
-        auth.push(preview);
+      async authorize(signal) {
+        auth.push(signal);
         await check?.();
-        if (preview && !approve) throw Error("denied");
       },
       receipt: text => receipts.push(text),
       defer: () => Object.assign(async answer => { await send?.(); answers.push(answer); }, {
@@ -956,18 +955,41 @@ test("changing the current DM during an access check cancels the send", async t 
   assert.deepEqual(receipts, []);
 });
 
-test("naming by tool needs a new decision for every change; reset never transfers an old reply", async t => {
+test("managed naming forwards the tool signal and cannot commit after cancellation", async t => {
+  const { dm, input, auth } = await managed(t);
+  const stop = new AbortController();
+  input("Name this session pilot", { check: () => stop.abort() });
+  await assert.rejects(dm.definition.execute("rename", { op: "name", name: "pilot" }, stop.signal), { name: "AbortError" });
+  assert.equal(auth[0], stop.signal);
+  assert.equal(dm.status, undefined);
+});
+
+test("a revoked, superseded or racing rename cannot replace the current name", async t => {
+  const { dm, input } = await managed(t);
+  const rename = () => dm.tool({ op: "name", name: "stale" });
+  input("Name this session stale", { check() { throw Error("revoked"); } });
+  await assert.rejects(rename(), /revoked/);
+  assert.equal(dm.status, undefined);
+  input("Name this session stale", { check() { input("Stop"); } });
+  await assert.rejects(rename(), /changed/);
+  assert.equal(dm.status, undefined);
+  input("Name this session stale", { check: () => dm.command("name newer") });
+  await assert.rejects(rename(), /changed/);
+  assert.equal(dm.status, "😎 newer");
+});
+
+test("managed naming checks access without confirmation; reset never transfers an old reply", async t => {
   const { dm, b, input, auth, ask, tick, session } = await managed(t);
-  input("Name this session alpha", { approve: true });
+  input("Name this session alpha");
   await dm.tool({ op: "name", name: "alpha" });
-  assert.match(auth.at(-1), /alpha/);
-  assert.match(auth.at(-1), /resum|reopen|remember/i);
   assert.match(await b.command(""), /alpha/);
   dm.finish();
   input("Rename it beta");
-  await assert.rejects(dm.tool({ op: "name", name: "beta" }), /denied/);
-  assert(auth.at(-1).includes("alpha") && auth.at(-1).includes("beta"));
-  assert.match(await b.command(""), /alpha/);
+  await dm.tool({ op: "name", name: "beta" });
+  assert.deepEqual(auth, [undefined, undefined]);
+  assert.equal(dm.confirms.length + dm.choices.length, 0);
+  assert.match(await b.command(""), /beta/);
+  assert.doesNotMatch(await b.command(""), /alpha/);
   dm.finish();
   input("ask main status");
   const id = (await ask()).split(" ")[0];
@@ -977,8 +999,8 @@ test("naming by tool needs a new decision for every change; reset never transfer
   const fresh = await session("fresh", false, () => ({
     signal: new AbortController().signal, async authorize() {},
   }));
-  assert.doesNotMatch(await b.command(""), /alpha/);
-  await fresh.command("name alpha");
+  assert.doesNotMatch(await b.command(""), /beta/);
+  await fresh.command("name beta");
   await assert.rejects(fresh.tool({ op: "ask", thread: id, text: "status" }), /Unknown/);
   b.finish("old answer");
   await tick();
@@ -993,7 +1015,7 @@ test("a queued managed input after local work binds its own one-use return addre
   let available = true;
   const remote = await session("managed", false, () => {
     assert.ok(available);
-    return { signal: controller.signal, async authorize(preview) { auth.push(preview); },
+    return { signal: controller.signal, async authorize(signal) { auth.push(signal); },
       defer: () => async text => { deliveries.push(text); } };
   });
   remote.emit("before_agent_start", { messageType: "user" });
@@ -1200,7 +1222,7 @@ test("a fork or session switch never inherits a name or reapplies the launch fla
   }
 });
 
-test("named peers use their alias alone in confirmations, contacts, messages and replies", async t => {
+test("named peers use their alias alone in contacts, messages and replies", async t => {
   const { a, b, tick } = await setup(t);
   const named = await a.command("name 小蓝");
   assert.ok(named.includes("小蓝") && named.trim() !== "小蓝");
@@ -1232,18 +1254,16 @@ test("named peers use their alias alone in confirmations, contacts, messages and
   assert.equal(a.rows()[0].text, "OK");
 });
 
-test("names are cancellable, completion never offers control commands or modifies text", async t => {
+test("local naming and renaming are direct, with conflicts and completion preserved", async t => {
   const { a, b } = await setup(t);
-  for (let i = 0; i < 2; i++)
-    await assert.rejects(a.tool({ op: "name", name: "guest" }), /Cancelled/);
-  assert.equal(a.status, undefined);
-  assert.doesNotMatch(await b.command(""), /guest/);
-  a.agree = true;
-  const confirmation = await a.tool({ op: "name", name: "guest" });
-  assert.ok(confirmation.includes("guest") && confirmation.trim() !== "guest");
-  assert.doesNotMatch(confirmation, /#/);
-  assert.match(a.choices[0].title, /resum|reopen|remember/i);
-  assert.equal(a.choices[0].options.blockedKind, "permission");
+  await a.tool({ op: "name", name: "first" });
+  assert.equal(a.status, "😎 first");
+  const result = await a.tool({ op: "name", name: "guest" });
+  assert.match(result, /guest/);
+  assert.doesNotMatch(result, /#/);
+  await assert.rejects(a.tool({ op: "name", name: "ＭＡＩＮ" }), /already taken/);
+  await assert.rejects(a.tool({ op: "name", name: "bad name" }), /letters/);
+  assert.equal(a.confirms.length + a.choices.length, 0);
   assert.equal(a.status, "😎 guest");
   assert.equal(b.status, "😎 main");
   assert.deepEqual(b.complete("na").map(r => r.value), ["name "]);
@@ -1337,8 +1357,8 @@ test("a managed follow-up after a peer answer uses its own permission and return
   const checks = [], answers = [];
   let allowed = false;
   const s = await session("remote", true, () => ({
-    signal: new AbortController().signal, authorize: async preview => {
-      checks.push(preview);
+    signal: new AbortController().signal, authorize: async signal => {
+      checks.push(signal);
       if (!allowed) throw Error("revoked");
     },
     defer: () => async answer => answers.push(answer),

@@ -41,7 +41,8 @@ decision probe, not an end-to-end chat or a reliability estimate.
 
 The user chooses whom to trust. A name selects its current holder at send
 time; a thread selects its original participant. The entry checks live
-access, not wording. Only publishing or changing a name needs a preview.
+access, not wording. Setting or changing a name also uses this access check
+without an approval prompt.
 
 A development run used GPT-6.3 Astra (low), the actual peer tool, a fresh
 SQLite mailbox per scenario and a simulated admin entry, not a live Lark
@@ -59,7 +60,9 @@ fictional; no original transcripts were used.
   in this small sample. It is not a guarantee of intent recognition.
 
 [Transport tests](consent.test.mjs) exercise permissions, cancellation,
-delivery by current name versus original thread, and naming confirmation.
+delivery by current name versus original thread, and direct naming.
+[Chat tests](../peer-lark-boundary/controls.test.mjs) check that both DMs and
+groups can rename without a card and that the old address stops working.
 They do not decide which natural-language inputs should trigger a send.
 
 ## Admin DM: verbatim forwarding (superseded)

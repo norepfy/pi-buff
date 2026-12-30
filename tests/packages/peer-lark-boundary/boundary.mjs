@@ -152,12 +152,7 @@ export async function boundary(t, { script, reviewer, third, group = false, whol
     }
     await poll();
   }
-  function click(index, sender, action) {
-    const { id, card } = cards[index];
-    const value = card.body.elements.flatMap(e => e.behaviors ?? []).find(b => b.value.action === action).value;
-    return bot.handleCardAction(id, chatId, sender, value);
-  }
   const allow = enabled => updateConfig(root, cfg => { cfg.allowlist = enabled ? [actor, other] : [other]; });
-  return { a, b, c, cards, click, history, input, poll, event, allow,
+  return { a, b, c, cards, history, input, poll, event, allow,
     get chat() { return [...visible.values()]; }, connected: () => pane.isConnected() };
 }

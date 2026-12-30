@@ -86,6 +86,27 @@ test("busy Pi accepts successive follow-ups without waiting for any answer, even
   assert.equal(h.messages.some((m) => m.type === "done"), false);
 });
 
+test("entry authorization forwards cancellation without cancelling the chat", { timeout: 3000 }, async t => {
+  const h = await harness(t);
+  h.send({ type: "prompt", id: "d1", text: "check", sender: { userId: "owner", chatId: "dm", chatType: "p2p" } });
+  await h.until("accepted"); h.start();
+  const origin = h.bridges.get("pi:session-entry").current();
+  const stop = new AbortController();
+  const pending = origin.authorize(stop.signal);
+  const request = await h.until("request");
+  assert.deepEqual(request, { type: "request", id: request.id, action: "entry", deliveryId: "d1" });
+  stop.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(await h.until("cancel"), { type: "cancel", id: request.id });
+  await assert.rejects(origin.authorize(stop.signal), { name: "AbortError" });
+  const next = origin.authorize();
+  const retry = await h.until("request");
+  h.send({ type: "response", id: retry.id, ok: false, text: "Access revoked" });
+  await assert.rejects(next, /Access revoked/);
+  assert.equal(origin.signal.aborted, false);
+  assert.equal(h.messages.filter(m => m.type === "request").length, 2);
+});
+
 test("a generic entry binds access to one input and hands off only the final output", async t => {
   const h = await harness(t);
   const entry = h.bridges.get("pi:session-entry");
@@ -95,9 +116,7 @@ test("a generic entry binds access to one input and hands off only the final out
   const origin = entry.current();
   const check = origin.authorize();
   const auth = await h.until("request");
-  assert.equal(auth.action, "entry");
-  assert.equal(auth.deliveryId, "d1");
-  assert.equal(auth.preview, undefined);
+  assert.deepEqual(auth, { type: "request", id: auth.id, action: "entry", deliveryId: "d1" });
   h.send({ type: "response", id: auth.id, ok: true });
   await check;
   const deliver = origin.defer();

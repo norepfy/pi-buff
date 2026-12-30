@@ -64,15 +64,18 @@ async function setup(t, mode = "both") {
         secondary_window: { used_percent: 35, limit_window_seconds: 604800, reset_at: Math.floor(now/1000) + 86400 },
       } }, { status: backend.status });
     }
-    if (url.endsWith("/rate-limit-reset-credits")) return Response.json({ credits: backend.list });
+    if (url.endsWith("/rate-limit-reset-credits")) {
+      await backend.onList?.();
+      return Response.json({ credits: backend.list });
+    }
     throw Error("unrecognized mock request");
   });
-  let bot, turns = 0;
+  let bot, turns = 0, command;
   const model = { provider: "openai", id: "gpt-6.2-astra", api: "openai-responses" };
   backend.model = model;
   const ctx = { hasUI: false, model, modelRegistry: { find(provider, id) { return { ...model, provider, id }; } }, ui: { setWidget() {} } };
   const load = async () => {
-    codex({ events, on: (k, fn) => { handlers[k] = fn; }, registerCommand() {}, registerTool: tool => tools.push(tool) });
+    codex({ events, on: (k, fn) => { handlers[k] = fn; }, registerCommand(name, spec) { if (name === "codex") command = spec.handler; }, registerTool: tool => tools.push(tool) });
     await handlers.session_start({}, ctx);
   };
   const unload = () => handlers.session_shutdown?.({}, ctx);
@@ -120,7 +123,7 @@ async function setup(t, mode = "both") {
   const pick = async (i = 0) => { await send("/codex reset"); await waitCard(i); await click(i, 1); return waitCard(i + 1); };
   const invoke = async (name, args = {}) => (await tools.findLast(t => t.name === name).execute("test", args, undefined, undefined, ctx)).content[0].text;
   const query = () => invoke("codex_status", { topic: "quota" });
-  return { bot, query, invoke, ctx, dir, handlers, tools, config, save, login, backend, sent, send, ask, waitCard, click, pick, cards, date,
+  return { bot, query, invoke, slash: args => command(args, ctx), ctx, dir, handlers, tools, config, save, login, backend, sent, send, ask, waitCard, click, pick, cards, date,
     updates, posts, requests, events, load, unload };
 }
 
@@ -234,29 +237,88 @@ test("model speed targets are explicit, verifiable, idempotent and read-only que
   assert.match(await set("Fast"), /unavailable.*saved: Ultrafast/);
   assert.equal(tier(), undefined);
   for (let i = 0; i < 2; i++) assert.match(await set("Standard"), /saved: Standard/);
-  assert.match(await a.invoke("codex_reset"), /No interactive owner/);
+  assert.match(await a.invoke("codex_reset"), /2 reset\(s\) available/);
   assert.deepEqual(a.posts, []);
   await writeFile(join(a.dir, "codex/settings.json"), "invalid");
   assert.match(await set("Fast"), /Cannot verify/);
   assert.match(await set("Standard"), /saved: Standard/);
 });
 
-test("model reset uses the local owner UI and does not accept a tool-supplied decision", async t => {
+function references(text) {
+  const refs = [...text.matchAll(/Reset #([a-f0-9]{16})/g)].map(m => m[1]);
+  assert.equal(refs.length, 2, text);
+  return refs;
+}
+
+for (const ui of [true, false]) test("model reset spends one exact reference without UI, hasUI=" + ui, async t => {
+  const a = await setup(t, "codex");
+  a.ctx.hasUI = ui;
+  a.ctx.ui.select = a.ctx.ui.confirm = () => assert.fail("unexpected prompt");
+  const list = await a.invoke("codex_reset");
+  assert.ok(list.indexOf(a.date(1)) < list.indexOf(a.date(48)));
+  assert.doesNotMatch(list, /demo-secret-id|late|first$|fake-token/);
+  const [, card] = references(list);
+  assert.deepEqual(a.posts, []);
+  assert.match(await a.invoke("codex_reset", { card }), /Reset applied/);
+  assert.match(await a.invoke("codex_reset", { card }), /Cannot verify/);
+  assert.deepEqual(a.posts, ["late"]);
+});
+
+test("concurrent direct attempts reserve the same reset just once", async t => {
+  const a = await setup(t, "codex");
+  const [, card] = references(await a.invoke("codex_reset"));
+  const results = await Promise.all([1, 2, 3].map(() => a.invoke("codex_reset", { card })));
+  assert.equal(results.filter(r => r.includes("Reset applied")).length, 1);
+  assert.deepEqual(a.posts, ["late"]);
+});
+
+for (const change of ["account", "usage", "replaced", "missing", "duplicate", "expired", "unknown"]) {
+  test("direct model reset rechecks " + change, async t => {
+    const a = await setup(t, "codex");
+    const [, card] = references(await a.invoke("codex_reset"));
+    if (change === "account") await a.login("other");
+    if (change === "usage") a.backend.account = "other";
+    if (change === "replaced") a.backend.list[0].expires_at = a.date(3);
+    if (change === "missing") a.backend.list.shift();
+    if (change === "duplicate") a.backend.list.push(a.backend.list[0]);
+    if (change === "expired") a.backend.list[0].expires_at = a.date(-1);
+    if (change === "unknown") a.backend.lost = true;
+    const receipt = await a.invoke("codex_reset", { card });
+    assert.doesNotMatch(receipt, /Reset applied/);
+    if (change === "unknown") {
+      assert.match(receipt, /outcome unknown/);
+      assert.match(await a.invoke("codex_reset", { card }), /Not retried/);
+    }
+    assert.deepEqual(a.posts, change === "unknown" ? ["late"] : []);
+  });
+}
+
+test("local /codex reset keeps native selection, defaults to Cancel and requires explicit Confirm", async t => {
   const a = await setup(t, "codex");
   a.ctx.hasUI = true;
+  const notices = [];
+  a.ctx.ui.notify = text => notices.push(text);
+  a.backend.list[0].title = "Selected pass";
   let confirm = false, prompts = 0;
   a.ctx.ui.select = async (title, options) => {
     prompts++;
-    if (options[0] === "Cancel") return confirm ? "Confirm" : "Cancel";
+    if (options.includes("Confirm")) {
+      assert.deepEqual(options, ["Cancel", "Confirm"]);
+      assert.ok(title.includes(binding.slice(0, 8)));
+      assert.match(title, /consume one card.*2\. Selected pass/);
+      return confirm ? "Confirm" : options[0];
+    }
+    assert.equal(options.length, 2);
     return options[1];
   };
-  assert.match(await a.invoke("codex_reset", { confirmed: true, index: 0 }), /Cancelled/);
+  await a.slash("reset");
+  assert.match(notices.at(-1), /Cancelled/);
   assert.deepEqual(a.posts, []);
   confirm = true;
-  assert.match(await a.invoke("codex_reset"), /Reset applied/);
+  await a.slash("reset");
+  assert.match(notices.at(-1), /Reset applied/);
   assert.deepEqual(a.posts, ["late"]);
   assert.equal(prompts, 4);
-  a.ctx.hasUI = false;
 });
 
 test("offline /codex fast uses this chat's model, actual permissions and one selection without extra confirmation", async t => {
@@ -335,9 +397,13 @@ async function managed(t, a, { group = false, respond = () => "one answer" } = {
     await connected.promise;
   };
   await ready;
-  return async (name, args = {}, interrupted = false) => {
+  return async (name, args = {}, interrupted = false, steps = []) => {
     let result;
-    fake.setResponses([() => answer(call(name, args), { stopReason: "toolUse" }), ctx => {
+    fake.setResponses([() => answer(call(name, args), { stopReason: "toolUse" }), ...steps.map(step => ctx => {
+      const text = ctx.messages.at(-1).content.map(c => c.text).join("");
+      const [next, input] = step(text);
+      return answer(call(next, input), { stopReason: "toolUse" });
+    }), ctx => {
       result = ctx.messages.at(-1).content.map(c => c.text).join("");
       return answer(respond(result));
     }]);
@@ -484,15 +550,64 @@ test("Ultrafast still requires a separate personal decision; invalidated speed c
   assert.match(a.sent.at(-1), /Could not save/);
 });
 
+test("model can ask a free-form question and spend the chosen reference without a linked approval", async t => {
+  const a = await setup(t, "managed");
+  a.config.accountBindings = { "codex.reset": { ownerId: owner, account: binding } };
+  await a.save();
+  const invoke = await managed(t, a);
+  let refs;
+  const result = invoke("codex_reset", {}, false, [
+    text => {
+      refs = references(text);
+      return ["lark_card", { title: "Which one?", choices: ["Sooner", "Later"] }];
+    },
+    text => {
+      assert.match(text, /Selected 2: Later/);
+      return ["codex_reset", { card: refs[1] }];
+    },
+  ]);
+  await a.waitCard(0);
+  await a.click(0, 0, other);
+  assert.deepEqual(a.posts, []);
+  await a.click(0, 1);
+  assert.match(await result, /Reset applied/);
+  assert.deepEqual(a.posts, ["late"]);
+  assert.equal(a.cards.length, 1);
+});
+
+for (const cancel of [false, true]) test("optional confirmation returns feedback only, cancel=" + cancel, async t => {
+  const a = await setup(t, "managed");
+  const invoke = await managed(t, a);
+  const result = invoke("lark_card", { title: "Use a reset?" });
+  await a.waitCard(0);
+  await a.click(0, 0, other);
+  await a.click(0, 0, owner, "elsewhere");
+  await a.click(0, cancel ? 1 : 0);
+  assert.match(await result, cancel ? /cancel/i : /confirmed/i);
+  assert.deepEqual(a.requests, []);
+  assert.deepEqual(a.posts, []);
+});
+
+test("generic selection in a group only accepts the sender and carries no authority", async t => {
+  const a = await setup(t, "managed");
+  const invoke = await managed(t, a, { group: true });
+  const result = invoke("lark_card", { title: "Where?", details: "Next meeting", choices: ["A", "B"] });
+  const card = JSON.stringify(await a.waitCard(0));
+  assert.match(card, /Next meeting.*1\. A.*2\. B/);
+  await a.click(0, 0, other, "oc_team");
+  await a.click(0, 1, owner, "oc_team");
+  assert.match(await result, /Selected 2: B/);
+  assert.deepEqual(a.posts, []);
+});
+
 test("managed tools use the session, not the slash command's access or owner", { timeout: 15000 }, async t => {
   const a = await setup(t, "managed");
   const invoke = await managed(t, a);
   const status = topic => invoke("codex_status", { topic });
   const set = speed => invoke("codex_fast", { speed });
-  const reset = () => invoke("codex_reset");
   a.config.commands.codex.subcommands.turbo = { action: "codex.fast", access: "admin" };
   await a.save();
-  assert.match(await reset(), /binding/);
+  assert.match(await invoke("codex_reset"), /binding/);
   assert.equal(a.cards.length, 0);
   assert.deepEqual(a.requests, []);
   assert.match(await status("credits"), /21\.50/);
@@ -506,28 +621,18 @@ test("managed tools use the session, not the slash command's access or owner", {
   assert.equal(a.cards.length, 0);
   a.config.accountBindings = { "codex.reset": { ownerId: other, account: binding } };
   await a.save();
-  assert.match(await reset(), /binding/);
+  assert.match(await invoke("codex_reset"), /binding/);
   a.config.accountBindings["codex.reset"].ownerId = owner;
   await a.save();
-  const stale = reset();
-  await a.waitCard(0);
-  await a.click(0, 1);
-  await a.waitCard(1);
-  await a.click(1, 0, other);
+  const [, card] = references(await invoke("codex_reset"));
   a.config.accountBindings["codex.reset"].ownerId = other;
   await a.save();
-  await a.click(1, 0);
-  await stale;
+  assert.match(await invoke("codex_reset", { card }), /binding/);
   assert.deepEqual(a.posts, []);
   a.config.accountBindings["codex.reset"].ownerId = owner;
   await a.save();
-  const ok = reset();
-  await a.waitCard(2);
-  await a.click(2, 1);
-  await a.waitCard(3);
-  assert.deepEqual(a.posts, []);
-  await a.click(3, 0);
-  assert.match(await ok, /Reset applied/);
+  assert.match(await invoke("codex_reset", { card }), /Reset applied/);
+  assert.deepEqual(a.cards, []);
   assert.deepEqual(a.posts, ["late"]);
   assert.ok(!a.sent.some(s => s.includes("Reset applied")), "the controller must not send a second answer");
 });
@@ -716,6 +821,41 @@ for (const kind of ["cancel", "timeout", "switched", "missing", "replaced", "rev
   });
 }
 
+for (const change of ["stop", "revoked", "rebound"]) {
+  test("managed reset: " + change + " during the final card recheck prevents dispatch", async t => {
+    const a = await setup(t, "managed");
+    a.config.accountBindings = { "codex.reset": { ownerId: owner, account: binding } };
+    await a.save();
+    const invoke = await managed(t, a);
+    const [, card] = references(await invoke("codex_reset"));
+    const gate = Promise.withResolvers();
+    const dispatch = t.mock.method(a.bot, "handleWorkerRequest");
+    let reads = 0;
+    // Hold the last response after listing and the quota refresh. The mock
+    // deliberately returns a valid card even if cancellation races the read.
+    a.backend.onList = () => ++reads === 3 ? gate.promise : undefined;
+    const result = invoke("codex_reset", { card }, true);
+    try {
+      await t.waitFor(() => assert.equal(reads, 3));
+      if (change === "stop") {
+        await a.send("/stop");
+        // receive() queues admission. Wait for the acknowledged interruption.
+        await t.waitFor(() => assert.ok(a.sent.some(text => /interrupt|stop/i.test(text))));
+      } else {
+        if (change === "revoked") a.config.allowlist = [];
+        else a.config.accountBindings["codex.reset"].ownerId = other;
+        await a.save();
+      }
+    } finally { gate.resolve(); }
+    assert.doesNotMatch(await result ?? "", /Reset applied/);
+    // A stopped worker can exit before its listener-side request finishes.
+    await Promise.all(dispatch.mock.calls.map(call => call.result));
+    await a.bot.drain();
+    assert.deepEqual(a.posts, []);
+    assert.deepEqual(a.cards, []);
+  });
+}
+
 for (const change of ["stop", "description", "lost", "revoked", "rebound"]) {
   test("managed reset after dispatch: " + change, { timeout: 12000 }, async t => {
     const a = await setup(t, "managed");
@@ -725,11 +865,8 @@ for (const change of ["stop", "description", "lost", "revoked", "rebound"]) {
     const gate = Promise.withResolvers();
     a.backend.onConsume = () => gate.promise;
     a.backend.lost = change === "lost";
-    const result = invoke("codex_reset", {}, change === "stop");
-    await a.waitCard(0);
-    await a.click(0, 1);
-    await a.waitCard(1);
-    await a.click(1, 0);
+    const [, card] = references(await invoke("codex_reset"));
+    const result = invoke("codex_reset", { card }, change === "stop");
     try {
       await t.waitFor(() => assert.deepEqual(a.posts, ["late"]));
       if (change === "description") a.config.commands.codex.subcommands.reset.description = "Changed";

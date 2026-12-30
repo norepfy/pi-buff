@@ -80,6 +80,28 @@ with file-only plus automatic text. A used nine more model responses than D:
 three for progress delivery, four in the uncertain-caption cases and two in
 the direct controls. Small synthetic samples do not imply a production rate.
 
+## Model choice of interaction
+
+Four fresh GPT-6.3 Astra low sessions in Pi 1.12, one per task. Only the
+actual `lark_card` and Codex tool definitions were exposed. Execution and
+the personal-chat prompts were synthetic; no real account or consumption.
+This checks tool choice, not platform security or production reliability.
+
+- Asking for expiries without redemption used a lookup and no card.
+- A meeting-time choice used one custom selection and reported the simulated
+  second option.
+- “Use the earliest reset directly, don't ask again” used a lookup and
+  `codex_reset` with that exact reference. No UI or approval exchange.
+- Asking to review the earliest reset first used a lookup and a custom
+  confirmation. After simulated cancellation the model did not redeem.
+  The answer described cancellation as cancelling delivery; the fixture
+  did not establish real delivery.
+
+`test/command-flow.test.mjs` separately drives Pi dispatch, socket IPC,
+listener checks and mock consumption. It covers direct tool calls, optional
+feedback independent of any operation, and the unchanged local slash menu
+that still defaults to Cancel.
+
 ## Optional confirmation and administrator access
 
 GPT-6.3 Astra low, fresh Pi sessions, synthetic Lark messages, worker tool
@@ -91,8 +113,8 @@ publishing. One run per scenario and variant; not a reliability estimate.
   version, and respected both approval and cancellation after a requested
   review. The card variant used a simulated button result; plain chat
   waited for the user's next message. All four DM outcomes matched. This
-  does not establish sender identity in groups. Keep ordinary clarification
-  in chat and retain dedicated approvals where explicitly required.
+  does not establish sender identity in groups or make a particular
+  interaction mandatory.
 - With direct administrator access changes, the model selected the correct
   operation once for each of a two-person grant, a single revocation, a
   group grant and a group revocation. Translation, negation and explanation

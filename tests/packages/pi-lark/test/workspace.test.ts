@@ -155,19 +155,19 @@ fs.writeFileSync(root + "bin/lark-cli", ${JSON.stringify(cli)}, {mode:0o700});`,
   return { calls, sent, run, save, config, personal, controller, cards, nextCard, updates, deletes, titleFile };
 }
 
-test("entry operations use normal access; previews require a fresh matching confirmation", { timeout: 6000 }, async t => {
-  const { controller, nextCard, cards, sent } = await fixture(t);
+test("entry checks use normal access without prompting and respect cancellation", async t => {
+  const { controller, cards, sent } = await fixture(t);
   const admin = "ou_admin", chat = "dm-admin";
   await controller.receive({ id: "admin", userId: admin, chatId: chat, chatType: "p2p", text: "hi" });
   await controller.drain();
-  const run = (key: string, senderId: string, chatId: string, preview?: string) =>
-    controller.handleWorkerRequest(key, { action: "entry", senderId, chatId, preview });
+  const run = (key: string, senderId: string, chatId: string, signal?: AbortSignal) =>
+    controller.handleWorkerRequest(key, { action: "entry", senderId, chatId }, signal);
   assert.equal((await run("ou_a", "ou_a", "dm-ou_a")).ok, true);
   assert.equal((await run("ou_a", "ou_b", "dm-ou_a")).ok, false);
   assert.equal((await run("group:oc_group", "ou_a", "oc_group")).ok, true);
   assert.equal((await run("group:oc_group", "ou_a", "wrong")).ok, false);
-  assert.equal((await run("group:oc_group", admin, "oc_group", "secret")).ok, false);
-  assert.equal((await run(admin, admin, "switched", "secret")).ok, false);
+  assert.equal((await run("group:oc_group", admin, "oc_group")).ok, false);
+  assert.equal((await run(admin, admin, "switched")).ok, false);
   assert.equal((await run(admin, admin, chat)).ok, true);
   assert.equal(cards.length, 0);
   const deliver = (chatId: string) => controller.handleWorkerRequest(admin,
@@ -176,34 +176,17 @@ test("entry operations use normal access; previews require a fresh matching conf
   assert.equal((await deliver(chat)).ok, true);
   assert.deepEqual(sent.filter(m => m.text === "delayed result"), [{ chat, text: "delayed result" }]);
   assert.equal(cards.length, 0);
-  const send = () => run(admin, admin, chat, "ask → Alice#12345678\nstatus?");
-  const first = send();
-  const a = await nextCard();
-  const click = controller.handleCardAction.bind(controller);
-  assert.equal(a.chat, chat);
-  assert.match(JSON.stringify(a.card), /status\?/);
-  await click(a.id, chat, "ou_a", a.confirm);
-  await click(a.id, "oc_group", admin, a.confirm);
-  await click(a.id, chat, admin, a.cancel);
-  assert.equal((await first).ok, false);
-  const second = send();
-  const b = await nextCard(1);
-  await click(a.id, chat, admin, a.confirm);
-  await click(b.id, chat, admin, b.confirm);
-  assert.equal((await second).ok, true);
-  const pending = send();
-  const c = await nextCard(2);
-  await controller.receive({ id: "stop", userId: admin, chatId: chat, chatType: "p2p", text: "/stop" });
-  await click(c.id, chat, admin, c.confirm);
-  assert.equal((await pending).ok, false);
+  assert.equal((await run(admin, admin, chat, AbortSignal.abort())).ok, false);
+  assert.equal((await run(admin, admin, chat)).ok, true);
+  assert.equal(cards.length, 0);
 });
 
 test("entry grants are scoped to the actual speaker, independent of group grants and bot settings", async t => {
-  const { controller, config, save, cards, nextCard, sent } = await fixture(t);
+  const { controller, config, save, cards, sent } = await fixture(t);
   const chatId = "oc_group", key = "group:" + chatId;
   const input = (id: string, userId: string, mentionedBot = true) =>
     controller.receive({ id, userId, chatId, chatType: "group", mentionedBot, text: "contact neo" });
-  const run = (senderId: string, options: { preview?: string; replyText?: string } = {}) =>
+  const run = (senderId: string, options: { replyText?: string } = {}) =>
     controller.handleWorkerRequest(key, { action: "entry", senderId, chatId, ...options });
   const member = "ou_member";
   await input("denied", member);
@@ -219,16 +202,6 @@ test("entry grants are scoped to the actual speaker, independent of group grants
   assert.equal((await run(member)).ok, true);
   assert.equal((await controller.handleWorkerRequest(key, { action: "manage", senderId: member, chatId, operation: "set-here" })).ok, false);
   assert.equal(cards.length, 0);
-  const naming = run(member, { preview: "Name this session" });
-  const card = await nextCard();
-  assert.equal(card.chat, chatId);
-  await controller.handleCardAction(card.id, chatId, "ou_admin", card.confirm);
-  await controller.handleCardAction(card.id, chatId, member, card.cancel);
-  assert.equal((await naming).ok, false);
-  const confirmed = run(member, { preview: "Name this session" });
-  const own = await nextCard(1);
-  await controller.handleCardAction(own.id, chatId, member, own.confirm);
-  assert.equal((await confirmed).ok, true);
   assert.equal((await run(member, { replyText: "first" })).ok, true);
   config.groups = []; await save();
   assert.equal((await run(member)).ok, false);

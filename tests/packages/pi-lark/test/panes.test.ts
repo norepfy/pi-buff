@@ -165,7 +165,7 @@ test("entry IPC binds DMs and groups to the original sender and chat, ignoring f
   const f = await fixture();
   const seen: string[] = [];
   const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request) => {
-    if (request.action === "entry") seen.push([key, request.senderId, request.chatId, request.preview].join("/"));
+    if (request.action === "entry") seen.push([key, request.senderId, request.chatId].join("/"));
     return { ok: true, text: "ok" };
   } });
   try {
@@ -178,7 +178,7 @@ test("entry IPC binds DMs and groups to the original sender and chat, ignoring f
         { userId: group ? "ou_guest" : key, chatId: group ? "oc_group" : "original", chatType: group ? "group" : "p2p" });
       await done;
     }
-    assert.deepEqual(seen, ["ou_owner/ou_owner/original/confirm", "ou_guest/ou_guest/original/confirm", "group:oc_group/ou_guest/oc_group/confirm"]);
+    assert.deepEqual(seen, ["ou_owner/ou_owner/original", "ou_guest/ou_guest/original", "group:oc_group/ou_guest/oc_group"]);
   } finally { await workers.close(); await f.cleanup(); }
 });
 

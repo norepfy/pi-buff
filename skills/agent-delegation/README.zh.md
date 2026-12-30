@@ -42,6 +42,8 @@ DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # 或 "$HOME/.agents
 
 ## 非阻塞工作流与 `pi-wake`
 
+启用 Wake 后，用 `pi-wake list` 中的任务 ID 匹配 `delegate status` 或 `pending` 中的 `wakeId`。`pi-wake cancel ID` 只取消完成提醒，结果仍可查收。停止任务需由原会话执行 `delegate cancel RECEIPT`，并核实返回 `cancelled`。
+
 非阻塞让出（yield）工作流仅适用于**用户主会话**；派发方退出或通知丢失后，仍可凭回执用 `pending` / `collect --async` 找回结果，无需重派。一次性受委派工作者不要照搬让出：有依赖时结束回合可能直接关闭（即使 `wake: true`），应先用有界同步或 `collect` 收齐，收不齐时明确报告未完成。
 
 - **`pi-wake` 可选**（[安装说明](https://github.com/norepfy/pi-wake/blob/main/README.zh.md)）。Pi 无 `pi-wake` 时仍支持异步派发、自动清理、查收与 `ask`，仅缺无人输入时的主动续跑。
@@ -86,7 +88,7 @@ flowchart LR
 - `"$DELEGATE" pending` — 核查状态不明或待查收的任务。在同一终端服务、原工作目录中用原会话文件恢复 Pi，换窗格也能查收。`already_collected` 表示已归档的回执已查收，应核对原结果，不以通知为准。
 - `"$DELEGATE" collect [--async] RECEIPT...` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收不会关闭保留的窗口。
 - `"$DELEGATE" wait RECEIPT...` — *（仅用于宿主后台任务）* 等待全部回执结算，不消费、不受原前台预算影响；提示后仍需 `collect --async` 核实。
-- `"$DELEGATE" ask [--async] [--keep] RECEIPT --task TEXT` — 本轮结束即可追问同一 Pi、Claude 或 agy 会话，无需先查收。
+- `"$DELEGATE" ask [--async] [--keep] RECEIPT --task TEXT` — 本轮结束即可在原会话追问，无需先查收。
 - `"$DELEGATE" cancel RECEIPT` — 取消单个运行中的任务并关闭其窗格（包括 `--keep`）。成功返回 `cancelled`，从 `pending` 移除且不再唤醒；不回滚已做的修改，也不递归取消下游委派。任务已完成时请用 `collect` 查收。你向 Pi 执行者输入过消息，或切到过其他执行者的窗格后，拒绝取消。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
 - `"$DELEGATE" grant --kind NAME` — 预登记用户授权，不启动模型（仅 Herdr 根会话）。
@@ -106,9 +108,9 @@ flowchart LR
 | 执行者 | 送达方式 | 何时拒绝 |
 | --- | --- | --- |
 | Pi | 专用通道，不碰输入框 | 本轮已结束或被你停止（`not_running`），或你切换了模型（`settings_changed`） |
-| Claude、agy、Codex、OpenCode（仅 Herdr） | 粘贴到执行窗口并提交 | 有待处理的审批或提问（`agent_blocked`，回答后可再次追加）、你停止了本轮（`not_running`），或本轮已结束、尚未开始 |
+| Claude、agy、Codex、OpenCode（仅 Herdr） | Codex 优先用原生队列；否则由 Herdr 在执行窗口提交 | 有待处理的审批或提问（`agent_blocked`，回答后可再次追加）、你停止了本轮（`not_running`），或本轮已结束、尚未开始 |
 
-Tern 仅支持 Pi。在非 Pi 窗口中，`steer` 可能将你未发送的文字与消息一并提交。在 Herdr 中，非 Pi 执行者停在提问上（`agent_blocked`）或被你停止（`agent_stopped`）满 30 秒会报告一次；你在窗口中继续后，最终回复仍会送达并单独唤醒。30 分钟没有进展则停止跟踪。执行者停下约 3 秒后，回复才算最终结果，因此这期间发送的消息会算作本任务的一部分。
+Tern 仅支持 Pi。Herdr 在窗口中提交消息时，可能会将你未发送的文字一并提交。在 Herdr 中，非 Pi 执行者停在提问上（`agent_blocked`）或被你停止（`agent_stopped`）满 30 秒会报告一次；你在窗口中继续后，最终回复仍会送达并单独唤醒。30 分钟没有进展则停止跟踪。执行者停下约 3 秒后，回复才算最终结果，因此这期间发送的消息会算作本任务的一部分。
 
 </details>
 
@@ -116,8 +118,9 @@ Tern 仅支持 Pi。在非 Pi 窗口中，`steer` 可能将你未发送的文字
 <summary>续接与宿主差异</summary>
 
 **续接原会话**
-- Herdr 支持 Pi、Claude 和 agy，Tern 支持 Pi。无需再填 Harness、模型或会话 ID。每轮返回新回执，下一轮用新回执；独立复审用 `run`。
+- Herdr 支持 Pi、Claude、agy、Codex 和 OpenCode，Tern 支持 Pi。无需再填 Harness、模型或会话 ID。每轮返回新回执，下一轮用新回执；独立复审用 `run`。
 - `ask` 复核当前授权，在子任务原工作目录续接原会话。`--keep` 或用户补充后保留的窗口仍会保留。自动回收后，只要能可靠恢复原会话即可续接，不保证恢复进程内状态。
+- Codex 关窗后用 `resume` 恢复，窗口仍在时优先用 `queue`。发送前确认队列不可用时，可改用 Herdr 提交。发送结果不明时绝不重发。
 - 父会话换目录后仍可追问。每张回执只能续接一次，未读原文仍可分轮查收。用 `close` 关闭保留的 Pi 前须先查收末轮回复。会话已变化、被接管或回执已用时不会重派。送达不明时不要重发。
 - `pendingChildren` 非零表示子 Pi 还有下游结果待收，可让它回到原派发目录继续查收，无需重派任务。
 - 续接会核对会话记录和当前终端可见的占用信息。Tern 只能识别启动命令中包含原会话路径或 ID 的占用；在其他终端、已有 Shell 或 Pi 内手动恢复后，请勿同时委派续接。

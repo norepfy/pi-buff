@@ -243,7 +243,7 @@ def native_caller(hd, root, cwd, kind, kept, task):
             raise RuntimeError(f"{kind}: unauthorized Pi dispatch not rejected")
 
 
-def request_fixture(root, *targets):
+def request_fixture(root, *targets, forbid_prompt=False):
     """The isolated test runner is a shell. Simulate only its Pi request, never child/UI facts."""
     require_goal_session()
     directory = root / ("parent-" + uuid4().hex)
@@ -255,8 +255,10 @@ def request_fixture(root, *targets):
     pane = os.environ["HERDR_PANE_ID"]
     original = shlex.quote(shutil.which("herdr"))
     wrapper = directory / "herdr"
+    guard = '[ "$1 $2" != "agent prompt" ] || exit 1' if forbid_prompt else ""
     wrapper.write_text(f"""#!/bin/sh
 set -eu
+{guard}
 if [ "$1 $2" = "pane current" ] || [ "$1 $2 ${{3-}}" = "pane get {pane}" ]; then
     {original} "$@" | {shlex.quote(sys.executable)} -c {shlex.quote(f'''import json, sys
 data = json.load(sys.stdin)

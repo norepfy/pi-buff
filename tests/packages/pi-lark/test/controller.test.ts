@@ -4,6 +4,7 @@ import fs, { mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ui } from "../../../../packages/pi-lark/src/i18n.ts";
 import { BotController, ProgressMessage, splitText } from "../../../../packages/pi-lark/src/controller.ts";
 import { readConfigSnapshot, updateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 import type { BotConfig, BotTransport, IncomingMessage, PushTarget, Sender, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
@@ -653,6 +654,56 @@ test("per-user queue and input-size limits reject excess work without invoking t
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
+for (const locale of ["en", "zh"] as const) {
+  for (const outcome of ["reset failure", "reply failure", "success"]) {
+    test(`/new during a busy turn: ${outcome} (${locale})`, { timeout: 5000 }, async t => {
+      const { dir, config } = await fixture("lark-busy-reset-", { locale });
+      const busy = deferred(), calls: string[] = [];
+      const transport = new FakeTransport(), send = transport.send.bind(transport);
+      let attempts = 0;
+      transport.send = async (...args) => {
+        if (++attempts === 1 && outcome === "reply failure") throw Error("private reply error");
+        return send(...args);
+      };
+      const bot = new BotController({ config, stateDir: dir, transport, workers: {
+        async open() { return {
+          async isIdle() {
+            if (calls.length !== 1) return true;
+            await busy.promise;
+            return false;
+          },
+          async run(text) { calls.push(text); },
+          async close() {},
+        }; },
+        async reset() {
+          calls.push("reset");
+          if (outcome === "reset failure") throw Error("private reset error");
+        },
+        async close() {},
+      } });
+      try {
+        await bot.start();
+        await bot.receive(msg("running")); await bot.drain();
+        for (const id of ["waiting", "withdrawn", "queued", "/new", "fresh"]) await bot.receive(msg(id));
+        await t.waitFor(() => assert.equal(bot.status.queued, 5));
+        bot.recall("withdrawn", "chat_ou_a");
+        busy.resolve();
+        await bot.drain();
+        assert.deepEqual(calls, ["running", "reset", "fresh"]);
+        assert.equal(attempts, outcome === "reply failure" ? 2 : 1);
+        assert.deepEqual(transport.sends.map(s => [s.chat, s.reply]), [["chat_ou_a", "/new"]]);
+        const { text } = transport.sends[0]!;
+        assert.doesNotMatch(text, /private/);
+        const copy = ui(locale);
+        const result = outcome === "reset failure" ? copy.resetFailed("/new")
+          : outcome === "reply failure" ? copy.resetReplyFailed : copy.newSession;
+        assert.equal(text, result + copy.cancelledQueue(2));
+        assert.match(text, /\b2\b/);
+      } finally { busy.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+    });
+  }
+}
+
 test("/stop bypasses a full FIFO, checks authorization, isolates chats and never retries the aborted turn", { timeout: 5000 }, async () => {
   const { dir, config } = await fixture("lark-interrupt-");
   const started = deferred(), otherStarted = deferred(), otherGate = deferred();
@@ -689,7 +740,7 @@ test("/stop bypasses a full FIFO, checks authorization, isolates chats and never
     assert(!transport.sends.some((s) => s.reply === "denied-stop"));
     assert.equal(calls.length, 2);
     await bot.receive(group("stop", "/stop", "ou_b")); await stopped.promise;
-    assert(transport.sends.some((s) => s.reply === "stop" && s.text.includes("Asked Pi to interrupt")));
+    assert.deepEqual(transport.sends.filter(s => s.reply === "stop").map(s => s.text), ["Stop requested."]);
     otherGate.resolve(); await bot.drain();
     assert.equal(calls.length, 21, "only the active group turn stops; queued messages still run");
     assert.equal(calls.filter((s) => s.endsWith("|first")).length, 1);

@@ -135,7 +135,7 @@ export function claudeLinks(previous: string | null = null) {
 
 // A cursor binds an exact log prefix to the native parent of the next turn.
 // Keep only metadata, never copies of prompts or answers.
-export type Cursor = { bytes: number; hash: string; after: string | number; model: string };
+export type Cursor = { bytes: number; hash: string; after: string | number; model: string; effort?: string; agent?: string };
 
 export function turnSuffix(raw: string, cursor: Cursor) {
   const data = Buffer.from(raw);
@@ -329,14 +329,22 @@ export function claude(raw: string, id: string, task: Task) {
   return claudeTurn(raw, id, task).text;
 }
 
-export function codex(raw: string, id: string, task: Task, model?: string): Turn {
-  const [meta, ...rows] = records(raw);
-  requireData(meta.type === 'session_meta' && meta.payload.id === id && meta.payload.cwd === process.cwd());
+export function codex(raw: string, id: string, task: Task, model?: string, start?: Cursor, cwd = process.cwd()): Turn & { cursor?: Cursor } {
+  const rows = records(start ? turnSuffix(raw, start) : raw);
+  if (!start) {
+    const meta = rows.shift();
+    requireData(meta.type === 'session_meta' && meta.payload.id === id && meta.payload.cwd === cwd);
+  }
+  let completed = '';
+  let actual: string | undefined, effort: string | undefined;
   let turn = '', context = false, result = '', answer = '', started = false;
   const added: string[] = [];
   for (const { type, payload: p } of rows) {
     if (type === 'turn_context') {
-      requireData(turn && p.turn_id === turn && p.cwd === process.cwd() && (!model || p.model === model));
+      requireData(turn && p.turn_id === turn && p.cwd === cwd && (!model || p.model === model));
+      actual = p.model;
+      effort = p.effort ?? undefined;
+      if (start && (actual !== start.model || effort !== start.effort)) throw Error('model_changed');
       context = true;
     }
     requireData(type !== 'session_meta');
@@ -349,6 +357,7 @@ export function codex(raw: string, id: string, task: Task, model?: string): Turn
     requireData(!['error', 'turn_aborted', 'task_aborted'].includes(p.type));
     if (p.type === 'task_started') {
       requireData(!turn && typeof p.turn_id === 'string' && p.turn_id);
+      requireData(p.turn_id !== start?.after);
       turn = p.turn_id;
     } else if (p.type === 'item_completed') {
       requireData(turn && p.thread_id === id && p.turn_id === turn);
@@ -371,22 +380,35 @@ export function codex(raw: string, id: string, task: Task, model?: string): Turn
       }
       requireData(result && p.last_agent_message === result);
       answer = result;
+      completed = turn;
       turn = result = '';
       context = false;
     }
   }
   requireData(started);
-  if (!answer) throw unanswered();
-  return { text: answer, added };
+  if (!answer || turn) throw unanswered();
+  const cursor = actual ? { bytes: Buffer.byteLength(raw), hash: digest(raw), after: completed, model: actual, effort } : undefined;
+  return { text: answer, added, cursor };
 }
 
-export function opencode(raw: string, id: string, task: Task, model?: string, end?: number): Turn & { end: number } {
-  // OpenCode stores sessions in SQLite. Use its own export rather than depending on the DB schema.
-  const { info, messages: all } = JSON.parse(raw);
-  const messages = all.slice(0, end);
-  requireData(info.id === id && info.directory === process.cwd() && messages.length);
+// OpenCode stores sessions in SQLite. Pin the ordered messages, not mutable
+// session metadata (title, last access time) or the export's formatting.
+export function openMessages(raw: string, id: string, start?: Cursor, end?: number, cwd = process.cwd()) {
+  const { info, messages } = JSON.parse(raw);
+  requireData(info.id === id && info.directory === cwd && Array.isArray(messages));
+  const all = messages.slice(0, end);
+  const offset = start?.after ?? 0;
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > all.length ||
+      (start && digest(JSON.stringify(all.slice(0, offset))) !== start.hash)) throw Error('session_changed');
+  return { all, messages: all.slice(offset) };
+}
+
+export function opencode(raw: string, id: string, task: Task, model?: string, end?: number, start?: Cursor, cwd = process.cwd()):
+    Turn & { end: number; cursor: Cursor } {
+  const { all, messages } = openMessages(raw, id, start, end, cwd);
+  if (!messages.length) throw unanswered();
   const users = new Set<string>();
-  let latest = '', answer = '';
+  let latest = '', answer = '', effort: string | undefined;
   const added: string[] = [];
   for (const [index, { info: m, parts }] of messages.entries()) {
     requireData(m.sessionID === id && m.id &&
@@ -398,6 +420,7 @@ export function opencode(raw: string, id: string, task: Task, model?: string, en
         requireData(parts.length === 1 && matches(text(parts), task));
         if (model && m.model) requireData(m.model.providerID + '/' + m.model.modelID === model);
       } else added.push(typed(parts.filter(p => !p.synthetic)));
+      effort = m.variant ?? m.model?.variant;
       users.add(latest = m.id);
       continue;
     }
@@ -412,7 +435,13 @@ export function opencode(raw: string, id: string, task: Task, model?: string, en
     if (m.finish === 'stop' && m.parentID === latest) answer = text(parts);
   }
   if (!answer) throw unanswered();
-  return { text: answer, added, end: messages.length };
+  const last = messages.at(-1).info;
+  const actual = last.providerID + '/' + last.modelID;
+  effort = last.variant ?? effort;
+  if (start && (actual !== start.model || effort !== start.effort || last.agent !== start.agent)) throw Error('model_changed');
+  return { text: answer, added, end: all.length, cursor: {
+    bytes: 0, hash: digest(JSON.stringify(all)), after: all.length, model: actual, agent: last.agent, effort,
+  } };
 }
 
 function agyRequest(step: { status: string; source: string; content: string }) {

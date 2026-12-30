@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -162,10 +163,10 @@ class PiWakeTests(unittest.TestCase):
         first = self.run_cli("after", "30", "--label", "later")["job"]
         second = self.run_cli("after", "1", "--label", "soon")["job"]
         payload = self.run_cli("list")
-        self.assertEqual(payload, {"ok": True, "jobs": [second, first]})
+        self.assertEqual(payload, {"ok": True, "jobs": [second, first], "tasks": [], "events": []})
 
     def test_list_empty_when_no_directory(self):
-        self.assertEqual(self.run_cli("list"), {"ok": True, "jobs": []})
+        self.assertEqual(self.run_cli("list"), {"ok": True, "jobs": [], "tasks": [], "events": []})
 
     def test_sessions_are_isolated(self):
         mine = self.run_cli("after", "5", "--label", "mine")["job"]
@@ -206,6 +207,188 @@ class PiWakeTests(unittest.TestCase):
         payload = self.run_cli("list")
         self.assertEqual(payload["jobs"], [job])
 
+    def test_queued_events_are_session_local_data_not_commands(self):
+        inbox = self.base / "inbox/session_a"
+        event = self.run_cli("emit", "--source", "remote")
+        queued = inbox / "channel-123.json"
+        queued.write_text(json.dumps(dict(event["event"], manager="pi-wake", pid=os.getpid(),
+                                          channel="channel", next=123, secret="hidden")))
+        result = self.run_cli("list")
+        self.assertNotIn("hidden", str(result))
+        self.assertCountEqual([e["id"] for e in result["events"]], [event["id"], "channel-123"])
+        self.run_cli("stop", "channel-123", expect_ok=False)
+        self.run_cli("cancel", "channel-123", env={"PI_WAKE_SESSION_ID": "other"}, expect_ok=False)
+        self.assertTrue(queued.exists())
+        self.run_cli("cancel", "channel-123")
+        self.assertFalse(queued.exists())
+        self.run_cli("cancel", event["id"])
+        self.assertEqual(self.run_cli("list")["events"], [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_cancel_leaves_task_alive_then_suppresses_exit(self):
+        gate = self.home / "go"
+        proof = self.home / "done"
+        code = f"""import pathlib, time
+for _ in range(500):
+    if pathlib.Path({str(gate)!r}).exists():
+        pathlib.Path({str(proof)!r}).touch()
+        break
+    time.sleep(.02)
+"""
+        task = self.run_cli("watch", "--background", "--label", "构建", "--", sys.executable, "-c", code)
+        key = task["id"]
+        try:
+            listed, = self.run_cli("list")["tasks"]
+            self.assertEqual((listed["id"], listed["label"], listed["manager"]), (key, "构建", "pi-wake"))
+            self.assertTrue(listed["reminder"])
+            self.assertNotIn(str(self.home), str(listed))
+            self.run_cli("cancel", key, env={"PI_WAKE_SESSION_ID": "other"}, expect_ok=False)
+            self.assertEqual(self.run_cli("cancel", key)["status"], "reminder_cancelled")
+            self.assertFalse(self.run_cli("list")["tasks"][0]["reminder"])
+        finally:
+            gate.touch()
+        for _ in range(100):
+            if not list((self.base / "running/session_a").iterdir()):
+                break
+            time.sleep(.02)
+        self.assertTrue(proof.exists())
+        self.assertEqual(self.run_cli("list")["tasks"], [])
+        self.assertEqual(self.run_cli("list")["events"], [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_stop_only_own_background_group_even_after_mute(self):
+        code = "import time; time.sleep(10)"
+        a, b = [self.run_cli("watch", "--background", "--label", "same", "--", sys.executable, "-c", code)
+                for _ in range(2)]
+        self.run_cli("stop", a["id"], env={"PI_WAKE_SESSION_ID": "other"}, expect_ok=False)
+        self.run_cli("cancel", a["id"])
+        self.assertEqual(self.run_cli("stop", a["id"])["status"], "stopped")
+        self.assertEqual([r["id"] for r in self.run_cli("list")["tasks"]], [b["id"]])
+        self.assertEqual(self.run_cli("stop", b["id"])["status"], "stopped")
+        self.assertEqual(self.wait_exit(b)["kind"], "exit_143")
+        self.assertEqual([e["id"] for e in self.run_cli("list")["events"]], [b["id"]])
+        self.run_cli("stop", b["id"], expect_ok=False)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_socket_collision_neither_launches_nor_unlinks_another_monitor(self):
+        address = self.base / "running/session_a/0123456789abcdef.sock"
+        address.parent.mkdir(parents=True)
+        address.write_text("existing")
+        harness = """
+import runpy, secrets, sys
+secrets.token_hex = lambda n: '0123456789abcdef'
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        proof = self.home / "launched"
+        proc = subprocess.run([sys.executable, "-c", harness, str(SCRIPT), "watch", "--background",
+                               "--label", "test", "--", "touch", str(proof)], env=self.env,
+                              capture_output=True, text=True, timeout=5)
+        self.assertEqual(json.loads(proc.stdout)["status"], "failed")
+        self.assertEqual(address.read_text(), "existing")
+        self.assertFalse(proof.exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_stale_and_disconnected_stop_do_not_poison_next_request(self):
+        self.env.update(PI_WAKE_ROOT=str(self.home / ("x" * 160)), PI_WAKE_SESSION_ID="s" * 128)
+        task = self.run_cli("watch", "--background", "--label", "long paths", "--",
+                            sys.executable, "-c", "import time; time.sleep(20)")
+        # Freeze only our new monitor. Kill requesters before connect and after send.
+        os.kill(task["pid"], signal.SIGSTOP)
+        try:
+            for method in ("connect", "sendall"):
+                hook = """
+import os, runpy, signal, socket, sys
+method = sys.argv.pop(1)
+original = getattr(socket.socket, method)
+def crash(self, *args):
+    if method == 'sendall':
+        original(self, *args)
+    os.kill(os.getpid(), signal.SIGKILL)
+setattr(socket.socket, method, crash)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+                p = subprocess.run([sys.executable, "-c", hook, method, str(SCRIPT), "stop", task["id"]],
+                                   env=self.env, timeout=4)
+                self.assertEqual(p.returncode, -signal.SIGKILL)
+            self.assertEqual(self.run_cli("stop", task["id"], expect_ok=False)["status"], "unconfirmed")
+        finally:
+            os.kill(task["pid"], signal.SIGCONT)
+        time.sleep(.4)
+        self.assertEqual(self.run_cli("stop", task["id"])["status"], "stopped")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_concurrent_stops_share_one_signal_even_if_first_requester_dies(self):
+        log = self.home / "signals"
+        code = """
+import signal, time
+def finish(*_):
+    print("term", flush=True)
+    time.sleep(1)
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, finish)
+print("ready", flush=True)
+time.sleep(12)
+"""
+        task = self.run_cli("watch", "--background", "--log", str(log), "--label", "trap",
+                            "--", sys.executable, "-c", code)
+        def expect(line):
+            for _ in range(200):
+                if line in log.read_text():
+                    return
+                time.sleep(.01)
+            self.fail(log.read_text())
+        expect("ready")
+        with subprocess.Popen([str(SCRIPT), "stop", task["id"]], env=self.env) as caller:
+            expect("term")
+            caller.kill()
+            caller.wait()
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            answers = list(pool.map(lambda _: self.run_cli("stop", task["id"], expect_ok=False), range(2)))
+        self.assertEqual(answers[0], answers[1])
+        self.assertEqual((answers[0]["status"], answers[0]["exit"]), ("exited", 0))
+        self.assertEqual(log.read_text().splitlines(), ["ready", "term"])
+        self.assertEqual(self.wait_exit(task)["kind"], "exit_0")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_stop_waits_for_the_rest_of_the_group(self):
+        log = self.home / "child"
+        code = """
+import os, signal, time
+if not os.fork():
+    def delayed(*_):
+        time.sleep(.4)
+        print("done", flush=True)
+        os._exit(0)
+    signal.signal(signal.SIGTERM, delayed)
+    print("ready", flush=True)
+time.sleep(12)
+"""
+        task = self.run_cli("watch", "--background", "--log", str(log), "--label", "group",
+                            "--", sys.executable, "-c", code)
+        for _ in range(200):
+            if log.read_text():
+                break
+            time.sleep(.01)
+        self.assertEqual(self.run_cli("stop", task["id"])["status"], "stopped")
+        self.assertEqual(log.read_text().splitlines(), ["ready", "done"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_ignored_stop_is_not_success(self):
+        code = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready',flush=True); time.sleep(3.5)"
+        log = self.home / "ready"
+        task = self.run_cli("watch", "--background", "--log", str(log), "--label", "ignore",
+                            "--", sys.executable, "-c", code)
+        for _ in range(100):
+            if log.read_text():
+                break
+            time.sleep(.01)
+        self.assertEqual(self.run_cli("stop", task["id"], expect_ok=False)["status"], "unconfirmed")
+        self.assertTrue(self.run_cli("list")["tasks"][0]["reminder"])
+        self.assertEqual(self.wait_exit(task)["kind"], "exit_0")
+
     def test_watch_tracks_same_label_separately_and_reports_exit_once(self):
         command = [str(SCRIPT), "watch", "--label", "experiment", "--", sys.executable, "-c",
                    "import sys; print(sys.argv[1], flush=True); sys.exit(int(input()))", "private arg"]
@@ -223,6 +406,7 @@ class PiWakeTests(unittest.TestCase):
         self.assertFalse(inbox.exists())
         for path in files:
             data = json.loads(path.read_text())
+            self.run_cli("stop", path.stem, expect_ok=False)
             self.assertNotIn("private arg", path.read_text())
             self.assertEqual(data["source"], "experiment")
             self.assertEqual(data["kind"], "watch_lost")

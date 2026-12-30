@@ -22,7 +22,7 @@ Run `/reload` in Pi. You can create a link, send files and ask “Check my inbox
 
 For automatic alerts, run `npx pibuff --package pi-wake` in your terminal and `/reload` in the original Pi session. **Keep using the same link.** Turning alerts on or off does not restart the inbox. Without them, ask Pi to check manually.
 
-`status`, `status TOKEN` and `status NAME` report the listener in the current session (`active` or `unconfirmed`). `queued` counts pending alerts, not unread messages. They may arrive when you enable alerts or resume Pi, even for items you already checked. Alerts contain no message body, filename or full token.
+`status`, `status TOKEN` and `status NAME` report the listener in the current session (`active` or `unconfirmed`). Use `recv` for message text and file paths. `status TOKEN` reports totals (`message_count`, `file_count`); `queued` counts pending alerts, not unread messages. They may arrive when you enable alerts or resume Pi, even for items you already checked. Alerts contain no message body, filename or full token.
 
 ## If `link start` takes a while
 

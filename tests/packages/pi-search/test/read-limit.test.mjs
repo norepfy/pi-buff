@@ -35,6 +35,50 @@ test("no implicit document cap after loading and saving defaults; search keeps i
   }
 });
 
+test("setup-search stages character limits independently of parallelism", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "setup-search-"));
+  const env = process.env;
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, PATH: dir, TMPDIR: dir };
+  t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }); });
+  const { default: register } = await import("../../../../packages/pi-search/index.ts");
+  let setup;
+  register({ on() {}, registerTool() {}, registerCommand(name, cmd) {
+    if (name === "setup-search") setup = cmd.handler;
+  } });
+  const path = join(dir, "search", "settings.json");
+  const run = async (keys) => {
+    await setup("", { hasUI: true, ui: { notify() {}, custom(build) {
+      let result;
+      const menu = build({ requestRender() {} }, { fg: (_, s) => s }, {}, (v) => { result = v; });
+      for (const key of keys) {
+        assert.equal(result, undefined);
+        menu.handleInput(key);
+      }
+      assert.notEqual(result, undefined);
+      return result;
+    } } });
+    return load(path);
+  };
+
+  save(path, { width: 2, maxChars: 7123 });
+  assert.equal((await run("\r")).maxChars, 7123);
+  assert.equal((await run("pc500\r\x1b")).maxChars, 7123);
+  const capped = await run("\tc500\r\r");
+  assert.equal(capped.width, 2);
+  const read = (cfg) => readPage({ url, limit: 9000 }, cfg, null, async () => "x".repeat(8000));
+  const find = (cfg) => search({ query: ["first", "second"] }, cfg, null, null,
+    async (_, q) => [{ url: url + "/" + q, snippet: q.repeat(60) }]);
+  assert.equal(next(await read(capped)), 500);
+  assert.ok((await find(capped)).length <= 500);
+  assert.equal((await run("c30000\r\r")).maxChars, 30000);
+  assert.equal((await run("c30001\r\x1bp\r")).maxChars, 30000);
+  const defaults = await run("d\r");
+  assert.equal(defaults.width, 3);
+  assert.equal(defaults.maxChars, undefined);
+  assert.equal(body(await read(defaults)).length, 8000);
+  assert.ok((await find(defaults)).length > 500);
+});
+
 test("changing limit never changes the selected result order or causes another download", async () => {
   let calls = 0;
   const cache = pageCache(async () => {

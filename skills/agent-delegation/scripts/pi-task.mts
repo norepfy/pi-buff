@@ -11,7 +11,7 @@ import { digest, guardSession, pendingChildren, sessionMarker } from './state.mt
 import { forget, pointer, remember, replay, spend, verify, type Pointer, type PiTab } from './pi-recovery.mts';
 import { failedTurnEnd, piAnchor, piReply, PiReplyError, piSize } from './pi-reply.mts';
 import { steerMark, updates } from './transcripts.mts';
-import { wakeIfPending, wakeSession } from './wake.mts';
+import { trackWake, wakeIfPending, wakeSession, withdrawWake } from './wake.mts';
 
 export type PiTerminal = {
   inUse(path: string, id: string): Promise<boolean>;
@@ -222,6 +222,7 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     }
     check(ack === 'started', 'submission_unconfirmed');
     submitted = true;
+    if (wake) trackWake(receipt, taskTitle(job), wake);
     client.setTimeout(0);
     void finish(host, pending, connection, !!job.keep || prior?.cleanup === 'kept', wake);
     return { status: 'submitted', receipt, pane, wake: !!wake };
@@ -317,6 +318,7 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     connection.client.destroy();
     if (aborted && !answerHash && cleanup === 'unconfirmed') reason = 'close_unconfirmed';
     if (aborted && !answerHash && cleanup === 'closed') {
+      if (wake) withdrawWake(bound.receipt);
       remember({ ...bound, end, cleanup, cancelled: true });
       return;
     }

@@ -16,7 +16,6 @@ import hashlib
 import json
 import math
 import os
-import random
 import re
 import shutil
 import signal
@@ -222,7 +221,7 @@ def load_checkpoint(path: Path, source: str) -> dict:
 
 def segment_settings(args: argparse.Namespace, checkpoint: dict | None) -> dict:
     settings = {}
-    for name, default in (("segment_seconds", 60), ("overlap_seconds", 5), ("jitter_seconds", 5)):
+    for name, default in (("segment_seconds", 60), ("overlap_seconds", 5)):
         value = getattr(args, name)
         if checkpoint:
             default = checkpoint["settings"][name]
@@ -230,11 +229,11 @@ def segment_settings(args: argparse.Namespace, checkpoint: dict | None) -> dict:
                 option = "--" + name.replace("_", "-")
                 raise TranscriptionError(f"Checkpoint uses {option} {default}. Omit {option} to resume or use --from-scratch.")
         settings[name] = default if value is None else value
-    seconds, jitter = settings["segment_seconds"], settings["jitter_seconds"]
-    if jitter < 0 or seconds - jitter < 10 or seconds + jitter > 300:
-        raise TranscriptionError("Segment lengths including jitter must be between 10 and 300 seconds")
-    if not 0 <= settings["overlap_seconds"] < seconds - jitter:
-        raise TranscriptionError("--overlap-seconds must be nonnegative and shorter than the shortest segment")
+    seconds = settings["segment_seconds"]
+    if not 10 <= seconds <= 300:
+        raise TranscriptionError("--segment-seconds must be between 10 and 300")
+    if not 0 <= settings["overlap_seconds"] < seconds:
+        raise TranscriptionError("--overlap-seconds must be nonnegative and shorter than a segment")
     return settings
 
 
@@ -541,13 +540,12 @@ def trim_overlap(previous: str, current: str, min_match: int = 4) -> str:
     return current
 
 
-def plan_segments(total_bytes: int, seconds: int, overlap: int, jitter: int) -> list[tuple[int, int]]:
+def plan_segments(total_bytes: int, seconds: int, overlap: int) -> list[tuple[int, int]]:
     """Cover audio in sample-aligned segments with the requested overlap."""
     segments = []
     start = 0
     while start < total_bytes:
-        duration = seconds + random.randint(-jitter, jitter)
-        end = min(total_bytes, start + duration * PCM_BYTES_PER_SECOND)
+        end = min(total_bytes, start + seconds * PCM_BYTES_PER_SECOND)
         segments.append((start, end))
         if end == total_bytes:
             break
@@ -575,7 +573,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, help="Transcript path (default: .txt next to the input)")
     parser.add_argument("--segment-seconds", type=int, help="Seconds per recognition session (default: 60)")
     parser.add_argument("--overlap-seconds", type=int, help="Overlap between adjacent segments in seconds (default: 5)")
-    parser.add_argument("--jitter-seconds", type=int, help="Random segment length variation (default: ±5s; 0 disables)")
     parser.add_argument("--finish-grace", type=float, default=9, help="Seconds to wait for final results (default: 9)")
     parser.add_argument("--retries", type=int, default=DEFAULT_RETRIES, help="Retries per failed segment (default: 5)")
     parser.add_argument("--retry-backoff-seconds", type=float, default=DEFAULT_RETRY_BACKOFF_SECONDS, help="Initial retry delay in seconds (default: 30)")
@@ -613,9 +610,7 @@ def recognize_pending(args, checkpoint: dict, path: Path, check_source: Callable
     check_source()
     if "plan" not in checkpoint:
         checkpoint["pcm_sha256"] = digest
-        checkpoint["plan"] = plan_segments(
-            len(pcm), settings["segment_seconds"], settings["overlap_seconds"], settings["jitter_seconds"]
-        )
+        checkpoint["plan"] = plan_segments(len(pcm), settings["segment_seconds"], settings["overlap_seconds"])
         save_checkpoint(path, checkpoint)
         report_progress(f"Checkpoint created: {path}")
 

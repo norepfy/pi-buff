@@ -26,7 +26,7 @@ Run `npx pibuff` or `bunx pibuff` in your project (requires Node.js 22.20+ and G
 > [!IMPORTANT]
 > Project extension changes pass `--approve` to Pi, trusting project files for that command. Use trusted projects only. Read the [pi-browse trust boundary](https://github.com/norepfy/pi-browse#readme) before connecting signed-in Chrome.
 >
-> The examples below use Git. For the corresponding npm features, use Peer 0.11.0+, Lark 0.12.0+, Codex 0.3.0+ and Compact 0.2.11+. Update Peer and Lark together. Wake 0.5.2 predates the job handoff changes.
+> The examples below use Git. For the corresponding npm features, use Peer 0.11.0+, Lark 0.12.0+, Codex 0.3.0+ and Compact 0.2.11+. Update Peer and Lark together. Background job handoff requires Wake 0.6.0+.
 >
 > **Choose npm or Git for each extension. Do not mix them**, even across global and project installs. `pibuff` installs Git versions. A trusted project’s copy takes precedence when the sources match. Pi 1.10.0 and 1.12.0 treat npm and Git as different packages, even at the same version. Mixing them can load both copies, hide the usual slash commands, duplicate background tasks or cause tool, flag and skill conflicts. Different extensions can use different sources.
 

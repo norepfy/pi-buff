@@ -172,6 +172,10 @@ export async function resources(workspace: string) {
   return new Map(panes.map(p => [p.pane_id, { terminal: p.terminal_id, state: p.agent ? p.agent_status : 'no_agent' }]));
 }
 
+export async function readPane(id: string) {
+  return (await herdr<{ pane: Pane }>('pane', 'get', id)).pane;
+}
+
 export async function herdrParent() {
   check(env.HERDR_ENV === '1' && env.HERDR_SOCKET_PATH && env.HERDR_PANE_ID &&
     !process.env.HERDR_REMOTE && !process.env.HERDR_MACHINE, 'local_herdr_required');
@@ -190,7 +194,7 @@ async function piAgent(pane: string, starting: boolean) {
     const result = await herdr<{ agent: Agent }>('agent', 'get', pane).catch(error => {
       if (!starting || error.message !== 'agent_not_found') throw error;
     });
-    if (result?.agent.agent_session) return result.agent;
+    if (result && result.agent.agent_session) return result.agent;
     check(starting && Date.now() < deadline, 'startup_unconfirmed');
     await sleep(100);
   }

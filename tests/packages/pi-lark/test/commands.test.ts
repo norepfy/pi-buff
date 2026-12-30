@@ -64,7 +64,8 @@ test("/new and /model are scoped to the sender's DM or the current group", async
     await bot.drain();
     assert.deepEqual(resets, ["ou_alice", "group:oc_team"]);
     assert.deepEqual(models, [{ key: "ou_alice", model: "openai/fast" }]);
-    assert(transport.sent.includes("Started a new Pi session."));
+    assert.equal(transport.sent.filter(text => text === "New session started.").length, 2);
+    assert(transport.sent.includes("Switched to openai/fast."));
     assert(transport.sent.some((text) => text.includes("Current model: openai/fast") && text.includes("openai/default")));
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
@@ -128,6 +129,7 @@ test("/new cuts the admin DM reply path without moving or cancelling an explicit
     await bot.start();
     const dm = (id: string, text: string) => ({ ...message(id, text, "ou_admin"), chatType: "p2p" as const });
     await updateConfig(stateDir, draft => {
+      draft.locale = "zh";
       draft.pushTarget = { version: 1, appId: draft.appId, chatId: "chat_ou_admin", chatType: "p2p",
         setBy: "ou_admin", setAt: new Date().toISOString() };
     });
@@ -136,6 +138,7 @@ test("/new cuts the admin DM reply path without moving or cancelling an explicit
     await bot.receive(dm("reset", "/new"));
     await bot.drain();
     assert.deepEqual(reset, ["ou_admin"]);
+    assert.deepEqual(transport.sent, ["已新建会话。"]);
     const reply = await bot.handleWorkerRequest("ou_admin", {
       action: "entry", senderId: "ou_admin", chatId: "chat_ou_admin", replyText: "old result",
     });

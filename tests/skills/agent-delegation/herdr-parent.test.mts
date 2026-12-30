@@ -1,6 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parentKind, sessionBinding } from '../../../skills/agent-delegation/scripts/parent.mts';
+import { hostIdentity } from '../../../skills/agent-delegation/scripts/host-identity.mts';
+
+test('adapter and receipt namespace agree even with stale or nested host variables', () => {
+  const tern = { TERN_PANE: '23', TERN_PANE_SOCKET: '/tern' };
+  const mixed = { ...tern, HERDR_SOCKET_PATH: '/herdr' };
+  for (const env of [tern, mixed]) {
+    assert.equal(hostIdentity(env).tern, true);
+    assert.equal(hostIdentity(env).socket, '/tern');
+  }
+  for (const env of [{ HERDR_PANE_ID: 'p1' }, { HERDR_ENV: '1' }]) {
+    const identity = hostIdentity({ ...mixed, ...env });
+    assert.equal(identity.tern, false);
+    assert.equal(identity.socket, '/herdr');
+    assert.equal(identity.retainedSocket, '/herdr');
+  }
+});
+
+test('Tern hooks require the correct pane, harness and absolute Pi session path', () => {
+  const binding = (pane_id: string, source: string, value = '/file.jsonl', agent = 'pi') =>
+    sessionBinding({ pane_id, agent_session: { agent, kind: 'path', source, value } });
+  assert.throws(() => binding('p1', 'tern:pi'));
+  assert.throws(() => binding('tern:1', 'herdr:pi'));
+  assert.throws(() => binding('tern:1', 'tern:pi', 'relative.jsonl'));
+  assert.throws(() => binding('tern:1', 'tern:pi', '/file'));
+  assert.throws(() => binding('tern:1', 'herdr:claude', '/00000000-0000-4000-8000-000000000123.jsonl', 'claude'));
+});
 
 test('sessionBinding validates hook bindings and identifies parent harness', () => {
   const uuid = '00000000-0000-4000-8000-000000000123';

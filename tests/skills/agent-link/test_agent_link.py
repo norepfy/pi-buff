@@ -684,12 +684,10 @@ class LinkFixture(unittest.TestCase):
     def start_channel(self, note="", extra=()):
         opened = self.cli_json("receive", "--local", "--detach", "--note", note, *extra)
         self.tokens.append(opened["token"])
-        self.assertNotIn("send_cmd", opened)
-        data = {**self.cli_json("status", opened["token"]), **opened}
+        self.assertFalse(any(key.endswith("_cmd") for key in opened))
+        data = self.cli_json("status", opened["token"])
         self.assertTrue(data["link"].startswith("http://127.0.0.1:"))
         self.assertIn(data["link"], opened["message"])
-        for command in ("status", "wait"):
-            self.assertTrue(opened[command + "_cmd"].endswith(f" {command} {opened['token']}"))
         return data
 
     def await_start(self, result, timeout=33 * 60):
@@ -703,11 +701,12 @@ class LinkFixture(unittest.TestCase):
     def resume_channel(self, token, timeout=60):
         resumed = self.await_start(self.cli_json("resume", token, timeout=timeout))
         self.assertTrue(resumed["active"], resumed.get("error"))
-        self.assertNotIn("send_cmd", resumed)
-        return {**self.cli_json("status", token), **resumed}
+        self.assertNotIn("messages", resumed)
+        self.assertNotIn("files", resumed)
+        return resumed
 
     def saved_file(self, token, fid):
-        entry, = [f for f in self.cli_json("status", token)["files"] if f.get("fid") == fid]
+        entry, = [f for f in self.cli_json("recv", token)["files"] if f.get("fid") == fid]
         return entry
 
 
@@ -719,8 +718,7 @@ class StartupTests(LinkFixture):
         self.assertEqual(pending["status"], "starting")
         self.start_id = pending["start_id"]
         self.assertEqual(pending["notifications"]["listener"], "unconfirmed")
-        self.assertTrue(pending["status_cmd"].endswith("status " + self.start_id))
-        self.assertTrue(pending["cancel_cmd"].endswith("stop " + self.start_id))
+        self.assertFalse(any(key.endswith("_cmd") for key in pending))
         self.inbox = Path(self.env["PI_WAKE_ROOT"]) / "inbox/test-session"
         path, = (self.root / "state").glob("*.json")
         self.token = path.stem
@@ -883,7 +881,7 @@ class ChannelTests(LinkFixture):
         self.assertIn(resumed["link"], resumed["message"])
         self.assertEqual(resumed["token"], token)
         self.assertEqual(resumed["expires_ts"], opened["expires_ts"])
-        self.assertEqual(resumed["messages"][0]["text"], "before restart")
+        self.assertEqual(self.cli_json("recv", token)["messages"][0]["text"], "before restart")
         self.cli_json("send", resumed["link"], "after restart")
         received = self.cli_json("recv", token, "--after", "1")
         self.assertEqual(received["messages"][0]["text"], "after restart")
@@ -971,7 +969,7 @@ class ChannelTests(LinkFixture):
         self.assertEqual((entry["name"], entry["sender"]), ("peer-secret.txt", "peer"))
         self.assertEqual(entry["path"], str(out_dir / "peer-secret.txt"))
         self.assertEqual(Path(entry["path"]).read_bytes(), b"file-body-XYZ\n")
-        file_id = self.cli_json("status", token)["files"][0]["id"]
+        file_id = entry["id"]
 
         # Neither loopback access, a spoofed role nor a known file ID grants reads.
         private = (note, "message-body-XYZ", "peer-secret.txt", "file-body-XYZ", str(out_dir), file_id)
@@ -994,8 +992,12 @@ class ChannelTests(LinkFixture):
         waited = self.cli_json("wait", token, "--timeout", "10")
         self.assertEqual(waited["status"], "closed")
         self.assertFalse(waited["process_alive"])
-        self.assertEqual([f["name"] for f in waited["files"]], ["peer-secret.txt"])
-        self.assertEqual([m["text"] for m in waited["messages"]], ["message-body-XYZ"])
+        self.assertEqual((waited["message_count"], waited["file_count"]), (1, 1))
+        self.assertNotIn("peer-secret.txt", json.dumps(waited))
+        self.assertNotIn("message-body-XYZ", json.dumps(waited))
+        history = self.cli_json("recv", token)
+        self.assertEqual(history["messages"], received["messages"])
+        self.assertEqual(history["files"], received["files"])
         self.assertEqual(Path(entry["path"]).read_bytes(), b"file-body-XYZ\n")
         try:
             self.assertEqual(http_request(link)[0], 410)
@@ -1009,7 +1011,7 @@ class ChannelTests(LinkFixture):
         source.write_bytes(b"from peer")
         self.assertTrue(self.cli_json("send", link, "--sender", "peer", "hello")["ok"])
         result = self.cli_json("upload", link, "--sender", "peer", source)
-        before = self.cli_json("status", token)
+        before = self.cli_json("recv", token)
         entry, = before["files"]
         self.assertEqual(result, {"ok": True, "files": [{
             "name": "peer.txt", "size": 9, "sender": "peer",
@@ -1019,10 +1021,11 @@ class ChannelTests(LinkFixture):
                      ("recv", link), ("close", link), ("download", link)):
             with self.subTest(command=args[0]):
                 self.assertNotEqual(self.cli(*args).returncode, 0)
-        after = self.cli_json("status", token)
+        after = self.cli_json("recv", token)
         self.assertTrue(after["active"])
-        for key in ("messages", "files", "incoming_seq"):
-            self.assertEqual(after[key], before[key])
+        self.assertEqual(after["messages"], before["messages"])
+        self.assertEqual(after["files"], before["files"])
+        self.assertEqual(self.cli_json("status", token)["incoming_seq"], 2)
 
     def test_private_state_and_finish_retry_after_lost_response_and_restart(self):
         state = Path(self.env["AGENT_LINK_STATE_DIR"])
@@ -1072,7 +1075,7 @@ class ChannelTests(LinkFixture):
         self.assertEqual(post(link + "/finish", {"fids": [fid]}), response)
         self.assertEqual(http_request(link + f"/chunk?fid={fid}&size=5&index=0", "PUT", b"other")[0], 409)
         snapshot = self.cli_json("status", token)
-        self.assertEqual((len(snapshot["files"]), snapshot["incoming_seq"], snapshot["received_bytes"]), (1, 1, 5))
+        self.assertEqual((snapshot["file_count"], snapshot["incoming_seq"], snapshot["received_bytes"]), (1, 1, 5))
 
         # Same path, size and mtime, but a new version: never reuse its FID.
         source.write_bytes(b"other")
@@ -1191,7 +1194,7 @@ class ChannelTests(LinkFixture):
                                     "sha256": digest, "fid": fid})
 
         state = self.cli_json("status", token)
-        entry, = state["files"]
+        entry, = self.cli_json("recv", token)["files"]
         out_path = Path(entry["path"])
         self.assertEqual((out_path.name, entry["fid"], entry["sha256"]), ("big.bin", fid, digest))
         self.assertEqual(hashlib.sha256(out_path.read_bytes()).hexdigest(), digest)
@@ -1222,8 +1225,10 @@ class ChannelTests(LinkFixture):
         self.assertEqual(resumed["idle_expires_ts"] - resumed["last_activity_ts"], 3 * 3600)
         for key in ("message", "max_bytes", "parallel", "idle_hours", "expires_ts"):
             self.assertEqual(resumed[key], data[key], key)
-        self.assertEqual([m["text"] for m in resumed["messages"]], ["before stop"])
-        self.assertEqual([f["name"] for f in resumed["files"]], ["before.txt"])
+        for summary in (stopped, resumed):
+            self.assertEqual((summary["message_count"], summary["file_count"]), (1, 1))
+            self.assertNotIn("before stop", json.dumps(summary))
+            self.assertNotIn("before.txt", json.dumps(summary))
 
         self.cli_json("send", link, "--sender", "peer", "after resume")
         received = self.cli_json("recv", token, "--after", "0")
@@ -1233,7 +1238,7 @@ class ChannelTests(LinkFixture):
         self.cli_json("stop", token)
         closed = self.cli_json("close", token)
         self.assertEqual(closed["status"], "closed")
-        final = self.cli_json("status", token)
+        final = self.cli_json("recv", token)
         self.assertEqual([m["text"] for m in final["messages"]], ["before stop", "after resume"])
         self.assertTrue(Path(final["files"][0]["path"]).exists())
         cannot_resume = self.cli("resume", token)
@@ -1408,6 +1413,10 @@ class ChannelTests(LinkFixture):
                 headers={"Content-Type": "application/json"},
             )
             self.assertEqual(code, 200, msg=body)
+        summary = self.cli_json("status", token)
+        self.assertEqual((summary["message_count"], summary["file_count"]), (total, 0))
+        self.assertNotIn("messages", summary)
+        self.assertNotIn("files", summary)
         page = self.cli_json("recv", token, "--after", "0")
         self.assertEqual(len(page["messages"]), 500)
         self.assertEqual(page["messages"][0]["seq"], 1)
@@ -1446,7 +1455,7 @@ class ChannelTests(LinkFixture):
         self.assertEqual(code, 422)
         self.assertIn("checksum", bad["error"])
 
-        files = self.cli_json("status", token)["files"]
+        files = self.cli_json("recv", token)["files"]
         self.assertEqual({f["name"]: f["sha256"] for f in files}, {
             "evil.txt": hashlib.sha256(b"one").hexdigest(),
             "evil (1).txt": hashlib.sha256(b"two").hexdigest(),

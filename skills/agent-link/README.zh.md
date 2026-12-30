@@ -22,7 +22,7 @@ npx pibuff --skill agent-link
 
 想自动收到提醒时，在终端运行 `npx pibuff --package pi-wake`，再回原会话运行 `/reload`。**之前发给朋友的链接继续用，不必重开或重发。** 停用提醒后，仍可手动查收。
 
-`status`、`status TOKEN` 和 `status NAME` 都会显示当前会话是否在监听（`active` 或 `unconfirmed`）。`queued` 是待送达的提醒数，不是未读消息数。开启提醒或恢复 Pi 后，手动查过的内容也可能收到补提醒。提醒不含正文、文件名或完整令牌。
+`status`、`status TOKEN` 和 `status NAME` 都会显示当前会话是否在监听（`active` 或 `unconfirmed`）。用 `recv` 查收消息正文和文件路径。`status TOKEN` 显示消息和文件总数（`message_count`、`file_count`）；`queued` 是待送达的提醒数，不是未读消息数。开启提醒或恢复 Pi 后，手动查过的内容也可能收到补提醒。提醒不含正文、文件名或完整令牌。
 
 ## `link start` 还在等待怎么办？
 

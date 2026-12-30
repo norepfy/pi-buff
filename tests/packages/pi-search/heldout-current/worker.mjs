@@ -69,7 +69,7 @@ registerHooks({ resolve(specifier, context, next) {
     return { shortCircuit:true, url:data(`export const DEFAULT_MAX_BYTES=50*1024, DEFAULT_MAX_LINES=2000;
       export const getAgentDir=()=>process.cwd(); export const readStoredCredential=()=>{throw Error("Credentials disabled");};`) };
   if (specifier === "@earendil-works/pi-tui")
-    return { shortCircuit:true, url:data("export const matchesKey=undefined, Key=undefined, truncateToWidth=undefined;") };
+    return { shortCircuit:true, url:data("export const Input=undefined, matchesKey=undefined, Key=undefined, truncateToWidth=undefined;") };
   return next(specifier, context);
 }});
 const tools = new Map(), events = new Map();

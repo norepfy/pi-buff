@@ -120,11 +120,11 @@ export function sameGrant(a: Grant, b: Grant) {
 }
 
 // Re-read the caller before submission, then persist session-scoped cross-harness authorization.
-export async function confirmGrant(job: Dispatch, herdr: <T>(...args: string[]) => Promise<T>, submit = false) {
+export async function confirmGrant(job: Dispatch, readPane: (id: string) => Promise<RequestPane>, submit = false) {
   const { grant, kind, model: selected } = job;
   let pane: RequestPane;
   try {
-    ({ pane } = await herdr<{ pane: RequestPane }>('pane', 'get', grant.pane));
+    pane = await readPane(grant.pane);
     const next = authorize(kind, selected, pane, grant.issue);
     if (!sameGrant(next.grant, grant)) throw Error();
     if (next.grant.issue === 'session' && submit) {
@@ -133,8 +133,8 @@ export async function confirmGrant(job: Dispatch, herdr: <T>(...args: string[]) 
   } catch { throw Error('authorization_changed'); }
 }
 
-export function resourceHelp(parent?: RequestPane, tern = false) {
-  const context = !tern && parent?.agent_session ? authority(parent) : undefined;
+export function resourceHelp(parent?: RequestPane, native = true) {
+  const context = parent?.agent_session ? authority(parent) : undefined;
   const mode = context?.delegated ? '' : ' --async';
   const lines = [
     context?.delegated ? 'Worker:' : 'User chat:',
@@ -149,11 +149,10 @@ export function resourceHelp(parent?: RequestPane, tern = false) {
   lines.push(
     'Workers/scripts: omit --async for bounded waits. If submitted, wait again: delegate collect RECEIPT...',
     '  Never yield for pi-wake: replying can close your tab even with wake:true. Collect dependencies or report pending.',
-    `ask: same parent, original worker directory, kept or closed ${tern ? 'Pi' : 'Pi/Claude/agy'}.`);
+    `ask: same parent, original worker directory, kept or closed ${native ? 'Pi/Claude/agy/Codex/OpenCode' : 'Pi'}.`);
   lines.push("Use separate runs for different harnesses or models. Pass the user's limits to workers and respect them on follow-ups.");
-  if (tern) lines.push('Tern: Pi → Pi. For other workflows: tern COMMAND --help.');
-  else {
-    lines.push('Herdr: same harness by default. One-shot Claude: no background Bash or subagents; shell commands stop at timeout.');
+  if (native) {
+    lines.push('Same harness by default. One-shot Claude: no background Bash or subagents; shell commands stop at timeout.');
     if (context?.delegated) lines.push('Use --kind NAME with existing grants. Report missing grants to your parent.');
     else lines.push(
       'For each other harness authorized by applicable user instructions (including standing instructions), choose NAME from ' + ['pi', ...nativeTargets].filter(kind => kind !== context?.caller).join(', ') + ':',

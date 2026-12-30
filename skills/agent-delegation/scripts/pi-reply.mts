@@ -1,6 +1,7 @@
 // A receipt identifies one appended Pi turn. Never open history to hunt for a matching answer.
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { hookSource } from './host-identity.mts';
 import { isAbsolute } from 'node:path';
 
 const maxRecord = 16 * 1024 * 1024;
@@ -34,9 +35,9 @@ export function piAnchor(path: string, prompt: string, expectedSize?: number): s
   return `p${size}-${promptHash(prompt)}`;
 }
 
-export function piPath(session: { kind: string; source: string; value: string }): string {
+export function piPath(session: { kind: string; source: string; value: string }, pane?: string): string {
   const path = session.value;
-  if (session.kind !== 'path' || session.source !== 'herdr:pi' || !isAbsolute(path) || !path.endsWith('.jsonl')) {
+  if (session.kind !== 'path' || session.source !== hookSource('pi', pane) || !isAbsolute(path) || !path.endsWith('.jsonl')) {
     throw new Error('pi_session_required');
   }
   return path;

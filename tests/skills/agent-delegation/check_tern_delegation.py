@@ -296,8 +296,16 @@ def exercise(root, url):
             check_user_input(call, tabs, before, lambda task: lambda: call("wait", call("pending")[0]["receipt"]),
                              say, lambda pane: tern("send", pane, "keys", "escape"))
             # Cancel exactly one live turn, not a sibling.
+            caller.update(PI_WAKE_ACTIVE_SESSION=sid, PI_WAKE_ROOT=str(root / "cache/pi-wake"))
+            wake = CLI.parents[3] / "packages/pi-wake/skills/pi-wake/scripts/pi-wake"
             stop, sibling = call("batch", "--async", "cancel-by-receipt", "not-cancelled")
-            receipt, pane = stop["receipt"], stop["pane"]
+            tasks = call("list", cli=wake)["tasks"]
+            assert {t["id"] for t in tasks} == {stop["wakeId"], sibling["wakeId"]}, tasks
+            call("cancel", stop["wakeId"], cli=wake)
+            task, = [t for t in call("list", cli=wake)["tasks"] if not t["reminder"]]
+            row, = [r for r in call("status") if r.get("wakeId") == task["id"]]
+            assert row["status"] == "running" and row["receipt"] == stop["receipt"]
+            receipt, pane = row["receipt"], row["pane"]
             try:
                 pid = json.loads(tern("process", pane, "--json"))["foreground"]["pid"]
                 assert call("cancel", receipt, sibling["receipt"], code=1)["reason"] == "invalid_receipt"
@@ -315,7 +323,9 @@ def exercise(root, url):
                 assert call("cancel", sibling["receipt"], code=1)["reason"] == "not_running"
                 assert call("collect", sibling["receipt"])["result"] == "answer: not-cancelled!"
                 assert not call("pending") and tabs() == before
-                print("PASS: cancel one Pi receipt, preserving its sibling", flush=True)
+                assert call("list", cli=wake) == dict(ok=True, jobs=[], tasks=[], events=[])
+                del caller["PI_WAKE_ACTIVE_SESSION"], caller["PI_WAKE_ROOT"]
+                print("PASS: mute, locate and cancel one Pi receipt, preserving its sibling", flush=True)
             finally:
                 Model.cancel_release.set()
             single = call("run", "--task", "one\n'$(echo never)'")

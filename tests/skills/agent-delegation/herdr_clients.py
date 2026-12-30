@@ -28,6 +28,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
             # OpenCode retries 429; 402 is terminal.
             return reject_request(self, 402, "insufficient_balance")
         answer = "second-ok" if b"Followup-" in body else "first-ok"
+        if b"ResumeProbe-" in body:
+            answer = "history-ok" if b"Verify-" in body and b"first-ok" in body else "missing-history"
+            if b"ThirdProbe-" in body and b"history-ok" in body:
+                answer = "third-ok"
         held = hold_additions(self.server.fixture, body.decode())
         if held is not None:
             answer = held
@@ -86,6 +90,7 @@ def clients(root):
         url = f"http://127.0.0.1:{server.server_port}/v1"
         (codex / "config.toml").write_text(f'''model = "gpt-5.4"
 model_provider = "local"
+model_reasoning_effort = "high"
 check_for_update_on_startup = false
 [model_providers.local]
 name = "local"
@@ -230,7 +235,14 @@ def exercise(kind):
     hd = Path(__file__).resolve().parents[3] / "skills/agent-delegation/scripts/delegate"
     root = Path.home()
     cwd = root / "empty"
-    env = request_fixture(root, kind)
+    # For a queue-capable client, prove the dispatcher never types into
+    # the worker's editor. The user's manual input bypasses the wrapper.
+    queue = False
+    if kind == "codex":
+        help_text = subprocess.run(["codex", "queue", "--help"], cwd=cwd,
+                                   text=True, capture_output=True, timeout=5).stdout
+        queue = "--thread" in help_text and "--message" in help_text
+    env = request_fixture(root, kind, forbid_prompt=queue)
 
     def run(*args, code=0):
         p = subprocess.run([hd, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=70)
@@ -252,6 +264,23 @@ def exercise(kind):
     job = run("run", "--authorized", "session", "--kind", kind, "--task", "Verify-" + uuid4().hex)
     check(job["cleanup"] == "closed" and job["result"] == "first-ok", "first turn or cleanup failed")
     check(all(p["pane_id"] != job["pane"] for p in herdr("pane", "list")["panes"]), "pane left after return")
+    if kind == "codex":
+        second = run("ask", job["receipt"], "--keep", "--task", "ResumeProbe-" + uuid4().hex)
+        try:
+            check(second["cleanup"] == "kept" and second["session"] == job["session"] and
+                  second["result"] == "history-ok", "closed session did not resume with original history")
+            spent = run("ask", job["receipt"], "--task", "stale", code=1)
+            check(spent["reason"] == "receipt_unavailable", "spent receipt accepted")
+            third = run("ask", second["receipt"], "--task", "ThirdProbe-" + uuid4().hex)
+            check(third["session"] == job["session"] and third["pane"] == second["pane"] and
+                  third["result"] == "third-ok", "live follow-up changed session or lost history")
+            [path] = (root / ".codex/sessions").glob("*/*/*/*-" + job["session"] + ".jsonl")
+            contexts = [r["payload"] for r in map(json.loads, path.read_text().splitlines()) if r["type"] == "turn_context"]
+            check(len(contexts) == 3 and all((c["cwd"], c["model"], c["effort"], c["approval_policy"]) ==
+                  (str(cwd), "gpt-5.4", "high", "never") for c in contexts), "Codex settings changed")
+            print(f"PASS: {kind} closed and kept follow-up, history and single-use receipts", flush=True)
+        finally:
+            herdr("pane", "close", second["pane"])
     for who in ("dispatcher", "user", "both"):
         probe = "SteerProbe-" + uuid4().hex
         woken = wake_probe(env, root / ("wake-" + probe))
@@ -325,6 +354,9 @@ def exercise(kind):
         result = run("collect", job["receipt"])
         check(result["cleanup"] == "kept" and result["session"] == session and result["result"] == "first-ok",
               "receipt changed after takeover")
+        if kind == "codex":
+            stale = run("ask", job["receipt"], "--task", "stale", code=1)
+            check(stale["reason"] == "session_changed", "takeover was not respected")
         child = native_caller(hd, root, cwd, kind, result, "Probe-" + uuid4().hex)
         check(child["result"] == "first-ok", "wrong nested turn")
     finally:

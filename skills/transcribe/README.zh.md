@@ -24,7 +24,7 @@ npx pibuff --skill transcribe
 
 > 把 meeting.mp4 转成带时间戳的文字稿。我同意把这个文件的音频上传给豆包输入法。
 
-输入须是包含 FFmpeg 可解码音轨的本地文件。首次使用时，脚本会从 [xifan2333/vinput-registry@dea73d6](https://github.com/xifan2333/vinput-registry/blob/dea73d6af8db5acc35d8e1afc7610f6943ba6eff/resources/providers/doubaoime/streaming/entry.py) 下载非官方适配器，校验 SHA-256 后才运行。音频逐段发送，速度接近实时。
+输入须是包含 FFmpeg 可解码音轨的本地文件。首次使用时，脚本会从 [xifan2333/vinput-registry@dea73d6](https://github.com/xifan2333/vinput-registry/blob/dea73d6af8db5acc35d8e1afc7610f6943ba6eff/resources/providers/doubaoime/streaming/entry.py) 下载非官方适配器，校验 SHA-256 后才运行。音频逐段发送，速度接近实时。新任务默认每段 60 秒，相邻两段重叠 5 秒。
 
 ## 在技能目录运行
 

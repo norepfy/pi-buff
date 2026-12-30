@@ -4,16 +4,16 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { cancelTimeoutMs, digest, guardSession, parentState, retainWorker, sessionMarker } from './state.mts';
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './policy.mts';
-import { ensureIntegration, herdr, herdrWithTimeout, launchProcess, openTab, watchFocus, type Pane } from './herdr.mts';
+import { ensureIntegration, herdr, readPane, herdrWithTimeout, launchProcess, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 import { archiveDelivered, cancelled, running } from './pi-recovery.mts';
-import { agy, bounded, claudeTurn, codex, opencode, requireData, steerMark, turnSuffix, updates, type Cursor, type Turn } from './transcripts.mts';
-import { question, wakeIfPending, wakeSession, withdrawWake } from './wake.mts';
+import { agy, bounded, claudeTurn, codex, opencode, openMessages, requireData, steerMark, turnSuffix, updates, type Cursor, type Turn } from './transcripts.mts';
+import { question, trackWake, wakeIfPending, wakeSession, withdrawWake } from './wake.mts';
 import { agyFailure, TurnFailure, type Failure } from './failures.mts';
 import { preflight } from './preflight.mts';
 
@@ -35,7 +35,7 @@ export const nativeTimings = {
   backgroundPendingMs: 15 * 60_000, // Outlast Claude's default 600s background Bash limit.
   unacceptedMs: 300_000, // No session or transcript; shorter than the no-wake foreground wait.
 };
-type Job = Delivery & { title?: string; keep?: boolean; prior?: string };
+export type Job = Delivery & { title?: string; keep?: boolean; prior?: string };
 type Source = { session: string; path?: string };
 type Proof = Source & { answerHash: string; end?: number };
 type Phase = 'starting' | 'working' | 'answered' | 'background' | 'blocked' | 'stopped' | 'unverified';
@@ -84,7 +84,7 @@ function agySource(session: string) {
   return { session, path: join(brain, session, '.system_generated/logs/transcript_full.jsonl') };
 }
 
-function source(kind: string, agent: Agent, assigned: string, start: number, resumed = false): Source {
+function source(kind: string, agent: Agent, assigned: string, start: number, prior?: ReturnType<typeof continuation>): Source {
   const binding = agent.agent_session && sessionBinding(agent);
   const { id, path } = binding ?? {};
   if (kind === 'claude') {
@@ -92,9 +92,10 @@ function source(kind: string, agent: Agent, assigned: string, start: number, res
     if ((path && path !== file) || (id && id !== assigned)) throw Error('session_changed');
     return { session: assigned, path: file };
   }
-  if (kind === 'agy' && resumed) {
+  if (prior && (kind === 'agy' || kind === 'codex')) {
     if (id && id !== assigned) throw Error('session_changed');
-    return agySource(assigned);
+    if (path && path !== prior.path) throw Error('session_changed');
+    return { session: assigned, path: prior.path };
   }
   if (!id) throw Error('native_session_required');
   if (kind === 'agy') return agySource(id);
@@ -109,14 +110,17 @@ type ReadOptions = {
   requireTurnDuration?: boolean; maxBytes?: number; refusal?: () => Failure | undefined; timeout?: number;
 };
 
+async function openExport(session: string, timeout = 15_000, cwd = process.cwd()) {
+  requireData(/^ses_[\w-]+$/.test(session));
+  const { stdout } = await exec('opencode', ['export', session, '--pure'], { cwd, timeout, maxBuffer: 8 * 1024 * 1024 });
+  return stdout;
+}
+
 async function readTurn({ kind, task, model, start, cwd }: Pointer, { session, path }: Source,
   { requireTurnDuration, maxBytes, refusal, timeout = 15_000 }: ReadOptions = {}):
   Promise<Turn & { end: number; cursor?: Cursor }> {
   if (kind === 'opencode') {
-    requireData(/^ses_[\w-]+$/.test(session));
-    // export is read-only, not a prompt or a second agent.
-    const { stdout } = await exec(kind, ['export', session, '--pure'], { timeout, maxBuffer: 8 * 1024 * 1024 });
-    return opencode(stdout, session, task, model, maxBytes);
+    return opencode(await openExport(session, timeout, cwd), session, task, model, maxBytes, start, cwd);
   }
   requireData(path && uuid.test(session));
   const raw = bounded(path, 64 * 1024 * 1024, maxBytes);
@@ -127,7 +131,7 @@ async function readTurn({ kind, task, model, start, cwd }: Pointer, { session, p
     const turn = kind === 'agy'
       ? agy(suffix, task, model, session, start?.after as number | undefined, refusal)
       : claudeTurn(suffix, session, task, { cwd, previous: start?.after as string | undefined, allowBackgroundPending: true });
-    if ('backgroundPending' in turn) {
+    if ('backgroundPending' in turn && 'hasTurnDuration' in turn) {
       if (turn.backgroundPending) throw Error('background_pending');
       if (requireTurnDuration && !turn.hasTurnDuration) throw Error('unanswered');
     }
@@ -137,7 +141,7 @@ async function readTurn({ kind, task, model, start, cwd }: Pointer, { session, p
     return { text: turn.text, added: turn.added, end, cursor };
   }
   requireData(kind === 'codex');
-  return { ...codex(raw, session, task, model), end };
+  return { ...codex(raw, session, task, model, start, cwd), end };
 }
 
 type Store = ReturnType<typeof parentState>;
@@ -145,24 +149,31 @@ type Store = ReturnType<typeof parentState>;
 // Both caller and detached supervisor resolve the old receipt independently.
 // Only the supervisor may spend it, under the native session lock.
 export function continuation(state: Store, receipt: string, kind: string) {
-  if (kind !== 'claude' && kind !== 'agy') throw Error('not_resumable');
+  if (!nativeTargets.has(kind) || !receipt.startsWith('native.' + kind + '.')) throw Error('not_resumable');
   const key = digest(receipt);
   const p: Pointer | undefined = state.previous(key);
   if (!p || p.receipt !== receipt || p.kind !== kind || (p.cleanup === 'kept' && !p.resume)) throw Error('receipt_unavailable');
   if (!(p.cleanup === 'closed' || p.cleanup === 'kept' && p.live) || (p.error && p.error !== 'user_active') ||
-      !p.proof?.path || !p.resume ||
-      !uuid.test(p.proof.session) || !p.cwd) throw Error('not_resumable');
+      !p.proof || !p.resume || !p.cwd) throw Error('not_resumable');
   // Pin the observed model, even if the original run used a default or alias.
   const { session, path } = p.proof;
-  if (path !== (kind === 'claude' ? claudePath(session, p.cwd) : agySource(session).path)) throw Error('session_changed');
+  if (kind === 'opencode') {
+    if (path || !/^ses_[\w-]+$/.test(session)) throw Error('session_changed');
+  } else {
+    if (!path || !uuid.test(session)) throw Error('session_changed');
+    if (kind === 'codex') {
+      const root = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
+      if (resolve(path) !== path || !path.startsWith(root + '/') || !path.endsWith('-' + session + '.jsonl')) throw Error('session_changed');
+    } else if (path !== (kind === 'claude' ? claudePath(session, p.cwd) : agySource(session).path)) throw Error('session_changed');
+  }
   return { session, path, cursor: p.resume, model: p.resume.model, cwd: p.cwd,
     live: p.cleanup === 'kept' ? p.live : undefined };
 }
 
-async function checkIdle(kind: string, prior: ReturnType<typeof continuation>) {
+async function checkIdle(kind: string, prior: ReturnType<typeof continuation>, ownPane = prior.live?.tab.pane) {
   const { agents } = await herdrWithTimeout<{ agents: Agent[] }>(['agent', 'list'], 5000);
   for (const agent of agents) {
-    if (agent.agent !== kind || agent.pane_id === prior.live?.tab.pane) continue;
+    if (agent.agent !== kind || agent.pane_id === ownPane) continue;
     if (agent.agent_session) {
       if (sessionBinding(agent).id === prior.session) throw Error('session_in_use');
     } else {
@@ -177,12 +188,17 @@ async function checkIdle(kind: string, prior: ReturnType<typeof continuation>) {
         throw Error('session_in_use');
     }
   }
-  checkTranscript(prior);
+  await checkTranscript(prior);
 }
 
-function checkTranscript(prior: ReturnType<typeof continuation>) {
+async function checkTranscript(prior: ReturnType<typeof continuation>) {
   // Reject edits, a new turn or a replaced transcript, not just changed length.
   try {
+    if (!prior.path) {
+      const { messages } = openMessages(await openExport(prior.session), prior.session, prior.cursor);
+      if (messages.length) throw Error();
+      return;
+    }
     const raw = bounded(prior.path);
     if (turnSuffix(raw, prior.cursor)) throw Error();
   } catch { throw Error('session_changed'); }
@@ -202,17 +218,26 @@ function fileSize(path?: string) {
 
 // Herdr's agent.start rejects multiline arguments and can save the entire
 // prompt in shell history. Only a random, single-use path enters the fresh
-// shell. The interactive TUI receives literal argv, never paste + Enter.
-async function launchNative(tab: Tab, job: Job, assigned: string, log: string | undefined, beforeSend: () => Promise<void>) {
+// shell. Fresh tasks are passed as literal argv, not typed into a shell.
+async function launchNative(tab: Tab, job: Job, assigned: string, log: string | undefined, cursor: Cursor | undefined, beforeSend: () => Promise<void>) {
   const { kind, model, task } = job;
   const args = model ? ['--model', model] : [];
   switch (kind) {
     case 'claude': args.push('--dangerously-skip-permissions', job.prior ? '--resume' : '--session-id', assigned, '--'); break;
     case 'codex':
       args.push('--dangerously-bypass-approvals-and-sandbox', '--no-daemon',
-        '-c', 'projects={' + JSON.stringify(process.cwd()) + '={trust_level="trusted"}}', '--');
+        '-c', 'projects={' + JSON.stringify(process.cwd()) + '={trust_level="trusted"}}');
+      if (cursor?.effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(cursor.effort));
+      if (job.prior) args.push('resume', assigned);
+      args.push('--');
       break;
-    case 'opencode': args.push('--prompt'); break;
+    case 'opencode':
+      if (job.prior) args.push('--session', assigned);
+      if (cursor?.agent) args.push('--agent', cursor.agent);
+      // --prompt is ignored on an existing OpenCode TUI session.
+      if (job.prior) return launchProcess(tab.pane, [kind, ...args], beforeSend);
+      args.push('--prompt');
+      break;
     case 'agy':
       args.push('--dangerously-skip-permissions', '--no-server', '--log-file', log!,
         '--settings', JSON.stringify({ trustedWorkspaces: [process.cwd()] }));
@@ -253,18 +278,24 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus | undefined, ki
       return;
     }
     const { agent } = await callHerdr<{ agent: Agent }>('agent', 'get', pane);
-    if (agent.pane_id !== pane || agent.agent !== kind || agent.cwd !== cwd ||
-        !info.foreground_processes.some(p => p.name === kind) ||
-        (session && agent.agent_session?.value !== session)) throw Error('session_changed');
-    if (resumeId) {
-      if (agent.agent_session && sessionBinding(agent).id !== resumeId) throw Error('session_changed');
-      if (!agent.agent_session && kind === 'agy') {
-        const argv = info.foreground_processes.find(p => p.name === kind && p.pid === pid)?.argv;
-        if (!argv || argv.at(-4) !== '--conversation' || argv.at(-3) !== resumeId ||
-            argv.at(-2) !== '--prompt-interactive') throw Error('session_changed');
-      }
+    if (agent.pane_id !== pane || agent.agent !== kind || agent.cwd !== cwd) throw Error('session_changed');
+    if (resumeId && agent.agent_session && sessionBinding(agent).id !== resumeId) throw Error('session_changed');
+    // Herdr can report the agent before exec or SessionStart is visible.
+    // Wait for evidence on observation only; a conflicting identity is final.
+    const resumingAgy = kind === 'agy' && resumeId;
+    const client = info.foreground_processes.find(p => p.name === kind);
+    if (resumingAgy && !client && mode === 'observe') return;
+    if (!client) throw Error('session_changed');
+    if (resumingAgy && !agent.agent_session) {
+      const argv = info.foreground_processes.find(p => p.name === kind && p.pid === pid)?.argv;
+      if (!argv?.length && mode === 'observe') return;
+      if (!argv || argv.at(-4) !== '--conversation' || argv.at(-3) !== resumeId ||
+          argv.at(-2) !== '--prompt-interactive') throw Error('session_changed');
     }
-    session ??= agent.agent_session?.value;
+    if (!resumingAgy) {
+      if (session && agent.agent_session?.value !== session) throw Error('session_changed');
+      session ??= agent.agent_session?.value;
+    }
     return agent;
   };
 }
@@ -272,7 +303,22 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus | undefined, ki
 // Serialize steering with acceptance of the final reply, across directories.
 const turnLock = (receipt: string) => '/turn-' + receipt;
 
-async function prompt(pane: string, task: string, undo: () => void, uncertain: string) {
+// Probe before authorizing a write. Only an unavailable command permits
+// fallback: after submission even a timeout can mean the queue accepted it.
+async function codexQueue(kind: string, session: string, cwd: string) {
+  if (kind !== 'codex' || !uuid.test(session)) return;
+  const help = await exec('codex', ['queue', '--help'], { cwd, timeout: 2000 }).catch(() => undefined);
+  if (help?.stdout.includes('--thread') && help.stdout.includes('--message')) return { session, cwd };
+}
+
+async function prompt(pane: string, task: string, undo: () => void, uncertain: string,
+  queue?: { session: string; cwd: string }) {
+  if (queue) {
+    try {
+      await exec('codex', ['queue', '--thread', queue.session, '--message=' + task], { cwd: queue.cwd, timeout: 10_000 });
+      return;
+    } catch { throw Error(uncertain); }
+  }
   try { await herdrWithTimeout(['agent', 'prompt', pane, task], 10_000); }
   catch (error) {
     // Only a blocked dialog guarantees that Herdr sent nothing.
@@ -292,11 +338,12 @@ export async function steerNative(parent: Pane, receipt: string, job: Delivery) 
       if (cancelled || phase === 'stopped') throw Error('not_running');
       if (unlock && live?.session && phase && phase !== 'starting') {
         if (kind !== job.kind || live.tab.pane !== target.pane) throw Error('session_changed');
+        const queue = await codexQueue(kind, live.session, cwd);
         const agent = await owner(live.tab, undefined, kind, workspace, live.session, cwd)(live.pid);
         if (!agent || (!agent.agent_session && kind !== 'agy')) throw Error('session_changed');
         if (agent.agent_status === 'blocked') throw Error('agent_blocked');
-        await confirmGrant(job, herdr, true);
-        await prompt(target.pane, job.task, state.markSteer(digest(receipt), steerMark(job.task)), 'steer_unconfirmed');
+        await confirmGrant(job, readPane, true);
+        await prompt(target.pane, job.task, state.markSteer(digest(receipt), steerMark(job.task)), 'steer_unconfirmed', queue);
         return { status: 'queued', receipt, pane: target.pane };
       }
     } finally { await unlock?.(); }
@@ -367,10 +414,10 @@ export async function supervise(parent: Pane) {
   let failedTurn: Source | undefined;
   const refusal = () => log ? agyFailure(bounded(log, 8 * 1024 * 1024), start) : undefined;
   try {
-    await confirmGrant(job, herdr);
+    await confirmGrant(job, readPane);
     const prior = job.prior ? continuation(state, job.prior, kind) : undefined;
     if (prior) {
-      release = await guardSession(prior.path);
+      release = await guardSession(prior.path ?? join(homedir(), '.local/share/opencode', prior.session));
       assigned = prior.session;
       pointer.start = prior.cursor;
       pointer.cwd = prior.cwd;
@@ -398,37 +445,41 @@ export async function supervise(parent: Pane) {
     const { pane } = tab;
     pointer.target = { pane, terminal: tab.terminal };
     verify = owner(tab, focus, kind, parent.workspace_id, prior ? assigned : undefined);
-    const admit = async () => {
+    const reopen = !!prior && !retained && kind === 'opencode';
+    const admit = async (readyPane?: string) => {
       if (prior) {
         const saved = continuation(state, job.prior!, kind);
         if (saved.model !== model || saved.path !== prior.path || saved.cursor.hash !== prior.cursor.hash)
           throw Error('not_resumable');
-        await checkIdle(kind, saved);
+        await checkIdle(kind, saved, readyPane);
       }
-      await confirmGrant(job, herdr, true);
+      await confirmGrant(job, readPane, !reopen || !!readyPane);
       if (!retained) focus!.check(pane);
     };
     if (retained) {
       job.keep = true;
       pid = retained.pid;
-      await admit();
+      const queue = await codexQueue(kind, assigned, pointer.cwd);
+      await admit(pane);
       const current = await verify(pid);
       if (current?.agent_status === 'blocked') throw Error('agent_blocked');
       if (!current || !['idle', 'done'].includes(current.agent_status)) throw Error('still_active');
       if (!current.agent_session && kind !== 'agy') throw Error('session_changed');
-      checkTranscript(prior!);
-      await prompt(pane, task, state.spend(digest(job.prior!)), 'submission_unconfirmed');
+      // OpenCode was exported in admit; never leave a slow export between the
+      // final ownership/authorization checks and writing to the live tab.
+      if (prior!.path) await checkTranscript(prior!);
+      await prompt(pane, task, state.spend(digest(job.prior!)), 'submission_unconfirmed', queue);
     } else {
       state.write(key, pointer);
       await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
         '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
       await ensureIntegration(kind);
       await verify();
-      pid = await launchNative(tab, job, assigned, log, async () => {
+      pid = await launchNative(tab, job, assigned, log, prior?.cursor, async () => {
         await admit();
         if (prior) {
           await verify!();
-          state.spend(digest(job.prior!));
+          if (!reopen) state.spend(digest(job.prior!));
         }
         // Even a missing PID file can mean a live exec after write admission.
         pid = tab.shell;
@@ -467,15 +518,29 @@ export async function supervise(parent: Pane) {
         sessionMarker('delegated', marked).claim(job.grant.root);
         if (accepted) state.write(key, pointer);
       }
+      if (!accepted && reopen) {
+        if (current.agent_status === 'blocked') throw Error('agent_blocked');
+        if (!current.agent_session || !['idle', 'done'].includes(current.agent_status)) {
+          if (Date.now() > launchedAt + nativeTimings.startupMs) throw Error('agent_not_ready');
+          await sleep(100);
+          continue;
+        }
+        await admit(pane);
+        const ready = await verify(pid);
+        focus.check(pane);
+        if (!ready?.agent_session || !['idle', 'done'].includes(ready.agent_status)) throw Error('still_active');
+        await prompt(pane, task, state.spend(digest(job.prior!)), 'submission_unconfirmed');
+      }
       if (!accepted) {
         accepted = true;
         pointer.accepted = true;
+        if (activeWake) trackWake(receipt, job.title ?? kind, activeWake);
         pointer.deadline = Date.now() + nativeTimings.leaseMs;
         state.write(key, pointer);
       }
       const now = Date.now();
       let ref: Source | undefined;
-      try { ref = source(kind, current, assigned, start, !!job.prior); }
+      try { ref = source(kind, current, assigned, start, prior); }
       catch (error) { if (error instanceof Error && error.message === 'session_changed') throw error; }
       const size = fileSize(ref?.path);
       if (size > lastSize) {
@@ -679,7 +744,6 @@ export async function supervise(parent: Pane) {
     if (logDir) {
       try { rmSync(logDir, { recursive: true, force: true }); } catch { /* never lose the receipt */ }
     }
-    await release?.();
     // Clients can flush trailing metadata on exit. Never adopt a later
     // request, even if its answer is byte-for-byte identical.
     if (pointer.resume && pointer.proof && fileSize(pointer.proof.path) !== pointer.proof.end) {
@@ -689,12 +753,14 @@ export async function supervise(parent: Pane) {
         if (turn.added.length === inputs && digest(turn.text) === pointer.proof.answerHash) pointer.resume = turn.cursor;
       } catch { /* The original result remains collectible. */ }
     }
+    await release?.();
     focus?.stop();
     // A caller can reuse the terminal as soon as the final receipt is visible.
     if (marked && pid && pointer.cleanup !== 'closed')
       retainWorker(job.grant.pane, pointer.target, pid, marked);
     state.write(key, pointer);
     if (pointer.cancelled) {
+      if (activeWake) withdrawWake(receipt);
       state.archive(key);
       return;
     }

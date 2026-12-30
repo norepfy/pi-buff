@@ -80,6 +80,27 @@ class WakeListenerTests(unittest.TestCase):
         self.assertEqual(result.get("root"), self.env["PI_WAKE_ROOT"])
         return result["turns"]
 
+    def test_muted_monitor_lost_or_exit_racing_cancel_does_not_wake(self):
+        self.event.unlink()
+        root = Path(self.env["PI_WAKE_ROOT"])
+        running = root / "running/shared"
+        running.mkdir(parents=True)
+        cli = WAKE / "skills/pi-wake/scripts/pi-wake"
+        for key in ("dead", "done"):
+            marker = running / (key + ".json")
+            marker.write_text(json.dumps(dict(source="build", kind="watch_lost", count=1,
+                                              time=1, started=1, pid=2147483647)))
+            subprocess.run([cli, "cancel", key], env=dict(self.env, PI_WAKE_SESSION_ID="shared"),
+                           check=True, capture_output=True)
+            if key == "done":
+                marker.replace(self.event.parent / marker.name)
+        proc = self.listener()
+        for _ in range(3):
+            self.send(proc, "poll")
+            self.assertEqual(self.result(proc), [])
+        self.assertFalse(list(running.iterdir()))
+        self.assertFalse(list(self.event.parent.iterdir()))
+
     def test_cancel_during_ack_lookup_does_not_admit_a_tick(self):
         subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", """
             import fs from "node:fs/promises";

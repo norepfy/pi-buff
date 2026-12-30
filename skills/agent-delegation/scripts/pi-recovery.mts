@@ -4,7 +4,8 @@ import { cancelTimeoutMs, digest, parentState, retainWorker } from './state.mts'
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
 import { foregroundMs } from './policy.mts';
-import { wakeSession, withdrawWake } from './wake.mts';
+import { hostIdentity } from './host-identity.mts';
+import { wakeId, wakeSession, withdrawWake } from './wake.mts';
 
 export type Target = { name: string; anchor: string; pane: string; model?: string };
 export type Binding = { target: Target; receipt: string; path: string };
@@ -22,7 +23,7 @@ let state: ReturnType<typeof parentState>;
 let wake = false;
 export const spend = (receipt: string) => state.spend(digest(receipt));
 
-export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID, parentIsPi = false, prune = true) {
+export function bindParent(session?: string, pane = hostIdentity().pane, parentIsPi = false, prune = true) {
   state = parentState(pane, session);
   if (prune) state.prune(Date.now() - cancelTimeoutMs);
   wake = !!wakeSession(process.env, parentIsPi);
@@ -36,7 +37,7 @@ function alive(pid: number) {
 export function remember(pointer: Pointer) {
   const key = digest(pointer.receipt);
   if (!pointer.cancelled && (pointer.cleanup === 'kept' || pointer.cleanup === 'unconfirmed'))
-    retainWorker(process.env.HERDR_PANE_ID, pointer.pi, pointer.pi.pid, pointer.path);
+    retainWorker(hostIdentity().pane, pointer.pi, pointer.pi.pid, pointer.path);
   state.write(key, pointer);
   if (pointer.cancelled) state.archive(key);
   else if (pointer.cleanup !== 'pending') archiveDelivered(key);
@@ -138,7 +139,8 @@ export function recovered(onDamaged: () => void, view?: { workspace: string; res
     try {
       const saved = read(name, !!view);
       const { target, receipt, cleanup, pi } = saved;
-      const row = { receipt, pane: target.pane, recovered: cleanup !== 'pending' && !(pi && cleanup === 'kept') };
+      const row = { receipt, pane: target.pane, ...(saved.wake && { wakeId: wakeId(receipt) }),
+        recovered: cleanup !== 'pending' && !(pi && cleanup === 'kept') };
       if (!view) return [row];
       if (saved.workspace !== view.workspace || (cleanup === 'closed' && saved.delivered)) return [];
       const live = view.resources.get(target.pane);

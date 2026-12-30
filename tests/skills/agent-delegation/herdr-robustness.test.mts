@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { digest, parentState } from '../../../skills/agent-delegation/scripts/state.mts';
 import { bounded, claude, claudeTurn } from '../../../skills/agent-delegation/scripts/transcripts.mts';
-import { publishWake, wakeEnabled, wakeIfPending, wakeSession, withdrawWake } from '../../../skills/agent-delegation/scripts/wake.mts';
+import { publishWake, wakeIfPending, wakeSession, withdrawWake } from '../../../skills/agent-delegation/scripts/wake.mts';
 
 const exec = promisify(execFile);
 const delegateBin = join(import.meta.dirname, '../../../skills/agent-delegation/scripts/delegate');
@@ -23,11 +23,11 @@ test('wake helper enforces session match and writes metadata-only pi-wake inbox 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const envBase = { XDG_CACHE_HOME: join(dir, 'project'), PI_WAKE_ROOT: join(dir, 'pi-wake') };
 
-  assert.equal(wakeEnabled({ ...envBase }), false);
-  assert.equal(wakeEnabled({ ...envBase, PI_SESSION_ID: 'sess-1' }), false);
-  assert.equal(wakeEnabled({ PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-1' }), false);
-  assert.equal(wakeEnabled({ ...envBase, PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-2' }), false);
-  assert.equal(wakeEnabled({ ...envBase, PI_SESSION_ID: 'bad/id', PI_WAKE_ACTIVE_SESSION: 'bad/id' }), false);
+  assert.equal(wakeSession({ ...envBase }), undefined);
+  assert.equal(wakeSession({ ...envBase, PI_SESSION_ID: 'sess-1' }), undefined);
+  assert.equal(wakeSession({ PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-1' }), undefined);
+  assert.equal(wakeSession({ ...envBase, PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-2' }), undefined);
+  assert.equal(wakeSession({ ...envBase, PI_SESSION_ID: 'bad/id', PI_WAKE_ACTIVE_SESSION: 'bad/id' }), undefined);
   assert.equal(wakeSession({ ...envBase, PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-1' }), 'sess-1');
 
   const env = { ...envBase, PI_SESSION_ID: 'sess-1', PI_WAKE_ACTIVE_SESSION: 'sess-1' };
@@ -609,12 +609,39 @@ function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>, i
   return (...args: string[]) => exec(join(copy, 'delegate'), args, { cwd: sim.cwd, env: sim.env, timeout: 15000 });
 }
 
+const wakeBin = join(import.meta.dirname, '../../../packages/pi-wake/skills/pi-wake/scripts/pi-wake');
+
+test('muting a delegated completion leaves the result collectible', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok', keepWake: true });
+  const cli = shortBackgroundBudget(sim);
+  const wake = async (...args: string[]) => JSON.parse((await exec(wakeBin, args, { env: sim.env })).stdout);
+  const job = JSON.parse((await cli('run', '--async', '--authorized', 'session', '--kind', 'claude', '--label', 'Review', '--task', 'private')).stdout);
+  const [task] = (await wake('list')).tasks;
+  assert.equal(task.id, job.wakeId);
+  assert.equal(task.manager, 'agent-delegation');
+  assert.equal(task.label, 'Review');
+  assert.ok(!JSON.stringify(task).includes('private'));
+  await wake('cancel', task.id);
+  assert.equal((await wake('list')).tasks[0].reminder, false);
+  assert.equal(JSON.parse((await cli('collect', '--async', job.receipt)).stdout).wake, false);
+  assert.equal(JSON.parse((await cli('wait', job.receipt)).stdout).status, 'ready');
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepEqual(await wake('list'), {ok:true, jobs:[], tasks:[], events:[]});
+  assert.equal(JSON.parse((await cli('collect', job.receipt)).stdout).result, 'claude-done');
+});
+
 test('cancel retires one live native receipt, releases waiters and suppresses wake', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'working', transcriptMode: 'end_turn_only', keepWake: true });
   const cli = shortBackgroundBudget(sim);
   const { receipt, pane } = JSON.parse((await cli('run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'slow')).stdout);
+  const wake = async (...args: string[]) => JSON.parse((await exec(wakeBin, args, { env: sim.env })).stdout);
+  const [task] = (await wake('list')).tasks;
+  await assert.rejects(wake('stop', task.id));
+  const [row] = JSON.parse((await cli('status')).stdout);
+  assert.equal(row.wakeId, task.id);
+  assert.equal(row.receipt, receipt);
   const waiting = cli('wait', receipt);
-  const result = JSON.parse((await cli('cancel', receipt)).stdout);
+  const result = JSON.parse((await cli('cancel', row.receipt)).stdout);
   assert.deepEqual(result, { status: 'cancelled', pane, receipt, cleanup: 'closed' });
   assert.deepEqual(JSON.parse((await waiting).stdout), result);
   assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
@@ -622,7 +649,7 @@ test('cancel retires one live native receipt, releases waiters and suppresses wa
     assert.deepEqual(JSON.parse((await cli(...args, receipt)).stdout), result);
   }
   assert.equal(readFileSync(sim.closedLog, 'utf8'), pane + '\n');
-  assert.equal(existsSync(join(sim.cache, 'pi-wake')), false);
+  assert.deepEqual(await wake('list'), {ok:true, jobs:[], tasks:[], events:[]});
 });
 
 for (const closeFault of ['fail-once', 'lost-ack', 'late-reply'] as const) {

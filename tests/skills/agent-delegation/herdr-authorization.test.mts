@@ -68,7 +68,7 @@ test('explicit cross-harness scope applies to every other supported target and n
 });
 
 test('same-harness defaults freely; session authorization persists until revoked', async () => {
-  const read = <T,>() => Promise.resolve({ pane: parent } as T);
+  const read = async () => parent;
   assert.equal(authorize('pi', 'provider/fast', parent).model, 'provider/fast');
   assert.equal(authorize('pi', undefined, parent).grant.cross, undefined);
   assert.match(resourceHelp(parent), /revoke --kind NAME/);
@@ -106,7 +106,7 @@ test('a replacement Pi session at the same path cannot reuse the previous grant'
 });
 
 test('one dispatch never creates, broadens, cancels or revives a session grant', async () => {
-  const read = <T,>() => Promise.resolve({ pane: parent } as T);
+  const read = async () => parent;
   const job = () => ({ ...authorize('agy', 'm', parent, 'once'), kind: 'agy', task: 'review' });
   const submit = () => confirmGrant(job(), read, true);
   await submit();
@@ -128,7 +128,7 @@ test('one dispatch never creates, broadens, cancels or revives a session grant',
 });
 
 test('changing one session grant leaves others usable and regranting cannot revive a stale dispatch', async () => {
-  const read = <T,>() => Promise.resolve({ pane: parent } as T);
+  const read = async () => parent;
   const job = (kind: string) => ({ ...authorize(kind, undefined, parent), kind, task: 'review' });
   await setSessionGrant('claude', parent, true);
   const kept = job('claude');
@@ -143,7 +143,7 @@ test('changing one session grant leaves others usable and regranting cannot revi
 });
 
 test('revoke during an in-flight first authorization prevents launch and grant persistence', async () => {
-  const read = <T,>() => Promise.resolve({ pane: parent } as T);
+  const read = async () => parent;
   const first = withSession('claude', 'm1');
   assert.equal(first.grant.issue, 'session');
   assert.deepEqual(await revokeGrant('claude', parent), { status: 'none', kind: 'claude' });
@@ -153,7 +153,7 @@ test('revoke during an in-flight first authorization prevents launch and grant p
 
 test('concurrent first submissions never revive a revoked generation', async () => {
   const jobs = Array.from({ length: 4 }, () => ({ ...withSession('claude'), kind: 'claude', task: 'review' }));
-  const read = <T,>() => Promise.resolve({ pane: parent } as T);
+  const read = async () => parent;
   const submissions = jobs.map(job => confirmGrant(job, read, true).catch(error => {
     assert.match(error.message, /authorization_changed/);
   }));
@@ -181,7 +181,7 @@ test('root grants follow the live delegation tree, not a pane, turn, directory o
   assert.throws(() => authorize('claude', undefined, unrelated), /authorization_required/);
   assert.throws(() => authorize('agy', undefined, child), /root_grant_required/);
   const resumed = { ...grandchild, pane_id: 'after-wake', tokens: { hd_parent: 'new-pane' } };
-  const read = <T,>() => Promise.resolve({ pane: resumed } as T);
+  const read = async () => resumed;
   const dispatch = () => ({ ...authorize('claude', 'sonnet', resumed), kind: 'claude', task: 'review' });
   const job = dispatch();
   await confirmGrant(job, read, true);
@@ -215,7 +215,7 @@ test('a native descendant uses the same grant record even for its own harness', 
   const child = { pane_id: 'c', agent: 'claude',
     agent_session: { agent: 'claude', source: 'herdr:claude', kind: 'path', value: join(home, id + '.jsonl') } };
   const first = withSession('claude');
-  await confirmGrant({ ...first, kind: 'claude', task: 'review' }, <T,>() => Promise.resolve({ pane: parent } as T), true);
+  await confirmGrant({ ...first, kind: 'claude', task: 'review' }, async () => parent, true);
   sessionMarker('delegated', id).claim(first.grant.root);
   assert.equal(authorize('claude', undefined, child).grant.cross, undefined);
   await setSessionGrant('agy', parent, true);
@@ -282,7 +282,7 @@ test('a retained worker cannot claim a fresh root; a later login in its terminal
   const dispatch = { ...withSession('agy', undefined, next), kind:'agy', task:'review' };
   assert.equal(dispatch.grant.root?.id, next.agent_session.value);
   assert.equal(dispatch.grant.issue, 'session');
-  await confirmGrant(dispatch, <T,>() => Promise.resolve({ pane: next } as T), true);
+  await confirmGrant(dispatch, async () => next, true);
   assert.equal(authorize('agy', undefined, next).grant.issue, undefined);
   await revokeGrant('agy', parent);
   assert.throws(() => authorize('agy', undefined, worker), /root_grant_revoked/);

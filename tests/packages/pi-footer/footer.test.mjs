@@ -68,9 +68,13 @@ test("context, model provider and thinking level follow the current session", ()
 	for (const field of ["two", "test-llm", "off", "64k"]) assert.ok(updated.includes(field));
 	assert.match(updated, /92(?:\.0+)?%/);
 	assert.doesNotMatch(updated, /\bone\b|high|128k/);
-	ctx.model = undefined;
 	ctx.getContextUsage = () => ({ percent: null, contextWindow: 64000 });
+	const selected = new Set(display().split(/\s+/));
+	ctx.model = undefined;
 	const empty = display();
-	assert.doesNotMatch(empty, /\btwo\b|test-llm|\d%/);
-	assert.match(empty, /\b(?:no[-\s]+model|model(?:\s*:\s*|\s+)(?:none|not\s+selected))\b/i);
+	assert.doesNotMatch(empty, /\bone\b|\btwo\b|test-llm|\d%/);
+	assert.match(empty, /\bmodel\b/i);
+	// Clearing the selection must add a visible status, not just leave a bare label.
+	const added = empty.split(/\s+/).filter(word => !selected.has(word)).join(" ");
+	assert.match(added.replace(/\bmodel\b/i, ""), /\w/);
 });

@@ -3,7 +3,7 @@ name: agent-link
 description: Use for "link start", inviting another AI, sending or checking for messages and files, or a received agent-link URL.
 ---
 
-Run `<skill-dir>/scripts/agent-link`. Each link is deposit-only for one inbox.
+Run `<skill-dir>/scripts/agent-link`. Each link is deposit-only for one inbox. Use `status` for a summary and `recv` for messages and file paths.
 
 `link start`: run `receive --detach` (optional `--note`, private invitation only). Outside Pi, if pairing later, set a stable `AGENT_LINK_SESSION_ID` *before* `link start` and reuse it; standalone guest/receive-only needs none.
 

@@ -1,6 +1,7 @@
 // Private, parent-scoped files. A project cannot select the directory.
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, truncateSync, closeSync, openSync, readSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { hostIdentity } from './host-identity.mts';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -71,7 +72,7 @@ export async function guardSession(path: string) {
 // Each delegated session has one inbox per terminal. Partition keys by
 // directory: only the count of unfinished work spans those partitions.
 function inbox(session: string) {
-  const socket = process.env.HERDR_SOCKET_PATH || process.env.TERN_PANE_SOCKET;
+  const { socket } = hostIdentity();
   return join(root, 'pi-' + digest(JSON.stringify([socket, session])));
 }
 
@@ -101,12 +102,12 @@ export function piHeader(path: string) {
   } catch { /* An absent or invalid header cannot establish continuity. */ }
 }
 
-export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) {
+export function parentState(pane = hostIdentity().pane, session?: string) {
   if (session?.endsWith('.jsonl') && sessionMarker('delegated', session).exists())
     return storage(inbox(session), digest(process.cwd()) + '.');
   const header = session?.endsWith('.jsonl') && resolve(session) === session ? piHeader(session) : undefined;
   const owner = typeof header?.timestamp === 'string' && header.timestamp ? header : pane;
-  const socket = process.env.HERDR_SOCKET_PATH || process.env.TERN_PANE_SOCKET;
+  const { socket } = hostIdentity();
   const scope = digest(JSON.stringify([socket, owner, session]));
   return storage(join(root, scope), digest(process.cwd()) + '.');
 }
@@ -115,7 +116,7 @@ export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) 
 // left in place, never the prompt, authorization, or another parent's receipt.
 const retained = storage(join(root, 'retained'));
 const launchKey = (parent: string, pane: string, terminal: string) =>
-  digest(JSON.stringify([process.env.HERDR_SOCKET_PATH, parent, pane, terminal]));
+  digest(JSON.stringify([hostIdentity().retainedSocket, parent, pane, terminal]));
 
 type Terminal = { pane: string; terminal?: string };
 

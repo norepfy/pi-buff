@@ -1,18 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
-import { wakeId } from './wake.mts';
+import { wakeId, wakeMuted } from './wake.mts';
 import { nativeTargets, parentKind } from './parent.mts';
-import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './policy.mts';
+import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, sameGrant, setSessionGrant, type Grant } from './policy.mts';
 import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running } from './pi-recovery.mts';
 import { controlPi, collect, dispatch, submit } from './pi-task.mts';
-import { herdr, herdrParent, herdrTerminal, resources as herdrResources, type Pane } from './herdr.mts';
-import { ternParent, ternTerminal, resources as ternResources } from './tern.mts';
+import { host, type NativeJob } from './host.mts';
 
 const nativeReceipt = /^native\.[a-z]+\.[0-9a-f]{32}$/;
 const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f0-9]{24}(?:\.[\w-]{1,342})?$/;
-const inTern = !process.env.HERDR_ENV && !process.env.HERDR_PANE_ID && !!process.env.TERN_PANE;
-const terminal = inTern ? ternTerminal : herdrTerminal;
+const { terminal } = host;
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const help = `submitted ≠ done. Verify replies; never resend uncertain work or approve prompts.
 Use the original parent. Check or collect in the dispatch directory. delegate status | delegate cancel RECEIPT.
@@ -26,7 +24,7 @@ function recordDelivery(receipt: string, answer: { status: string; cleanup?: str
   if (answer.status === 'submitted' || answer.status === 'cancelled') return;
   const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' ||
     (answer.cleanup === 'kept' || (pi && answer.status === 'result_candidate')) ||
-    (answer.status === 'result_candidate' && answer.cleanup === 'closed' && /^native\.(claude|agy)\./.test(receipt));
+    (answer.status === 'result_candidate' && answer.cleanup === 'closed' && nativeReceipt.test(receipt));
   if (!retain || answer.status === 'failed' || (!pi && answer.cleanup === 'kept') || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
 }
 
@@ -63,10 +61,9 @@ async function main() {
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
   if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
-    const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
     const options = argv[1] === '--help' && (argv[0] === 'run' || argv[0] === 'batch')
       ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
-    return resourceHelp(parent, inTern) + '\n' + help + options;
+    return await host.help() + '\n' + help + options;
   }
   const supervising = argv.length === 1 && argv[0] === 'internal-native';
   const original = argv.slice();
@@ -84,16 +81,16 @@ async function main() {
   check(scope === undefined || ((scope === 'once' || scope === 'session') && values.authorized?.length === 1), 'invalid_authorization');
   check(supervising || ['batch', 'run', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
-  const parent: Pane = await (inTern ? ternParent() : herdrParent());
+  const parent = await host.parent();
   const session = parent.agent_session?.value;
   bindParent(session, parent.pane_id, parent.agent_session?.agent === 'pi', command !== 'status');
   if (supervising) {
-    check(!inTern, 'not_wrapped');
-    const { supervise } = await import('./native.mts');
+    check(host.native, 'not_wrapped');
+    const { supervise } = await host.native!();
     return supervise(parent);
   }
   if (command === 'grant' || command === 'revoke') {
-    check(!inTern, 'not_wrapped');
+    check(host.native, 'not_wrapped');
     check(token === undefined && !native.length && Object.keys(values).length === 1 && typeof values.kind === 'string', 'invalid_' + command);
     return setSessionGrant(values.kind, parent, command === 'grant');
   }
@@ -102,7 +99,7 @@ async function main() {
     const errors: unknown[] = [];
     const view = command === 'status' ? {
       workspace: parent.workspace_id!,
-      resources: await (inTern ? ternResources : herdrResources)(parent.workspace_id!),
+      resources: await host.resources(parent.workspace_id!),
     } : undefined;
     const saved = recovered(() => errors.push(failure(Error('receipt_damaged'), {})), view);
     return [...errors, ...saved];
@@ -122,9 +119,7 @@ async function main() {
     return Array.isArray(sent) ? Promise.all(sent.map(result)) : result(sent);
   }
   async function confirm(task: string, grant: Grant, model?: string) {
-    if (!inTern) return confirmGrant({ task, model, kind: 'pi', grant }, herdr, true);
-    const next = authorize('pi', model, await ternParent());
-    check(!grant.cross && sameGrant(next.grant, grant), 'authorization_changed');
+    return confirmGrant({ task, model, kind: 'pi', grant }, host.readPane, true);
   }
   async function send(task: string, name: string, grant: Grant, model?: string, receipt?: string,
     title?: string, options: string[] = [], cwd?: string) {
@@ -142,7 +137,7 @@ async function main() {
     check((other || receiptPattern.test(token)) && values.task?.trim() && !extra.length && !native.length &&
       Object.keys(values).every(k => k === 'task' || k === 'authorized'), 'invalid_receipt');
     if (other) {
-      check(!inTern, 'not_wrapped');
+      check(host.native, 'not_wrapped');
       const kind = token.split('.')[1];
       check(nativeTargets.has(kind), 'invalid_receipt');
       const task = promptFor(values.task!.trim());
@@ -150,7 +145,7 @@ async function main() {
       const { model } = running(token, parent.workspace_id);
       const { grant } = authorize(kind, model, parent, scope);
       try {
-        const { steerNative } = await import('./native.mts');
+        const { steerNative } = await host.native!();
         return await steerNative(parent, token, { kind, task, grant, model });
       } catch (error) { return failure(error, { receipt: token }); }
     }
@@ -172,7 +167,7 @@ async function main() {
       check(type === 'pi' ? receiptPattern.test(receipt) : nativeTargets.has(type), 'invalid_receipt');
       if (command === 'cancel') {
         try {
-          check(type === 'pi' || !inTern, 'not_wrapped');
+          check(type === 'pi' || host.native, 'not_wrapped');
           return await cancelReceipt(receipt, parent.workspace_id, saved => controlPi(terminal, saved));
         } catch (error) { return failure(error, { receipt }); }
       }
@@ -184,10 +179,10 @@ async function main() {
       }
       const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
       if (type !== 'pi') {
-        check(!inTern && !worker, 'not_wrapped');
+        check(host.native && !worker, 'not_wrapped');
         const isPi = parentKind(parent) === 'pi';
         if (command === 'collect') return nativeJob(receipt, session, undefined, values.async, isPi);
-        const { continuation } = await import('./native.mts');
+        const { continuation } = await host.native!();
         const prior = continuation(parentState(parent.pane_id, session), receipt, type);
         const task = promptFor(values.task!);
         const { grant, model } = authorize(type, prior.model, parent, scope);
@@ -235,16 +230,16 @@ async function main() {
       grant, model, undefined, titles?.[i] ?? values.name, args));
     return batch ? Promise.all(jobs) : jobs[0];
   }
-  check(!inTern && !worker, 'not_wrapped');
+  check(host.native && !worker, 'not_wrapped');
   const jobs = prompts.map((task, i) => nativeJob('native.' + kind + '.' + randomBytes(16).toString('hex'), session,
     { kind, model, task, grant, keep: values.keep, title: titles?.[i] }, values.async, isPiParent));
   return batch ? Promise.all(jobs) : jobs[0];
 }
 
 async function nativeJob(receipt: string, session?: string,
-  job?: Parameters<typeof import('./native.mts').nativeResult>[2], background?: boolean, parentIsPi = true) {
+  job?: NativeJob, background?: boolean, parentIsPi = true) {
   try {
-    const { nativeResult } = await import('./native.mts');
+    const { nativeResult } = await host.native!();
     const answer = await nativeResult(receipt, session, job, background, parentIsPi);
     recordDelivery(receipt, answer, false);
     if (answer.status === 'unconfirmed' || answer.status === 'failed') process.exitCode = 1;
@@ -272,7 +267,7 @@ function failure(error: unknown, { pane, receipt }: { pane?: string; receipt?: s
   if (error instanceof Error && 'pane' in error && typeof error.pane === 'string') pane = error.pane;
   const documented = ['not_wrapped', 'interactive_adapter_required', 'pi_parent_required', 'pi_session_required',
     'authorization_required', 'invalid_authorization', 'root_grant_required', 'root_grant_revoked', 'delegation_root_unknown'];
-  const reference = documented.includes(reason) ? 'references/' + (inTern ? 'tern' : 'herdr') + '.md' : undefined;
+  const reference = documented.includes(reason) ? host.reference : undefined;
   return { status: 'unconfirmed', reason, pane, receipt, reference };
 }
 
@@ -281,7 +276,10 @@ if (output !== undefined) {
   // Correlate the foreground receipt with its metadata-only event. Never
   // put a task, answer or the original receipt into the wake inbox.
   for (const item of Array.isArray(output) ? output : [output]) {
-    if (item?.status === 'submitted' && item.wake && item.receipt) item.wakeId = wakeId(item.receipt);
+    if (item?.status === 'submitted' && item.wake && item.receipt) {
+      if (wakeMuted(item.receipt)) item.wake = false;
+      else item.wakeId = wakeId(item.receipt);
+    }
   }
   const line = typeof output === 'string' ? output : JSON.stringify(output);
   process.stdout.on('error', () => { process.exitCode = 1; });

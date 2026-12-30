@@ -24,7 +24,7 @@ Run `/reload` in Pi, then ask:
 
 > Transcribe meeting.mp4 with timestamps. I agree to upload this file's audio to Doubao IME.
 
-The input must be a local file with audio FFmpeg can decode. On first use, the script downloads the unofficial adapter from [xifan2333/vinput-registry@dea73d6](https://github.com/xifan2333/vinput-registry/blob/dea73d6af8db5acc35d8e1afc7610f6943ba6eff/resources/providers/doubaoime/streaming/entry.py) and verifies its SHA-256 before running it. Audio is sent one segment at a time, near real time.
+The input must be a local file with audio FFmpeg can decode. On first use, the script downloads the unofficial adapter from [xifan2333/vinput-registry@dea73d6](https://github.com/xifan2333/vinput-registry/blob/dea73d6af8db5acc35d8e1afc7610f6943ba6eff/resources/providers/doubaoime/streaming/entry.py) and verifies its SHA-256 before running it. Audio is sent one segment at a time, near real time. New runs default to 60-second segments with a 5-second overlap.
 
 ## From the skill directory
 

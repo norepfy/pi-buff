@@ -68,19 +68,20 @@ test("open leaves existing drafts alone and suppresses duplicate navigations", a
   // filter may identify one inspected tab but must not follow a reload.
   const route = "/report";
   const report = await chrome.open(base + route);
-  const inspect = async () => {
+  const inspect = async route => {
     const [key] = handles(await run({op:"tabs", match:base + route}));
+    assert.ok(key);
     await run({op:"see", tab:key});
     return key;
   };
-  const original = await inspect();
+  const original = await inspect(route);
   await assert.rejects(run({op:"close", tab:original, match:"Editor"}));
   await assert.rejects(run({op:"close", tab:original, match:base + "/front"}));
   await chrome.evaluate(report, "location.reload()").catch(() => {});
   await until(async () => hits.filter(p => p === route).length === 2 &&
     await chrome.evaluate(report, 'document.readyState === "complete"'), "same URL reload");
   await assert.rejects(run({op:"close", tab:original}));
-  const current = await inspect();
+  const current = await inspect(route);
   await chrome.evaluate(report, 'notes.value = "late edit"');
   await assert.rejects(run({op:"close", tab:current}), /draft/);
   assert.equal(await chrome.evaluate(report, "notes.value"), "late edit");
@@ -89,6 +90,40 @@ test("open leaves existing drafts alone and suppresses duplicate navigations", a
   const before = await pages();
   await run({op:"close", tab:current, match:base + route});
   assert.deepEqual(await pages(), before.filter(id => id !== report));
+
+  await t.test("close preserves a JS-loaded textarea cleared by keyboard after see", async () => {
+    const route = "/textarea";
+    const targetId = await chrome.open(base + route);
+    await chrome.evaluate(targetId, `
+      document.body.innerHTML = '<textarea id="memo"></textarea>';
+      memo.value = "Saved text";
+      memo.oninput = event => window.trustedEdit = event.isTrusted;
+      true`);
+    const tab = await inspect(route);
+    assert.deepEqual(await chrome.evaluate(targetId, "memo.focus(); memo.select(); [memo.value, memo.defaultValue]"),
+      ["Saved text", ""]);
+    const {sessionId} = await chrome.call("Target.attachToTarget", {targetId, flatten:true});
+    try {
+      for (const type of ["rawKeyDown", "keyUp"])
+        await chrome.call("Input.dispatchKeyEvent", {type, key:"Backspace", code:"Backspace", windowsVirtualKeyCode:8}, sessionId);
+    } finally {
+      await chrome.call("Target.detachFromTarget", {sessionId});
+    }
+    assert.deepEqual(await chrome.evaluate(targetId, "[memo.value, window.trustedEdit]"), ["", true]);
+    await assert.rejects(run({op:"close", tab, match:base + route}));
+    assert.deepEqual(await chrome.evaluate(targetId, "[memo.value, window.trustedEdit]"), ["", true]);
+  });
+
+  for (const [route, attrs] of [["/range", "type=range"], ["/color", "type=color"], ["/readonly", "readonly value=123"]]) {
+    await t.test("close allows an untouched input with " + attrs, async () => {
+      const targetId = await chrome.open(base + route);
+      await chrome.evaluate(targetId, `document.body.innerHTML = '<input ${attrs}>'`);
+      const tab = await inspect(route);
+      const before = await pages();
+      await run({op:"close", tab, match:base + route});
+      assert.deepEqual(await pages(), before.filter(id => id !== targetId));
+    });
+  }
 
   const created = await open(path, {fresh:true}, "b");
   assert.match(created, /\[r\d+\]/);

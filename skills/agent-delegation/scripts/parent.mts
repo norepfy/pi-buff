@@ -1,4 +1,5 @@
 import { isAbsolute, basename, resolve } from 'node:path';
+import { hookSource } from './host-identity.mts';
 import { piPath } from './pi-reply.mts';
 import { requireData } from './transcripts.mts';
 
@@ -17,12 +18,8 @@ export function sessionBinding(p: RequestPane): { agent: string; id: string; pat
   requireData(typeof p.pane_id === 'string' && p.pane_id.trim() && s && typeof s.agent === 'string' &&
     typeof s.value === 'string' && s.value && (p.agent === undefined || p.agent === s.agent));
   const { agent, kind, value } = s;
-  if (agent === 'pi') {
-    if (s.source === 'tern:pi' && p.pane_id.startsWith('tern:') && kind === 'path' &&
-        isAbsolute(value) && value.endsWith('.jsonl')) return { agent, id: value };
-    return { agent, id: piPath(s) };
-  }
-  requireData(s.source === 'herdr:' + (agent === 'agy' ? 'antigravity_cli' : agent));
+  if (agent === 'pi') return { agent, id: piPath(s, p.pane_id) };
+  requireData(typeof s.source === 'string' && s.source === hookSource(agent, p.pane_id));
   if (agent === 'opencode') {
     requireData(kind === 'id' && /^ses_[\w-]+$/.test(value));
     return { agent, id: value };

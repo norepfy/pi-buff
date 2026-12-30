@@ -96,22 +96,45 @@ test('Codex: steering stays in the turn; a queued or later message opens another
   assert.throws(() => readCodex(user('a', 'more')), /unanswered/);
   assert.equal(readCodex(answer('a', 'interim')[0], user('a', 'more'), ...answer('a', 'final')).text, 'final');
   assert.throws(() => readCodex(...answer('a', 'interim'), ...next), /unanswered/);
-  assert.deepEqual(readCodex(...answer('a', 'interim'), ...next, ...answer('b', 'final')), { text: 'final', added: ['more'] });
+  const { cursor, ...result } = readCodex(...answer('a', 'interim'), ...next, ...answer('b', 'final'));
+  assert.deepEqual(result, { text: 'final', added: ['more'] });
+  assert.equal(cursor?.after, 'b');
   assert.throws(() => readCodex(aborted), /unanswered/);
   assert.equal(readCodex(aborted, ...next, ...answer('b', 'final')).text, 'final');
+});
+
+test('Codex: a follow-up requires an intact prefix, a fresh turn and the same effort', () => {
+  const raw = lines([{ type: 'session_meta', payload: { id, cwd } }, ...open('a'), user('a', 'task'), ...answer('a', 'old')]);
+  const { cursor } = codex(raw, id, 'task');
+  assert.equal(cursor?.model, 'm');
+  const next = (t: string) => lines([...open(t), user(t, 'task'), ...answer(t, 'new')]);
+  const resume = (text: string) => codex(text, id, 'task', 'm', cursor);
+  assert.throws(() => resume(raw));
+  assert.throws(() => resume(raw + next('a')), /session_unconfirmed/);
+  assert.throws(() => resume(raw.replace('old', 'bad') + next('b')), /session_changed/);
+  assert.throws(() => resume(raw + next('b').replace('"model"', '"effort":"high","model"')), /model_changed/);
+  assert.equal(resume(raw + next('b')).text, 'new');
 });
 
 test('OpenCode: only an answer to the latest message counts; a recorded boundary excludes later talk', () => {
   const user = (name: string, text: string) => ({ info: { sessionID: id, id: name, role: 'user' },
     parts: [{ sessionID: id, messageID: name, type: 'text', text }] });
   const say = (name: string, parentID: string, text: string, error?: object) => ({ info: { sessionID: id, id: name, role: 'assistant',
-    parentID, time: { completed: 1 }, finish: 'stop', error }, parts: [{ sessionID: id, messageID: name, type: 'text', text }] });
+    providerID: 'local', modelID: 'm', agent: 'build', parentID, time: { completed: 1 }, finish: 'stop', error }, parts: [{ sessionID: id, messageID: name, type: 'text', text }] });
   const read = (messages: object[], end?: number) =>
     opencode(JSON.stringify({ info: { id, directory: cwd }, messages: [user('u', 'task'), ...messages] }), id, 'task', undefined, end);
   const interim = say('a', 'u', 'interim'), more = user('v', 'more');
   assert.throws(() => read([interim, more]), /unanswered/);
   assert.throws(() => read([more, interim]), /unanswered/); // answers the earlier message
-  assert.deepEqual(read([interim, more, say('b', 'v', 'final')]), { text: 'final', added: ['more'], end: 4 });
+  const { cursor, ...result } = read([interim, more, say('b', 'v', 'final')]);
+  assert.deepEqual(result, { text: 'final', added: ['more'], end: 4 });
+  assert.equal(cursor.model, 'local/m');
+  const resume = (first: object, tail: object[]) => opencode(JSON.stringify({ info: { id, directory: cwd },
+    messages: [user('u', 'task'), first, more, say('b', 'v', 'final'), ...tail] }), id, 'more', 'local/m', undefined, cursor);
+  assert.throws(() => resume(interim, []), /unanswered/);
+  assert.throws(() => resume(say('a', 'u', 'edited'), []), /session_changed/);
+  assert.throws(() => resume(interim, [user('w', 'more'), say('c', 'v', 'old')]), /session_unconfirmed/);
+  assert.equal(resume(interim, [user('w', 'more'), say('c', 'w', 'new')]).text, 'new');
   assert.equal(read([interim, more, say('b', 'v', 'final')], 2).text, 'interim');
   const aborted = say('a', 'u', '', { name: 'MessageAbortedError', data: {} });
   assert.throws(() => read([aborted]), /unanswered/);

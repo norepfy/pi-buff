@@ -32,6 +32,7 @@ case "$1 $2" in
   "pane process-info")
     pid=1; kind=sh
     if [ -f running ]; then pid=$(cat running); kind=$(cat kind); fi
+    if [ -f launching ]; then kind=sh; rm launching; fi
     result='{"process_info":{"shell_pid":1,"foreground_process_group_id":'"$pid"',
       "foreground_processes":[{"name":"'"$kind"'"}]}}' ;;
   "pane report-metadata")
@@ -43,8 +44,11 @@ case "$1 $2" in
     exit 0 ;;
   "agent list") result='{"agents":[]}' ;;
   "agent get")
-    if [ -f agent ]; then
+    if [ -f agent ] && [ ! -f binding ]; then
       result=$(cat agent)
+    elif [ -f binding ]; then
+      rm binding
+      result='{"agent":{"pane_id":"child","agent":"agy","cwd":"'"$PWD"'","agent_status":"working"}}'
     else
       result='{"agent":{"pane_id":"child","agent":"'"$(cat kind)"'",
         "cwd":"'"$PWD"'","agent_status":"blocked"}}'
@@ -280,7 +284,10 @@ fs.writeFileSync('running', String(process.pid));
 fs.writeFileSync('kind', 'agy');
 fs.writeFileSync('agent', JSON.stringify({agent:{agent:'agy',pane_id:'child',cwd:process.cwd(),agent_status:'idle',
   agent_session:{kind:'id',agent:'agy',source:'herdr:antigravity_cli',value:id}}}));
+// On resume the pane, exec and SessionStart snapshots need not arrive together.
 const resumed = args.includes('--conversation');
+if (args.at(-1) === 'followup') fs.writeFileSync('launching', '');
+if (args.at(-1) === 'late') fs.writeFileSync('binding', '');
 const model = args[0] === '--model' ? args[1] : 'gemini-helium-medium';
 const index = resumed ? fs.readFileSync(path,'utf8').trim().split('\\n').length + 1 : 1;
 const row = step => fs.appendFileSync(path, JSON.stringify({...step,status:'DONE'})+'\\n');
@@ -308,6 +315,8 @@ if (!resumed || remaining > 0) {
   const next = JSON.parse(await call(0, 'ask', second.receipt, '--task', 'followup'));
   assert.equal(next.result, 'updated');
   assert.equal(next.session, second.session);
+  const transcript = readFileSync(join(logDir, 'transcript_full.jsonl'), 'utf8');
+  assert.equal(transcript.match(/followup/g)?.length, 1);
   assert.equal(next.cleanup, 'closed'); // browsing a successful turn is not takeover
   rmSync(join(cwd, 'visited'));
   usage(0);

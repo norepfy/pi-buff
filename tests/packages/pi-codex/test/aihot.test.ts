@@ -1,34 +1,41 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchCodexCalendar, nextAnnouncement, retryAfterMs } from "../../../../packages/pi-codex/src/aihot.ts";
+import { fetchCodexCalendar, retryAfterMs } from "../../../../packages/pi-codex/src/aihot.ts";
 
 const NOW = Date.parse("2026-12-19T08:00:00Z");
 const estimate = { from: "2026-12-19T18:00:00Z", through: "2026-12-20T00:00:00Z" };
 const event = (overrides: Record<string, unknown> = {}) => ({ status: "announced", type: "direct_reset", estimate, ...overrides });
 const expected = { from: Date.parse(estimate.from), through: Date.parse(estimate.through), kind: "reset" as const };
 
-test("only upcoming announcements count, earliest first, estimate before schedule", () => {
-	assert.equal(nextAnnouncement({ events: [] }, NOW), undefined);
-	assert.equal(nextAnnouncement({ credits: [] }, NOW), undefined);
-	assert.equal(nextAnnouncement(null, NOW), undefined);
+test("only upcoming announcements count, earliest first, estimate before schedule", async t => {
+	t.mock.method(Date, "now", () => NOW);
+	let body: unknown;
+	t.mock.method(globalThis, "fetch", () => Response.json(body));
+	async function next(payload: unknown) {
+		body = payload;
+		return (await fetchCodexCalendar()).view.next;
+	}
+	assert.equal(await next({ events: [] }), undefined);
+	assert.equal(await next({ credits: [] }), undefined);
+	assert.equal(await next(null), undefined);
 	// Confirmed events and windows that already passed are ignored.
-	assert.equal(nextAnnouncement({ events: [
+	assert.equal(await next({ events: [
 		event({ status: "confirmed" }),
 		event({ estimate: { from: "2026-12-19T01:00:00Z", through: "2026-12-19T02:00:00Z" } }),
-	] }, NOW), undefined);
+	] }), undefined);
 	// Without an estimate, the time stated in the original post is used.
-	assert.deepEqual(nextAnnouncement({ events: [
+	assert.deepEqual(await next({ events: [
 		event({ estimate: null, schedule: { from: "2026-12-19T17:00:00Z", through: "2026-12-19T17:00:00Z" } }),
-	] }, NOW), { from: Date.parse("2026-12-19T17:00:00Z"), through: Date.parse("2026-12-19T17:00:00Z"), kind: "reset" });
+	] }), { from: Date.parse("2026-12-19T17:00:00Z"), through: Date.parse("2026-12-19T17:00:00Z"), kind: "reset" });
 	// Earliest upcoming wins; a reset wins a tie with a reset-card grant.
-	assert.deepEqual(nextAnnouncement({ events: [
+	assert.deepEqual(await next({ events: [
 		event(),
 		event({ type: "reset_credit", estimate: { from: "2026-12-19T12:00:00Z", through: "2026-12-19T13:00:00Z" } }),
-	] }, NOW), { from: Date.parse("2026-12-19T12:00:00Z"), through: Date.parse("2026-12-19T13:00:00Z"), kind: "card" });
-	assert.equal(nextAnnouncement({ events: [
+	] }), { from: Date.parse("2026-12-19T12:00:00Z"), through: Date.parse("2026-12-19T13:00:00Z"), kind: "card" });
+	assert.equal((await next({ events: [
 		event({ type: "reset_credit" }),
 		event(),
-	] }, NOW)?.kind, "reset");
+	] }))?.kind, "reset");
 });
 
 test("fetch sends gzip headers, conditional requests and backs off on 304, 429 and failures", async (t) => {

@@ -365,7 +365,9 @@ test("worker progress follows the prompt locale without translating the reply", 
     h.send({ type: "prompt", id: locale ?? "first", locale, text: "问题" });
     await h.until("accepted"); h.start();
     h.emit("tool_execution_start", { toolName: "read" });
-    assert.match((await h.until("progress")).text, locale === "en" ? /Running.*read/ : /工具.*read/);
+    assert.match((await h.until("progress")).text, locale === "en" ? /Running.*read/ : /运行.*read/);
+    h.emit("tool_execution_end", { toolName: "read", isError: false });
+    assert.match((await h.until("progress")).text, locale === "en" ? /Finished.*read/ : /完成.*read/);
     h.finish("Working… 原文");
     assert.equal((await h.until("done")).text, "Working… 原文");
   }

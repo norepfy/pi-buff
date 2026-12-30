@@ -1,7 +1,7 @@
 // Optional metadata-only wake notification via pi-wake's session inbox.
 // Never store prompts, answers or instructions; never inject into a terminal.
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { digest } from './state.mts';
 
@@ -17,10 +17,6 @@ export function wakeSession(env: NodeJS.ProcessEnv = process.env, parentIsPi = t
   return session;
 }
 
-export function wakeEnabled(env: NodeJS.ProcessEnv = process.env, parentIsPi = true): boolean {
-  return wakeSession(env, parentIsPi) !== undefined;
-}
-
 // pi-wake delivers each event name once. A question must not use up the result's.
 export const question = (receipt: string) => receipt + ':waiting';
 
@@ -30,11 +26,35 @@ function eventPath(receipt: string, session: string, env: NodeJS.ProcessEnv) {
   return join(env.PI_WAKE_ROOT!, 'inbox', session, wakeId(receipt) + '.json');
 }
 
+function registration(receipt: string, session: string, env: NodeJS.ProcessEnv) {
+  return join(env.PI_WAKE_ROOT!, 'running', session, wakeId(receipt));
+}
+
+export function wakeMuted(receipt: string) {
+  const session = wakeSession();
+  return !!session && existsSync(registration(receipt, session, process.env) + '.muted');
+}
+
+function remove(path: string) {
+  try { unlinkSync(path); } catch { /* Optional notification bookkeeping. */ }
+}
+
+// The public ID correlates with delegate status; the receipt stays in the parent store.
+export function trackWake(receipt: string, label: string, session: string, env = process.env) {
+  if (session !== wakeSession(env)) return;
+  const path = registration(receipt, session, env) + '.json';
+  const started = Date.now();
+  writeRecord(path, { source: label, kind: 'watch_lost', count: 1, time: Math.floor(started / 1000),
+    started, pid: process.pid, manager: 'agent-delegation' });
+}
+
 export function withdrawWake(receipt: string, env: NodeJS.ProcessEnv = process.env) {
   const session = wakeSession(env);
   if (!session) return;
-  try { unlinkSync(eventPath(receipt, session, env)); }
-  catch { /* Already dispatched, absent or inaccessible. Never fail collection. */ }
+  const path = registration(receipt, session, env);
+  remove(path + '.json');
+  remove(eventPath(receipt, session, env));
+  remove(path + '.muted');
 }
 
 export function publishWake(
@@ -46,15 +66,17 @@ export function publishWake(
   const active = wakeSession(env);
   if (!active || (session !== undefined && session !== active)) return false;
   if (!outcomes.includes(outcome)) return false;
-  const path = eventPath(receipt, active, env);
-  const dir = dirname(path);
-  const tmp = join(dir, '.' + randomUUID());
-  const event = {
+  return writeRecord(eventPath(receipt, active, env), {
     source: 'agent-delegation',
     kind: outcome,
     count: 1,
     time: Math.floor(Date.now() / 1000),
-  };
+  });
+}
+
+function writeRecord(path: string, event: object) {
+  const dir = dirname(path);
+  const tmp = join(dir, '.' + randomUUID());
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(tmp, JSON.stringify(event), { flag: 'wx', mode: 0o600 });
@@ -76,5 +98,10 @@ export function wakeIfPending(receipt: string, outcome: Outcome, session: string
       return latest && !latest.delivered;
     } catch { return false; } // Pi throws for a forgotten receipt.
   };
-  if (pending() && publishWake(receipt, outcome, session, env) && !pending()) withdrawWake(receipt, env);
+  if (session !== wakeSession(env)) return;
+  const path = registration(receipt, session, env);
+  const muted = path + '.muted';
+  if (pending() && !existsSync(muted)) publishWake(receipt, outcome, session, env);
+  remove(path + '.json');
+  if (existsSync(muted) || !pending()) withdrawWake(receipt, env);
 }

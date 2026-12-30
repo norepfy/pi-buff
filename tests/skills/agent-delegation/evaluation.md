@@ -119,6 +119,39 @@ What the live runs ruled out:
 
 Steering is refused after revocation, at an open question and after Esc.
 
+### Codex follow-ups: queue before terminal input
+
+Codex CLI 0.178.0 advertises `resume [SESSION_ID] [PROMPT]` and
+`queue --thread <THREAD> --message <TEXT>`. We used the UUID, never a
+session name or `--last`. The latter command acknowledges a queue write,
+not delivery. We did not use `queue --resume`: its help says a failed
+resume can still exit successfully.
+
+Herdr 0.9.5, real interactive Codex with `--no-daemon`, isolated state and a
+loopback model. The test refused dispatcher `herdr agent prompt` calls on
+queue-capable clients. After automatic closure, `ask --keep` reopened the
+same conversation via `resume`; a third request used the live queue. All
+three turns had the same ID, directory, model, high reasoning effort and
+approval policy. The provider checked prior messages. A spent receipt and
+a manual takeover both prevented another submission. The running-worker
+cases verified two steers and mixed manual/dispatcher input in the answer.
+
+Separate fault injections: hiding queue support before submission delivered
+one follow-up by Herdr. Returning an error **after** a successful queue
+write produced `submission_unconfirmed`, kept the tab and did not resend.
+The rollout contained three requests and three replies, not four.
+
+Reproduce the client checks from this directory with the reviewed local
+integration fixtures (no remote model):
+
+```sh
+HD_TESTS=codex python3 -B - <<'PY'
+from check_herdr_goal import Path, clients, gate, tempfile
+with tempfile.TemporaryDirectory() as tmp, clients(Path(tmp)) as env:
+    gate(Path(tmp), env, "--clients")
+PY
+```
+
 ## Native quota and API refusals
 
 Decision: check the current CLI after authorization, before opening a tab or

@@ -42,6 +42,8 @@ DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # or "$HOME/.agents/
 
 ## Non-blocking workflow and `pi-wake`
 
+With Wake enabled, match a task's ID from `pi-wake list` to `wakeId` in `delegate status` or `pending`. `pi-wake cancel ID` mutes the completion only; the result stays collectible. To stop work, use the original parent's `delegate cancel RECEIPT` and verify `cancelled`.
+
 The non-blocking yield workflow applies to the **user's main session**, and results stay recoverable if the caller exits or a notification is lost (via `pending` / `collect --async`, without re-dispatching). One-shot delegated workers should not yield while dependencies remain—ending their turn can close the tab even if `wake: true`; use bounded sync or `collect` first, and explicitly report incomplete work if results are not ready.
 
 - **`pi-wake` is optional** ([install](https://github.com/norepfy/pi-wake)). Without it, Pi still supports async dispatch, auto-cleanup, collection, and `ask`—only proactive turn resumption without user input is missing.
@@ -86,7 +88,7 @@ Use the original parent session. List and collect each turn in the directory whe
 - `"$DELEGATE" pending` — check uncertain or uncollected deliveries. A saved Pi session can resume in another pane on the same terminal server using the original session file and directory. `already_collected` means the archived receipt was acknowledged; check the original result, not the notification.
 - `"$DELEGATE" collect [--async] RECEIPT...` — fetch replies; `--async` returns finished items immediately and leaves unfinished ones as `submitted` without consuming them. Collection leaves retained tabs open.
 - `"$DELEGATE" wait RECEIPT...` — *(host background task only)* wait until all receipts settle without consuming them or applying the foreground budget. Always follow with `collect --async`.
-- `"$DELEGATE" ask [--async] [--keep] RECEIPT --task TEXT` — continue a finished Pi, Claude or agy conversation, even before collection.
+- `"$DELEGATE" ask [--async] [--keep] RECEIPT --task TEXT` — continue the same finished conversation, even before collection.
 - `"$DELEGATE" cancel RECEIPT` — stop one running task and close its pane (even with `--keep`). Success returns `cancelled`, removes it from `pending` and suppresses wake. This does not undo changes or recursively cancel downstream delegations. If the task already finished, use `collect`. It is refused once you have sent input to a Pi worker or visited another worker's pane.
 - `"$DELEGATE" close RECEIPT` — close a kept Pi session.
 - `"$DELEGATE" grant --kind NAME` — register the user's authorization without starting a model (Herdr root only).
@@ -106,9 +108,9 @@ Use the original parent session. List and collect each turn in the directory whe
 | Worker | How the message arrives | When `steer` refuses |
 | --- | --- | --- |
 | Pi | Private channel; never touches the editor | The turn has finished or you stopped it (`not_running`), or you switched its model (`settings_changed`) |
-| Claude, agy, Codex, OpenCode (Herdr only) | Pasted and submitted in the worker's tab | An approval or question is open (`agent_blocked`; steer again once it is answered), you stopped the turn (`not_running`), or it has finished or not started |
+| Claude, agy, Codex, OpenCode (Herdr only) | Codex prefers its native queue. Otherwise, Herdr submits the message in the worker's tab. | An approval or question is open (`agent_blocked`; steer again once it is answered), you stopped the turn (`not_running`), or it has finished or not started |
 
-Tern supports Pi only. In a non-Pi tab, a `steer` can submit your unsent text together with the message. In Herdr, a non-Pi worker that waits at a question (`agent_blocked`) or that you stopped (`agent_stopped`) for 30 seconds is reported once. Continue in the tab and the final reply still arrives with its own wake; after 30 minutes without progress, tracking stops. A reply is final once the worker has rested for about three seconds, so a message sent within that time counts as part of the task.
+Tern supports Pi only. When Herdr submits a message in the tab, it can also submit your unsent text. In Herdr, a non-Pi worker that waits at a question (`agent_blocked`) or that you stopped (`agent_stopped`) for 30 seconds is reported once. Continue in the tab and the final reply still arrives with its own wake; after 30 minutes without progress, tracking stops. A reply is final once the worker has rested for about three seconds, so a message sent within that time counts as part of the task.
 
 </details>
 
@@ -116,8 +118,9 @@ Tern supports Pi only. In a non-Pi tab, a `steer` can submit your unsent text to
 <summary>Continuation and host nuances</summary>
 
 **Continue the original conversation**
-- Herdr supports Pi, Claude and agy; Tern supports Pi. No harness, model or native session ID is needed. Use the new receipt after each turn. Use `run` for an independent review.
+- Herdr supports Pi, Claude, agy, Codex and OpenCode; Tern supports Pi. No harness, model or native session ID is needed. Use the new receipt after each turn. Use `run` for an independent review.
 - `ask` checks current authorization and continues the same conversation in its original working directory. A retained tab stays open across follow-ups, including after user corrections. A closed tab can be restored while its session is verifiable, not necessarily with its running processes.
+- Codex uses `resume` for a closed tab and prefers `queue` for a live session. If the queue is unavailable before sending, Herdr can submit the message instead. An uncertain submission is never retried.
 - You can ask from a different directory. Each receipt allows one follow-up; the previous answer remains independently collectible. Collect a kept Pi's last reply before `close`. A changed session, takeover or spent receipt never triggers a fresh run. Do not resend uncertain work.
 - A nonzero `pendingChildren` means the child still has results to collect: ask it to finish in the original dispatch directory rather than reassigning the work.
 - Continuation checks the transcript and visible terminal ownership. Tern can only detect another launch that includes the session path or ID in its block command. Do not continue a session concurrently after manually resuming it in another terminal, an existing shell, or Pi itself.

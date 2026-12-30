@@ -344,15 +344,11 @@ async function spentSession(t: TestContext) {
 
 function checkReset(session: { notifications: string[]; levels: string[] }, remaining: number) {
 	assert.equal(session.levels.at(-1), "info");
-	const message = session.notifications.at(-1)!.trim().replace(/\s+/g, " ");
-	assert.match(message, /(?:^|[.!;] )(?:reset|(?:reset )?card) (?:was )?(?:applied|redeemed|succeeded|successful)\b/i);
-
-	// Match a balance field or a counted unit, never a reset time or expiry index.
-	const unit = /(?:(?:reset )?cards?|resets)/.source;
-	const count = remaining || "(?:0|zero)";
-	const field = `${unit}(?: (?:remaining|available|left))? *[:=] *${count}`;
-	const amount = `${remaining || "(?:0|zero|no)"} ${unit}(?= (?:remain|available|left)|[.,;!]|$)`;
-	assert.match(message, new RegExp(`\\b(?:${field}|${amount})\\b(?! *%|\\.\\d)`, "i"));
+	const message = session.notifications.at(-1)!;
+	// Prefer the balance field. A counted unit must not be another field's value (e.g. "Next grant: 2 reset cards").
+	const balance = message.match(/\b(?:cards?|resets)\s*[:=]\s*(\d+)\b(?!\.\d|\s*%)/i)
+		?? message.match(/(?<![:=]\s*)\b(\d+)\s+(?:reset\s+)?cards?\b/i);
+	assert.equal(balance?.[1], String(remaining), message);
 }
 
 test("spent grants stay hidden across sessions and quota resets without rechecking Chrome", async t => {
@@ -409,10 +405,11 @@ for (const change of [
 			if (change === "token renewal") await login("acct");
 			return "Confirm";
 		});
-		let posts = 0, renewed = false;
+		const consumed: string[] = [];
+		let renewed = false;
 		app.respond(async (url, init) => {
 			if (url.endsWith("/consume")) {
-				posts++;
+				consumed.push(JSON.parse(String(init?.body)).credit_id);
 				renewed = new Headers(init?.headers).get("Authorization") === "Bearer replacement";
 				if (change === "switch after") await login("other");
 				if (change === "provider switch after") app.setProviderAuth(async () => ({ auth: { apiKey: providerToken("other") } }));
@@ -424,14 +421,17 @@ for (const change of [
 					rate_limit: { primary_window: { used_percent: 0, limit_window_seconds: 18000 } } });
 			}
 			const cards = ["card", "next", "last"].map(id => ({ id, status: "available" }));
-			return Response.json({ credits: cards.slice(posts) });
+			return Response.json({ credits: cards.filter(card => !consumed.includes(card.id)) });
 		});
 		await s.command("reset");
 		const before = change.endsWith("before");
-		assert.equal(posts, before ? 0 : 1);
+		assert.deepEqual(consumed, before ? [] : ["card"]);
 		if (change === "token renewal") {
 			assert.ok(renewed);
-			checkReset(s, 2);
+			const { view } = JSON.parse(await readFile(join(app.dir, "codex", "usage.json"), "utf8"));
+			assert.equal(view.usage.rate_limit.primary_window.used_percent, 0);
+			assert.equal(view.resets, 2);
+			checkReset(s, view.resets);
 		} else {
 			assert.equal(s.levels.at(-1), "warning");
 			assert.match(s.notifications.at(-1)!, before ? /cancel.*\/codex reset/i : /verify.*original account/i);

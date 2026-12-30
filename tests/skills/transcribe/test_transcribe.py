@@ -263,7 +263,7 @@ class CheckpointTests(unittest.TestCase):
         stderr = io.StringIO()
         argv = [str(script), str(video), "--output", str(output), "--retries", "0", "--ffmpeg", sys.executable]
         if not use_defaults:
-            argv.extend(["--segment-seconds", "10", "--jitter-seconds", "0", "--overlap-seconds", "2"])
+            argv.extend(["--segment-seconds", "10", "--overlap-seconds", "2"])
         argv.extend(extra)
         with (
             patch.object(module, "DEFAULT_PROVIDER_PATH", provider),
@@ -519,11 +519,10 @@ class CheckpointTests(unittest.TestCase):
             def extract(*args, **kwargs):
                 return audio
 
-            with patch.object(module.random, "randint", return_value=1):
-                result, _, _, _ = self.invoke_main(
-                    directory, output, ["首段", KeyboardInterrupt()],
-                    ("--segment-seconds", "12", "--jitter-seconds", "2", "--timestamps"), extract=extract,
-                )
+            result, _, _, _ = self.invoke_main(
+                directory, output, ["首段", KeyboardInterrupt()],
+                ("--segment-seconds", "13", "--timestamps"), extract=extract,
+            )
             self.assertEqual(result, 130)
             self.assertEqual(self.sent[0], audio[:13 * unit])
             result, _, _, _ = self.invoke_main(directory, output, ["末段"], extract=extract, use_defaults=True)
@@ -652,19 +651,16 @@ class CheckpointTests(unittest.TestCase):
 
 
 class SegmentPlanTests(unittest.TestCase):
-    def test_jittered_segments_cover_input_with_overlap(self):
+    def test_exact_boundary_never_adds_an_overlap_only_segment(self):
         unit = module.PCM_BYTES_PER_SECOND
-        plan = module.plan_segments(200 * unit, 60, 5, 5)
-        self.assertEqual(plan[0][0], 0)
-        self.assertEqual(plan[-1][1], 200 * unit)
-        for start, end in plan[:-1]:
-            self.assertTrue(55 * unit <= end - start <= 65 * unit)
-        for previous, current in zip(plan, plan[1:]):
-            self.assertEqual(previous[1] - current[0], 5 * unit)
+        for seconds in (60, 115, 170):
+            plan = module.plan_segments(seconds * unit, 60, 5)
+            self.assertEqual(plan, [(s * unit, (s + 60) * unit) for s in range(0, seconds - 5, 55)])
 
-    def test_zero_jitter_is_deterministic(self):
+    def test_short_last_segment_keeps_overlap(self):
         unit = module.PCM_BYTES_PER_SECOND
-        self.assertEqual(module.plan_segments(120 * unit, 60, 5, 0), [(0, 60 * unit), (55 * unit, 115 * unit), (110 * unit, 120 * unit)])
+        self.assertEqual(module.plan_segments(120 * unit, 60, 5),
+                         [(0, 60 * unit), (55 * unit, 115 * unit), (110 * unit, 120 * unit)])
 
 
 if __name__ == "__main__":

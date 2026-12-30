@@ -2,7 +2,7 @@
 // Never store prompts, answers or instructions; never inject into a terminal.
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { digest } from './state.mts';
 
 const outcomes = ['result', 'failed', 'unconfirmed', 'waiting'] as const;
@@ -45,6 +45,7 @@ export function trackWake(receipt: string, label: string, session: string, env =
   const path = registration(receipt, session, env) + '.json';
   const started = Date.now();
   writeRecord(path, { source: label, kind: 'watch_lost', count: 1, time: Math.floor(started / 1000),
+    launch: env.PI_WAKE_LAUNCH && basename(env.PI_WAKE_LAUNCH),
     started, pid: process.pid, manager: 'agent-delegation' });
 }
 
@@ -69,6 +70,8 @@ export function publishWake(
   return writeRecord(eventPath(receipt, active, env), {
     source: 'agent-delegation',
     kind: outcome,
+    launch: env.PI_WAKE_LAUNCH && basename(env.PI_WAKE_LAUNCH),
+    state: ({ result: 'result', failed: 'failure', unconfirmed: 'unknown', waiting: 'progress' })[outcome],
     count: 1,
     time: Math.floor(Date.now() / 1000),
   });

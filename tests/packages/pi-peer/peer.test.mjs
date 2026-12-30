@@ -31,6 +31,21 @@ function setup(t) {
   return { a, b, dir, ask, open };
 }
 
+test("an optional report channel never replaces an ordinary answer or leaks to its neighbour", t => {
+  const { a, b, ask, dir } = setup(t);
+  const ids = [ask("first"), ask("second")];
+  b.take();
+  b.respond(ids[0], "ready");
+  b.respond(ids[1], "waiting", true);
+  const db = new DatabaseSync(join(dir, "mail.db"), { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT id FROM chat_events WHERE event='answered' ORDER BY seq").all().map(r => r.id), ids);
+  } finally { db.close(); }
+  const isolate = id => id === ids[1];
+  assert.deepEqual(a.take(isolate).map(r => [r.mail.answer, r.channel]), [["ready", undefined]]);
+  assert.deepEqual(a.take(isolate).map(r => [r.mail.answer, r.channel]), [["waiting", "open"]]);
+});
+
 test("online only: accepted mail and answers stay pinned through restart, conflict and reuse", t => {
   const { a, b, open } = setup(t);
   const bob = { name: "bOb" };

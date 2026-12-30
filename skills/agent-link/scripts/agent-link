@@ -210,6 +210,10 @@ def publish_receipt(channel: str, kind: str, count: int, seq: int) -> None:
         return
     receipt = {"source": "agent-link", "channel": channel, "kind": kind,
                "count": count, "next": seq, "time": int(time.time())}
+    if kind in ("link_ready", "link_failed"):
+        receipt["state"] = "result" if kind == "link_ready" else "failure"
+        if os.environ.get("PI_WAKE_LAUNCH"):
+            receipt["launch"] = Path(os.environ["PI_WAKE_LAUNCH"]).name
     try:
         inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = inbox / f"{channel}-{seq}.json"
@@ -1493,6 +1497,11 @@ def start_detached(state_file: Path, options: list[str], previous: dict | None =
     # between polls; only the wake/status path delivers a background result.
     if ready.get("background"):
         payload = startup_view(dict(ready, status="starting", error=None))
+        if os.environ.get("PI_WAKE_LAUNCH"):
+            try:
+                (Path(os.environ["PI_WAKE_LAUNCH"]) / (payload["start_id"] + "-1")).touch(exist_ok=False)
+            except OSError:
+                pass  # Optional live return, independent of the status record.
     else:
         payload = inbox_view(ready)
     print(json.dumps(payload, ensure_ascii=False))

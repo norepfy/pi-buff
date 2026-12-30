@@ -40,7 +40,8 @@ test('wake helper enforces session match and writes metadata-only pi-wake inbox 
   assert.equal(files.length, 1);
   assert.match(files[0], /^[a-f0-9]{32}\.json$/);
   const payload = JSON.parse(readFileSync(join(inbox, files[0]), 'utf8'));
-  assert.deepEqual(Object.keys(payload).sort(), ['count', 'kind', 'source', 'time']);
+  assert.equal(payload.state, 'unknown');
+  assert.deepEqual(Object.keys(payload).sort(), ['count', 'kind', 'source', 'state', 'time']);
   assert.equal(payload.source, 'agent-delegation');
   assert.equal(payload.kind, 'unconfirmed');
   assert.equal(payload.count, 1);
@@ -450,6 +451,8 @@ test('async run reports wake status, prints receipt on stderr, and delivers wake
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok', keepWake: true });
   const header = { type: 'session', id: 'pi-sess-1', timestamp: new Date().toISOString() };
   writeFileSync(sim.parentSession, JSON.stringify(header) + '\n');
+  sim.env.PI_WAKE_LAUNCH = join(sim.dir, 'launch');
+  mkdirSync(sim.env.PI_WAKE_LAUNCH);
   const { stdout, stderr } = await exec(delegateBin, ['run', '--async', '--authorized', 'session', '--kind', 'claude', '--task', 'ping'], {
     cwd: sim.cwd, env: sim.env, timeout: 20000,
   });
@@ -468,9 +471,11 @@ test('async run reports wake status, prints receipt on stderr, and delivers wake
   assert.equal(found, true, 'expected pi-wake inbox event');
   const [eventFile] = readdirSync(inbox);
   assert.equal(submitted.wakeId + '.json', eventFile);
+  assert.deepEqual(readdirSync(sim.env.PI_WAKE_LAUNCH), [submitted.wakeId]);
   const event = JSON.parse(readFileSync(join(inbox, eventFile), 'utf8'));
   assert.equal(event.source, 'agent-delegation');
   assert.equal(event.kind, 'result');
+  assert.equal(event.launch, 'launch');
   assert.equal(event.count, 1);
 
   const other = 'native.claude.' + '1'.repeat(32);
@@ -487,7 +492,8 @@ test('async run reports wake status, prints receipt on stderr, and delivers wake
   await assert.rejects(cli('collect', '--async', submitted.receipt));
   writeFileSync(sim.parentSession, JSON.stringify(header) + '\n');
   assert.equal(JSON.parse((await cli('pending')).stdout)[0].receipt, submitted.receipt);
-  const { stdout: collected } = await cli('collect', submitted.receipt);
+  await assert.rejects(cli('collect', '--async', otherFile.slice(0, -5)));
+  const { stdout: collected } = await cli('collect', '--async', submitted.wakeId);
   const result = JSON.parse(collected);
   assert.equal(result.result, 'claude-done');
   assert.equal(result.cleanup, 'closed');
@@ -814,7 +820,8 @@ for (const visit of [false, true]) test('quota failure: wake, status and collect
   const [file] = readdirSync(inbox);
   const event = JSON.parse(readFileSync(join(inbox, file), 'utf8'));
   assert.equal(event.kind, 'failed');
-  assert.deepEqual(Object.keys(event).sort(), ['count', 'kind', 'source', 'time']);
+  assert.equal(event.state, 'failure');
+  assert.deepEqual(Object.keys(event).sort(), ['count', 'kind', 'source', 'state', 'time']);
   const failure = await cli('collect', '--async', receipt).catch(err => err);
   assert.equal(failure.code, 1);
   const result = JSON.parse(failure.stdout);

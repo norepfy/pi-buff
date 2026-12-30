@@ -26,7 +26,7 @@ export const answer = (index, text) => tool(ctx => ({ op: "reply", id: rows(ctx)
 export const results = session => session.calls.flatMap(c => c.messages.slice(-1))
   .filter(m => m.role === "toolResult").map(m => m.isError ? m.content[0].text : true);
 
-export async function boundary(t, { script, reviewer, third, group = false, wholeGroup = false, reverse = false, admin = false, tools, extra = [], localWake = false }) {
+export async function boundary(t, { script, reviewer, third, group = false, wholeGroup = false, reverse = false, admin = false, tools, extra = [], localWake = false, loseAck }) {
   const client = await lab(t, tools);
   const root = process.env.PI_CODING_AGENT_DIR;
   const env = { PI_WAKE_ROOT: join(root, "wake"), PI_SESSION_ENTRY: "managed",
@@ -59,6 +59,7 @@ export async function boundary(t, { script, reviewer, third, group = false, whol
       history.push({ target, text });
       const id = String(++sequence);
       visible.set(id, text);
+      if (loseAck === text) throw Error("unknown delivery");
       return id;
     },
     async startStream(target, text) {
@@ -104,7 +105,7 @@ export async function boundary(t, { script, reviewer, third, group = false, whol
   t.after(async () => {
     await bot.stop();
     server.close();
-    assert.deepEqual(errors, []);
+    assert.deepEqual(errors.map(e => e.message), loseAck ? ["unknown delivery"] : []);
     for (const { target } of [...history, ...cards]) assert.equal(target, chatId);
   });
   await ready;
@@ -141,11 +142,11 @@ export async function boundary(t, { script, reviewer, third, group = false, whol
       await settle();
     }
   }
-  async function event(id = job, source = "verifier") {
+  async function event(id = job, source = "verifier", kind = "exit_0") {
     const target = localWake ? b : a;
     const dir = join(env.PI_WAKE_ROOT, "inbox", target.session.sessionManager.getSessionId());
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, id + ".json"), JSON.stringify({ source, kind: "exit_0", count: 1, time: 1 }));
+    writeFileSync(join(dir, id + ".json"), JSON.stringify({ source, kind, count: 1, time: 1 }));
     if (localWake) {
       for (const fn of b.polls) await fn();
       await b.session.waitForIdle();
@@ -153,6 +154,6 @@ export async function boundary(t, { script, reviewer, third, group = false, whol
     await poll();
   }
   const allow = enabled => updateConfig(root, cfg => { cfg.allowlist = enabled ? [actor, other] : [other]; });
-  return { a, b, c, cards, history, input, poll, event, allow,
+  return { a, b, c, cards, history, input, poll, event, allow, grants: () => pane.replies.size,
     get chat() { return [...visible.values()]; }, connected: () => pane.isConnected() };
 }

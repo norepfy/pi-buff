@@ -42,7 +42,7 @@ DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # or "$HOME/.agents/
 
 ## Non-blocking workflow and `pi-wake`
 
-With Wake enabled, match a task's ID from `pi-wake list` to `wakeId` in `delegate status` or `pending`. `pi-wake cancel ID` mutes the completion only; the result stays collectible. To stop work, use the original parent's `delegate cancel RECEIPT` and verify `cancelled`.
+On a result, failure or unconfirmed Wake event, run `delegate collect --async EVENT_ID` in the original parent. For recovery, `delegate status` and `pending` show the matching `wakeId`. `pi-wake cancel ID` mutes the completion only; the result stays collectible. To stop work, use the original parent's `delegate cancel RECEIPT` and verify `cancelled`.
 
 The non-blocking yield workflow applies to the **user's main session**, and results stay recoverable if the caller exits or a notification is lost (via `pending` / `collect --async`, without re-dispatching). One-shot delegated workers should not yield while dependencies remain—ending their turn can close the tab even if `wake: true`; use bounded sync or `collect` first, and explicitly report incomplete work if results are not ready.
 

@@ -256,13 +256,13 @@ test("unselected packages cost no remote calls; a failed check blocks the select
   assert.equal(run("update").status, 1);
   assert.equal(contacts(), 0);
 
-  const piCallsBefore = readFileSync(env.PI_LOG, "utf8");
+  assert.ok(!existsSync(env.PI_LOG), "named reinstall skips an existing registration");
   env.DEMO_MODE = "fail";
   const result = run("update", "-p", "-y", "--package", "demo");
   assert.equal(result.status, 1);
   assert.match(result.stderr, /demo unavailable/);
   assert.ok(contacts() <= 1);
-  assert.equal(readFileSync(env.PI_LOG, "utf8"), piCallsBefore);
+  assert.ok(!existsSync(env.PI_LOG));
 });
 
 test("a refreshed source supersedes an unresponsive cached source", t => {

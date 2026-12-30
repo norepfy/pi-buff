@@ -15,7 +15,7 @@ export function installationScopes(project = process.cwd(), home = homedir()) {
       lock: join(project, "skills-lock.json"),
     },
     {
-      label: "Global", home, dir: globalDir, globalDir, agents: join(home, ".agents"),
+      label: "Global", home, dir: globalDir, globalDir, projectDir: join(project, ".pi"), agents: join(home, ".agents"),
       lock: join(state ? join(state, "skills") : join(home, ".agents"), ".skill-lock.json"),
     },
   ];
@@ -63,10 +63,7 @@ export async function uninstall(item, scope) {
   return "uninstalled";
 }
 
-export async function install(item, scope, named = false) {
-  if (named && item.kind === "packages") {
-    return await runPi("install", scope, item.source) || "Pi install completed";
-  }
+export async function install(item, scope) {
   const { status, path, error } = installation(item, scope);
   if (error) throw error;
   if (item.kind === "skills") return runSkills("add", item, scope);
@@ -81,6 +78,17 @@ export async function install(item, scope, named = false) {
   }
 
   if (item.kind === "packages") {
+    // Pi deduplicates Git URLs across scopes, but npm and local paths have separate identities.
+    const other = scope.projectDir ?? scope.globalDir;
+    if (other) {
+      const settings = join(other, "settings.json");
+      const { packages = [] } = readJson(settings);
+      const peer = packageInfo(item, packages, { dir: other, home: scope.home });
+      if (peer.managed === false)
+        throw new Error(`Local checkout registered in ${settings}. Pi loads it separately from Git.`);
+      if (peer.status === "different source")
+        throw new Error(`Conflict (different source) in ${settings}. Choose one source across both scopes.`);
+    }
     await runPi("install", scope, item.source);
     if (installation(item, scope).status !== "registered") {
       throw new Error(`Pi did not register ${item.name} in ${path}`);

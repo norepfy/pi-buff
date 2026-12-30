@@ -145,7 +145,7 @@ export function resourceHelp(parent?: RequestPane, native = true) {
   if (!context?.delegated) lines.push(
     '  wake:true → yield for pi-wake. Otherwise run delegate wait RECEIPT... in the host background',
     '  if it resumes on completion; else explain how to resume. Never poll or sleep.',
-    '  On return: delegate pending, then delegate collect --async RECEIPT...');
+    '  On a result, failure or unconfirmed event: delegate collect --async EVENT_ID... (or RECEIPT...). Use pending for recovery.');
   lines.push(
     'Workers/scripts: omit --async for bounded waits. If submitted, wait again: delegate collect RECEIPT...',
     '  Never yield for pi-wake: replying can close your tab even with wake:true. Collect dependencies or report pending.',

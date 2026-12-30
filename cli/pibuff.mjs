@@ -219,7 +219,7 @@ async function main() {
     const progress = out.spinner(`${removing ? "Uninstalling" : "Installing"} ${label}`);
     try {
       const result = removing ? await uninstall(item, scope)
-        : await install(item, scope, options.named.has(item));
+        : await install(item, scope);
       const message = `${label} — ${result}`;
       if (progress) progress.stop(message);
       else out.write(message);

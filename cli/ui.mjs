@@ -176,7 +176,7 @@ export async function choose(resources, scopes, options) {
     const summary = items.map(item => {
       const { status, path, error } = installation(item, scope);
       if (scope.label === "Project" && item.kind === "packages" &&
-          (options.named?.has(item) || ["new", "registered"].includes(status))) {
+          ["new", "registered"].includes(status)) {
         localPackages = true;
       }
       const target = action === "Install" && item.kind === "skills" && scope.agents ? join(scope.agents, "skills", item.name) : path;

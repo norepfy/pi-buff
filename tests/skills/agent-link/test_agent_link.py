@@ -714,9 +714,14 @@ class StartupTests(LinkFixture):
     def start_pending(self, mode):
         self.addCleanup(cleanup_receivers, self.env)
         self.command = simulate(self.env, mode)
+        slot = self.root / "slot"
+        slot.mkdir()
+        self.env["PI_WAKE_LAUNCH"] = str(slot)
         pending = self.cli_json("receive", "--detach", "--note", "private note", timeout=5)
         self.assertEqual(pending["status"], "starting")
         self.start_id = pending["start_id"]
+        self.assertEqual([p.name for p in slot.iterdir()], [self.start_id + "-1"])
+        self.assertNotIn("wakeId", self.cli_json("status", self.start_id))
         self.assertEqual(pending["notifications"]["listener"], "unconfirmed")
         self.assertFalse(any(key.endswith("_cmd") for key in pending))
         self.inbox = Path(self.env["PI_WAKE_ROOT"]) / "inbox/test-session"
@@ -745,6 +750,7 @@ class StartupTests(LinkFixture):
         receipt, = self.inbox.glob("*.json")
         event = json.loads(receipt.read_text())
         self.assert_private(event)
+        self.assertEqual(event["state"], "result" if kind == "link_ready" else "failure")
         self.assertEqual((event["source"], event["channel"], event["kind"]),
                          ("agent-link", self.start_id, kind))
 

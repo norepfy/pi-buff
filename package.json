@@ -1,6 +1,6 @@
 {
   "name": "pibuff",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "Give your Pi a buff. Pick and install skills, prompts and extensions from pi-buff.",
   "license": "MIT",
   "repository": {

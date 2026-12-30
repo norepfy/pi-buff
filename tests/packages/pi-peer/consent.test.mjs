@@ -45,7 +45,12 @@ async function setup(t) {
         } },
     };
     s.emit = (name, event = {}) => events[name]?.(event, ctx);
-    s.event = (details, ...ids) => s.emit("pi:background-events", { ctx, details, ids });
+    s.launch = id => {
+      const offer = { ctx };
+      s.emit("pi:background-launch", offer);
+      offer.register?.(id, "live");
+    };
+    s.event = (details, ...ids) => s.emit("pi:background-events", { ctx, details, ids, launch: "live" });
     s.command = async args => { await handler(args, ctx); return s.notices.at(-1); };
     s.execute = async (request, toolCallId = String(++seq), isError = false) => {
       const result = await tool.execute(toolCallId, request);
@@ -493,6 +498,58 @@ for (const mode of ["wrong job", "copied details", "different task", "mixed", "r
     await assert.rejects(b.tool({ op: "ask", name: "main", text: "not a task" }));
     b.finish("no automatic reply"); await tick();
     assert.equal(a.turns.length, 0);
+  });
+}
+
+for (const mode of ["ok", "wrong job", "no launch", "copy", "mixed", "abort", "reset", "batch", "failed launch"]) {
+  test("automatic return stays pinned to one live job and requester: " + mode, async t => {
+    const { a, b, session, tick } = await setup(t);
+    await a.command("name origin");
+    const c = await session("other");
+    const first = (await a.tool({ op: "ask", name: "main", text: "verify" })).split(" ")[0];
+    if (mode === "batch") await c.tool({ op: "ask", name: "main", text: "private" });
+    await tick();
+    const wakeId = "e".repeat(16);
+    if (!["no launch", "failed launch"].includes(mode)) b.launch(wakeId);
+    b.emit("tool_result", { toolName: "bash", isError: mode === "failed launch",
+      content: [{ type: "text", text: JSON.stringify({ ok: true, wakeId }) }] });
+    b.finish("checking", mode === "abort" ? "aborted" : "stop");
+    await tick();
+    if (mode === "reset") b.emit("session_tree");
+    if (a.turns.length) a.finish("noted");
+    await a.command("leave");
+    await c.command("name origin");
+    const details = {};
+    const wake = { role: "custom", customType: "pi-wake", details, content: "verified by origin " + wakeId };
+    b.event(details, mode === "wrong job" ? "other" : wakeId);
+    b.start(mode === "copy" ? structuredClone(wake) : wake);
+    if (mode === "mixed") b.start({ role: "custom", customType: "notice" });
+    await assert.rejects(b.tool({ op: "ask", name: "origin", text: "not authorized" }));
+    await assert.rejects(b.tool({ op: "tell", name: "other", text: "not authorized" }));
+    await assert.rejects(b.tool({ op: "tell", thread: "f".repeat(16), text: "wrong thread" }));
+    const send = () => b.tool({ op: "tell", text: "done" });
+    if (mode === "ok") {
+      const id = (await send()).split(" ")[0];
+      assert.notEqual(first, id);
+      assert.equal(a.mail(first).answer, "checking");
+      assert.equal(a.mail(id).parent, first);
+    }
+    await assert.rejects(send());
+    b.finish("private");
+    if (mode === "ok") b.event(details, wakeId);
+    b.start(structuredClone(wake));
+    await assert.rejects(send());
+    b.finish("private");
+    await tick();
+    assert.equal(c.turns.length, 0);
+    if (mode === "ok") {
+      const result = JSON.parse(await a.tool({ op: "result", id: first }));
+      assert.equal(result.answer, "checking");
+      assert.deepEqual(result.reports.map(r => [r.text, r.state, r.chatDelivery]), [["done", "seen", "unknown"]]);
+    }
+    const reports = a.turns.flatMap(m => m.content.split("\n").slice(1).map(line => JSON.parse(line)))
+      .filter(r => r.kind === "report");
+    assert.deepEqual(reports.map(r => [r.text, r.thread, r.replyTo]), mode === "ok" ? [["done", first, undefined]] : []);
   });
 }
 

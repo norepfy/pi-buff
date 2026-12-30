@@ -42,7 +42,7 @@ DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # 或 "$HOME/.agents
 
 ## 非阻塞工作流与 `pi-wake`
 
-启用 Wake 后，用 `pi-wake list` 中的任务 ID 匹配 `delegate status` 或 `pending` 中的 `wakeId`。`pi-wake cancel ID` 只取消完成提醒，结果仍可查收。停止任务需由原会话执行 `delegate cancel RECEIPT`，并核实返回 `cancelled`。
+收到 Wake 的完成、失败或未确认通知时，在原会话执行 `delegate collect --async EVENT_ID` 即可直接查收。恢复时可用 `delegate status` 或 `pending` 查看对应的 `wakeId`。`pi-wake cancel ID` 只取消完成提醒，结果仍可查收。停止任务需由原会话执行 `delegate cancel RECEIPT`，并核实返回 `cancelled`。
 
 非阻塞让出（yield）工作流仅适用于**用户主会话**；派发方退出或通知丢失后，仍可凭回执用 `pending` / `collect --async` 找回结果，无需重派。一次性受委派工作者不要照搬让出：有依赖时结束回合可能直接关闭（即使 `wake: true`），应先用有界同步或 `collect` 收齐，收不齐时明确报告未完成。
 

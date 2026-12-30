@@ -97,21 +97,36 @@ echo '{"packages":["'"$4"'"]}' > .pi/settings.json
   assert.ok(!existsSync(global));
 });
 
-test("a named extension install leaves same-name source conflicts to Pi", t => {
-  const { cwd, project, run } = fixture(t);
-  mkdirSync(project);
-  const settings = join(project, "settings.json");
-  const original = '{"packages":["npm:demo"]}';
-  writeFileSync(settings, original);
-  writeFileSync(join(cwd, "pi"), `#!/bin/sh
-[ "$*" = "install --local --approve git:github.com/example/demo" ] || exit 99
-echo "Pi rejected the install" >&2
-exit 7
-`, { mode: 0o755 });
+for (const [where, target] of [["project", "project"], ["global", "project"], ["project", "global"]]) {
+  test(`named Git install in ${target} refuses npm in ${where} before invoking Pi`, t => {
+    const { cwd, project, global, run } = fixture(t);
+    const dir = where === "project" ? project : global;
+    mkdirSync(dir);
+    const settings = join(dir, "settings.json");
+    const original = '{"packages":[{"source":"npm:demo@1.0.0"}]}';
+    writeFileSync(settings, original);
+    writeFileSync(join(cwd, "pi"), "#!/bin/sh\ntouch invoked\nexit 7\n", { mode: 0o755 });
+    const result = run("--package", "demo", "--" + target, "-y");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /different source/);
+    assert.ok(!existsSync(join(cwd, "invoked")));
+    assert.equal(readFileSync(settings, "utf8"), original);
+  });
+}
+
+test("a local reference to the same repo is a separate Pi identity even with a different folder name", t => {
+  const { cwd, global, run } = fixture(t);
+  const checkout = join(global, "dev");
+  mkdirSync(checkout, { recursive: true });
+  writeFileSync(join(checkout, "package.json"), '{"name":"demo"}');
+  execFileSync("git", ["init", "-q"], { cwd: checkout });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/example/demo.git"], { cwd: checkout });
+  writeFileSync(join(global, "settings.json"), '{"packages":["./dev"]}');
+  writeFileSync(join(cwd, "pi"), "#!/bin/sh\ntouch invoked\n", { mode: 0o755 });
   const result = run("--package", "demo", "--project", "-y");
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Pi rejected the install/);
-  assert.equal(readFileSync(settings, "utf8"), original);
+  assert.match(result.stderr, /Local checkout registered/);
+  assert.ok(!existsSync(join(cwd, "invoked")));
 });
 
 test("explicit repeat installs use skills for existing and new items", t => {

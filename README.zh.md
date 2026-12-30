@@ -133,7 +133,8 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 - **回信。** 可选的 `receipt(text)` 报告本轮进展。需要稍后回信时，本轮内调用 `const reply = defer()`，在对应结果就绪后调用一次 `await reply(text, signal)`。本地处理回信前用 `await reply.check(signal)` 核验入口，不发送。`await reply.interrupted(signal)` 报告缺少最终答复；第二个参数传 `true` 时结束回信通道。提供方每次复核权限，只回原聊天。复核中可在重新核验原授权后，把唯一回信通道转给后续请求，不开放新入口。
 - **更改待投递的回信。** 通过 `await current().verify(reply, signal?)` 核实新输入和原回信属于同一真实发送者、同一聊天，且两份授权都仍有效；否则拒绝。可选的 `reply.discard()` 释放旧通道，不发消息，不撤回已经发出的内容，也不中止对方工作。
 - **按输入复核。** 提供方可让 `current()` 返回一个仅本次输入共用、绝不复用的 `reviewKey` 对象。Peer 只为选中复核且持有同一对象的请求共用一个回信通道；直返、其他输入以及没有该对象的请求各自独立。
-- **后台关联。** 通知入队前，提供方可发布 `pi:background-events`，参数 `{ ctx, details, ids }` 分别提供当前会话、该消息的原始 details 对象和任务 ID。仅用于关联事先保留的接续机会，不赋予权限。不得从事件正文推断任务或从历史恢复授权。
+- **后台关联。** 本机处理单一来源的来信时，Wake 通过 `pi:background-launch` 提供 `{ ctx }`。若接收方设置 `register(id, launch, pending?)`，Wake 为本次 Bash 调用提供私有目录 `PI_WAKE_LAUNCH`。可信启动程序在其中以新的一次性事件 ID 创建空文件，并把目录末段作为 `launch` 写入事件。可用 `pending()` 释放已取消的回信。不解析标准输出。这是同账号工具的关联方式，不能隔离恶意 Shell 代码。通知入队前发布 `pi:background-events`，参数为 `{ ctx, details, ids, launch }`，其中 `details` 必须为消息原始对象。为隔离不同回信，可先发布 `pi:background-batch`，参数为 `{ ctx, ids, isolate: new Set() }`，将被加入集合的任务逐条入队。通知本身不赋予权限。不得从事件正文推断任务或从历史恢复授权。
+- **后续汇报。** 已关联后台任务且允许直返时，每次投递可用可选接口 `await reply.report(text, signal)`，消耗当前授权并将下一次回信限定为同一发起人、同一聊天。每次都复核权限，最后一条登记的通知处理完后调用 `reply.discard()` 关闭。不得用此通道直发待复核原文。
 
 </details>
 

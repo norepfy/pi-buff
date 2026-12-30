@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
 import { wakeId, wakeMuted } from './wake.mts';
@@ -157,7 +159,17 @@ async function main() {
   }
   if (['collect', 'ask', 'close', 'cancel', 'wait'].includes(command)) {
     const keys = command === 'ask' ? ['task', 'async', 'keep', 'authorized'] : command === 'collect' ? ['async'] : [];
-    const receipts = [token, ...extra];
+    // Resolve only this parent's pending work. A public event ID cannot
+    // address a saved conversation, authorize a new task or change its scope.
+    const requested = [token, ...extra];
+    const byWake = command === 'collect' && requested.some(key => /^[a-f0-9]{32}$/.test(key))
+      ? recovered(() => {}) : [];
+    const receipts = requested.map(key => {
+      if (command !== 'collect' || !/^[a-f0-9]{32}$/.test(key)) return key;
+      const matches = byWake.filter(item => item.wakeId === key);
+      check(matches.length === 1, 'no_unique_pending_wake');
+      return matches[0].receipt;
+    });
     check(!native.length && (!extra.length || command === 'collect' || command === 'wait') && Object.keys(values).every(k => keys.includes(k)) &&
       (command !== 'ask' || values.task?.trim()) && receipts.every(r => receiptPattern.test(r) ||
         (command !== 'close' && nativeReceipt.test(r))) &&
@@ -278,7 +290,14 @@ if (output !== undefined) {
   for (const item of Array.isArray(output) ? output : [output]) {
     if (item?.status === 'submitted' && item.wake && item.receipt) {
       if (wakeMuted(item.receipt)) item.wake = false;
-      else item.wakeId = wakeId(item.receipt);
+      else {
+        item.wakeId = wakeId(item.receipt);
+        const dir = process.env.PI_WAKE_LAUNCH;
+        if (dir && ['run', 'batch', 'ask'].includes(process.argv[2])) {
+          try { writeFileSync(join(dir, item.wakeId), '', { flag: 'wx' }); }
+          catch { /* Optional live return. Never retry a submitted task. */ }
+        }
+      }
     }
   }
   const line = typeof output === 'string' ? output : JSON.stringify(output);

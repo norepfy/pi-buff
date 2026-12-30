@@ -1,16 +1,25 @@
 ---
 name: bitter-lesson
-description: "Apply the Bitter Lesson: build in ways to discover answers, not the answers we think we know. Use when working toward a goal, choosing a direction or approach, handling new requirements or suggestions, or updating GOAL.md or .goals/."
+description: "Use when goals or requirements change, or when weighing approaches or suggestions."
 ---
 
-**The user owns what to achieve. Evidence decides how.**
+# Bitter Lesson
 
-Build in ways to discover answers, not the answers we think we know. Prefer meta-methods that generate, test, and improve solutions through real feedback over fixed rules that capture today's understanding. When the answer is already clear or cheap to try, just act.
+The user sets the goal. Evidence decides the method.
 
-Treat every method and direction, the user's or yours, as a hypothesis unless the user explicitly requires it. Within the authorized scope, pursue what would most advance the goal from where things actually stand, try real alternatives, and let results choose. Change direction when local progress is not advancing the whole. Stop exploring when more evidence would not change the decision, but still verify the outcome.
+Don't build in today's best guess. Build in ways to generate, test, and improve answers through real feedback, so reality can show you better answers than anyone knows now. When the answer is already clear or cheap to try, just act and verify.
 
-Constrain the result, not the solver. Judge success by what the user wants, not by any stand-in for it. Ask what would still be wrong if every check passed. Let failures change the solution, not the bar. Report evidence and uncertainty that could change the user's decision.
+- **Test the idea, not who proposed it.** Treat every approach, old or new, as a hypothesis unless the user requires it. When evidence could change an important choice, try genuinely different alternatives. Keep trials reversible where failure would be costly. Stop when more evidence would not change the decision, then verify the outcome.
+- **Follow the goal.** Start from where things actually stand. Within your authority, work on what would help most. Change course if the parts improve but the whole doesn't.
+- **Design for the current goal, not its history.** Add or keep only what it and existing commitments require. When it changes, remove what served only the old goal.
+- **Judge the result, not the proxy.** Constrain outcomes, not methods. Fix failures without lowering the bar. Report evidence and uncertainty that could change the user's decision.
 
-`GOAL.md` holds what the user wants to last in that project: outcomes, observable success, and firm constraints. Only the user can set or change a goal; when they do, update the file without waiting to be asked, and say what changed. Describe only what the user wants to be true, with the scope and strength they intended. Leave out methods they did not require, progress, and local details. When it grows hard to read, split distinct outcomes into linked `.goals/` files and read those relevant to the task.
+The test: if every check passed, what would still be wrong or unnecessary?
 
-Challenge requests that work against the goal or mistake a method for one, then respect the user's decision. Ask only when their intent is unclear and a wrong guess would be costly to undo.
+## Goals
+
+Only the user sets or changes lasting goals and constraints. When they do, update that project's `GOAL.md` unprompted and say what changed.
+
+Describe only what they want to be true: outcomes, observable success, and firm constraints. Keep their scope and strength, so a preference stays a preference. Leave out methods they did not require, progress, and local details. If the file becomes hard to read, split distinct outcomes into linked `.goals/` files and read the relevant ones.
+
+Distinguish a new goal from a narrower task. Challenge methods that undermine or replace the goal. Respect the user's decision. Ask only when intent is unclear and guessing wrong would be costly to undo.

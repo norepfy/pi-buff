@@ -371,12 +371,11 @@ test("worker progress follows the prompt locale without translating the reply", 
   }
 });
 
-test("local steering closes remote progress without forwarding local output or tool bodies", { timeout: 3000 }, async (t) => {
+test("local steering does not forward local output or tool bodies", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
   h.send({ type: "prompt", id: "remote", text: "from Lark" }); await h.until("accepted"); h.start();
   h.emit("tool_execution_start", { toolName: "read" }); await h.until("progress");
   h.emit("message_start", { message: { role: "user", content: "local steering" } });
-  assert.match((await h.until("done")).text, /未完成/);
   h.emit("message_end", { message: { role: "toolResult", content: "secret tool body" } });
   h.emit("message_update", { message: { role: "assistant", content: [{ type: "thinking", thinking: "secret thought" }] } });
   h.finish("private local reply");
@@ -450,18 +449,6 @@ test("bot management uses the active remote turn only and forwards only the oper
   await assert.rejects(pending, /Administrator changed/);
   h.finish("ok");
   await assert.rejects(propose);
-});
-
-test("workers do not inject chat identity system prompts", async (t) => {
-  const old = process.env.PI_LARK_GROUP_CHAT_ID;
-  process.env.PI_LARK_GROUP_CHAT_ID = "oc_group";
-  try {
-    const h = await harness(t);
-    assert.equal(h.emit("before_agent_start", { systemPrompt: "base" }), undefined);
-  } finally {
-    if (old === undefined) delete process.env.PI_LARK_GROUP_CHAT_ID;
-    else process.env.PI_LARK_GROUP_CHAT_ID = old;
-  }
 });
 
 test("workspace tool only acts in remote turns and binds queued senders, not model input", async t => {

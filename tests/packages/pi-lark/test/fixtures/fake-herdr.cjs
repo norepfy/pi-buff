@@ -21,6 +21,7 @@ if (process.argv[2] === "--child") {
     let end;
     while ((end = buffer.indexOf("\n")) >= 0) {
       const message = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
+      if (message.type === "idle") { send({ type: "accepted", id: message.id, idle: true }); continue; }
       if (message.type === "abort") { send({ type: "accepted", id: message.id }); continue; }
       if (message.type === "response") { socket.emit("response:" + message.id, message); continue; }
       if (message.type !== "prompt") continue;

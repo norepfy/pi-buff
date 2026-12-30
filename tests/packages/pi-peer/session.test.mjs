@@ -9,15 +9,18 @@ import peer from "../../../packages/pi-peer/extensions/index.ts";
 
 const tool = (name, args) => () => reply(call(name, args), { stopReason: "toolUse" });
 const request = (name, text) => tool("peer", { op: "ask", name, text });
-const ask = request("reviewer", "Review the patch.");
+const review = "Review the patch.";
+const ask = request("reviewer", review);
 const submitted = "no further work until the review arrives.";
-const inputs = ctx => ctx.messages.filter(m => m.role === "user" && m.content[0]?.text?.startsWith("[peer]"))
-  .flatMap(m => m.content[0].text.split("\n").slice(1).map(line => JSON.parse(line)));
+const text = m => typeof m.content === "string" ? m.content : m.content[0]?.text;
+const rows = m => text(m)?.startsWith("[peer]") ? text(m).split("\n").slice(1).map(line => JSON.parse(line)) : [];
+const inputs = ctx => ctx.messages.filter(m => m.role === "user").flatMap(rows);
+const received = client => inputs(client.calls.at(-1)).map(r => r.text);
+const replies = client => inputs(client.calls.at(-1)).map(r => [r.kind, r.text ?? ""]);
+const displayed = client => client.session.messages.filter(m => m.customType === "peer" && m.display);
 const incoming = ctx => inputs(ctx).at(-1);
-const save = ctx => {
-  const answer = incoming(ctx);
-  return tool("write", { path: "verdict", content: answer.text })();
-};
+const save = ctx => tool("write", { path: "verdict", content: incoming(ctx).text })();
+const verdict = client => readFileSync(join(client.dir, "verdict"), "utf8");
 
 test("resume reclaims the last alias or warns once and stays unnamed until a new resume", async t => {
   const client = await lab(t);
@@ -63,42 +66,66 @@ test("a review arrives as ordinary input and the agent saves the verdict", async
   const b = await client("reviewer", ["retain 817ab"]);
   const a = await client("requester", [ask, submitted, save, "Saved."]);
   await a.send("Ask reviewer and save its verdict");
-  assert.equal(a.calls.length, 2);
   assert.ok(!existsSync(join(a.dir, "verdict")));
   await b.receive();
   await a.receive();
-  assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "retain 817ab");
-  assert.equal(a.calls.length, 4);
+  assert.equal(verdict(a), "retain 817ab");
   await b.receive();
-  assert.equal(b.calls.length, 1);
+  assert.deepEqual(received(b), [review]);
 });
 
-// Make Pi defer the poll until another command has started a run. The
-// peer input will be consumed as a follow-up, not as that run's trigger.
-function atSettlement(user = false) {
-  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+// Hold Pi inside each settlement until the test releases its deferred inputs.
+function atSettlement() {
+  let hold;
   const extension = pi => {
-    pi.on("agent_settled", () => { entered.resolve(); return release.promise; });
+    pi.on("agent_settled", (_, ctx) => hold?.(ctx));
     pi.registerCommand("notice", { handler() {
-      if (user) pi.sendUserMessage("Any news?");
-      else pi.sendMessage({ customType: "notice", display: false, content: "Unrelated" }, { triggerTurn: true });
+      pi.sendMessage({ customType: "notice", display: false, content: "Unrelated" }, { triggerTurn: true });
     } });
   };
-  async function queue(a, prepare, deliver = a.poll) {
-    const launch = a.send("Review privately and save the verdict");
-    await entered.promise;
+  async function run(client, prompt, ...steps) {
+    const launch = client.send(prompt);
     try {
-      await prepare();
-      await a.session.prompt("/notice");
-      await deliver();
+      for (const step of steps) {
+        const entered = Promise.withResolvers(), release = Promise.withResolvers();
+        hold = ctx => { entered.resolve(ctx); return release.promise; };
+        try { await step(await entered.promise); }
+        finally { release.resolve(); }
+      }
     } finally {
-      release.resolve();
+      hold = undefined;
       await launch;
-      await a.session.waitForIdle();
     }
   }
-  return { extension, queue };
+  const queue = (a, prepare, deliver = a.poll) => run(a, "Review privately and save the verdict", async () => {
+    await prepare();
+    await a.session.prompt("/notice");
+    await deliver();
+  });
+  return { extension, run, queue };
 }
+
+test("an idle poll during a second settlement does not interrupt deferred mail", async t => {
+  const client = await lab(t);
+  const { extension, run } = atSettlement();
+  const a = await client("requester", [request("reviewer", "817ab"), submitted, "Noted"]);
+  const b = await client("reviewer", ["Ready", "Local only", ctx => reply("Approved " + incoming(ctx).text)],
+    [peer, extension]);
+  await run(b, "Begin", async () => {
+    await b.session.prompt("Any news?");
+    await a.send("Ask reviewer");
+    b.poll();
+  }, async ctx => {
+    assert.equal(ctx.isIdle(), true);
+    assert.equal(text(b.calls.at(-1).messages.at(-1)), "Any news?");
+    b.poll();
+    await a.receive();
+    assert.deepEqual(received(b), []);
+    assert.deepEqual(replies(a), []);
+  });
+  await a.receive();
+  assert.deepEqual(replies(a), [["reply", "Approved 817ab"]]);
+});
 
 test("a review queued behind another notification at settlement still completes delivery", { timeout: 5000 }, async t => {
   const client = await lab(t);
@@ -107,8 +134,7 @@ test("a review queued behind another notification at settlement still completes 
   const a = await client("requester", [ask, submitted, "Unrelated notice", save, "Saved."],
     [peer, extension]);
   await queue(a, b.receive);
-  assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "queued verdict");
-  assert.equal(a.calls.length, 5);
+  assert.equal(verdict(a), "queued verdict");
 });
 
 for (const order of ["separate", "review first", "question first"]) {
@@ -135,8 +161,8 @@ for (const order of ["separate", "review first", "question first"]) {
     if (order === "separate") {
       assert.equal(result.text, "Public reply");
     } else {
-      assert.equal(result.kind, "interrupted");
-      assert.ok(!result.text);
+      assert.ok(!result?.text);
+      assert.doesNotMatch(JSON.stringify(b.calls), /Private result|Public \+ private/);
     }
   });
 }
@@ -153,11 +179,11 @@ test("a custom follow-up cannot enable a new ask while processing a peer reply",
   await b.receive();
   await a.receive();
   await b.receive();
-  assert.equal(b.calls.length, 1);
+  assert.deepEqual(received(b), [review]);
   assert.ok(a.session.messages.findLast(m => m.role === "toolResult").isError);
   await a.send("Now ask again");
   await b.receive();
-  assert.equal(b.calls.length, 2);
+  assert.deepEqual(received(b), [review, review]);
 });
 
 test("a managed rebind without an offer cannot send from a local prompt", async t => {
@@ -179,7 +205,7 @@ test("a managed rebind without an offer cannot send from a local prompt", async 
   await a.session.bindExtensions({ mode: "tui" });
   await a.send("local input");
   await b.receive();
-  assert.equal(b.calls.length, 0);
+  assert.deepEqual(displayed(b), []);
 });
 
 test("rebinding the same live Pi session during delivery preserves the return route", async t => {
@@ -195,7 +221,7 @@ test("rebinding the same live Pi session during delivery preserves the return ro
   await a.send("Save the review");
   await b.receive();
   await a.receive();
-  assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "still valid");
+  assert.equal(verdict(a), "still valid");
   assert.ok(alias.includes("requester"));
 });
 
@@ -204,8 +230,9 @@ for (const reviewFirst of [true, false]) {
     const client = await lab(t);
     const b = await client("reviewer", ["private verdict"]);
     const c = await client("visitor", [request("requester", "What time?"), "Asked", "Noted"]);
-    const review = [save, "Saved."];
-    const a = await client("requester", [ask, submitted, ...(reviewFirst ? [...review, "Noon"] : ["Noon", ...review])]);
+    const publicReply = ctx => tool("peer", { op: "reply", id: incoming(ctx).replyTo, text: "Noon" })();
+    const a = await client("requester", [ask, submitted,
+      ...reviewFirst ? [save, publicReply, "Private summary"] : ["Noon", save, "Saved."]]);
     await a.send("Save the private review");
     if (reviewFirst) await b.receive();
     await c.send("Ask the time");
@@ -213,9 +240,8 @@ for (const reviewFirst of [true, false]) {
     await a.receive();
     await a.receive();
     await c.receive();
-    assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "private verdict");
-    assert.deepEqual(inputs(c.calls.at(-1)).map(r => r.text), ["Noon"]);
-    assert.equal(a.calls.length, 5);
+    assert.equal(verdict(a), "private verdict");
+    assert.deepEqual(received(c), ["Noon"]);
   });
 }
 
@@ -233,11 +259,11 @@ test("progress and a clarification leave the review open until the matching answ
   await a.send("Save the review of v3");
   await b.receive();
   await a.receive();
-  assert.equal(a.calls.length, 4);
+  assert.deepEqual(received(a), ["Checking", "Which version?"]);
   assert.ok(!existsSync(join(a.dir, "verdict")));
   await b.receive();
   await a.receive();
-  assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "Approved v3");
+  assert.equal(verdict(a), "Approved v3");
 });
 
 for (const merged of [false, true]) {
@@ -252,13 +278,108 @@ for (const merged of [false, true]) {
     await c.receive();
     if (!merged) {
       await a.receive();
-      assert.equal(a.calls.length, 4);
+      assert.deepEqual(received(a), ["C"]);
     }
     await b.receive();
     await a.receive();
-    assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "C,B");
+    assert.equal(verdict(a), "C,B");
   });
 }
+
+for (const mode of ["all", "one-at-a-time"]) for (const peerFirst of [true, false]) {
+  test(`steering reaches the next tool step in input order: ${mode}, peer first=${peerFirst}`, async t => {
+    const client = await lab(t);
+    const first = "先别改", latest = "现在修改并复审。引用：“先别改”。";
+    const a = await client("sender", [request("main", peerFirst ? first : latest), "Sent"]);
+    const value = m => rows(m)[0]?.text ?? text(m);
+    const act = ctx => tool("write", { path: "action", content: value(ctx.messages.at(-1)) })();
+    const b = await client("main", [
+      async () => {
+        if (!peerFirst) await b.session.steer(first);
+        await a.send("Correct main");
+        if (peerFirst) await b.session.steer(latest);
+        return tool("write", { path: "step", content: "checked" })();
+      },
+      ...mode === "all" ? [act] : [act, act], "Local only",
+    ]);
+    b.session.setSteeringMode(mode);
+    await b.send("Begin");
+    const updates = b.calls.slice(1, -1).map(c => c.messages.filter(m => m.role === "user").slice(1).map(value));
+    assert.deepEqual(updates, mode === "all" ? [[first, latest]] : [[first], [first, latest]]);
+    assert.equal(readFileSync(join(b.dir, "action"), "utf8"), latest);
+    await a.receive();
+    assert.deepEqual(displayed(a), []);
+  });
+}
+
+test("busy steering batches an accumulated 3 + 2 once, including arrivals across polls", async t => {
+  const client = await lab(t);
+  const a = await client("first", []), c = await client("second", []);
+  const bodies = ["first", "second", "third", "fourth", "fifth"];
+  const queue = async (start, end) => {
+    for (let i = start; i < end; i++) {
+      const sender = i % 2 ? c : a;
+      const tool = sender.session.extensionRunner.getToolDefinition("peer");
+      await tool.execute(String(i), { op: "ask", name: "main", text: bodies[i] });
+      b.poll();
+    }
+    return tool("write", { path: "step", content: String(end) })();
+  };
+  const b = await client("main", [() => queue(0, 3), () => queue(3, 5), "Private"]);
+  await b.send("Begin");
+  assert.deepEqual(displayed(b).map(text), b.calls.slice(1).map(c => text(c.messages.at(-1))));
+  assert.deepEqual(displayed(b).flatMap(m => m.details.history.items.map(({ start, end }) =>
+    JSON.parse(text(m).slice(start, end)).text)), bodies);
+  assert.deepEqual(b.calls.map(c => inputs(c).map(r => r.text)), [[], bodies.slice(0, 3), bodies]);
+  await a.receive(); await c.receive();
+  assert.deepEqual([...displayed(a), ...displayed(c)], []);
+});
+
+test("manual compaction finishes before a peer input starts a turn", async t => {
+  const client = await lab(t);
+  const a = await client("sender", [request("main", "after cut"), "Sent"]);
+  let overlap;
+  const compact = pi => pi.on("session_before_compact", async ({ preparation }) => {
+    await a.send("Send");
+    b.poll();
+    overlap = b.session.isStreaming;
+    return { compaction: { summary: "Archived", firstKeptEntryId: preparation.firstKeptEntryId,
+      tokensBefore: preparation.tokensBefore } };
+  });
+  const b = await client("main", ["Ready", "Done", "Received"], [peer, compact]);
+  await b.send("History");
+  await b.send("Recent ".repeat(16000));
+  await b.session.compact();
+  await b.receive();
+  assert.equal(overlap, false);
+  assert.deepEqual(received(b), ["after cut"]);
+});
+
+test("an unconsumed steer reports interruption without replay or blocking later requests", async t => {
+  const client = await lab(t);
+  const a = await client("sender", [request("main", "dropped"), "Sent", "Noted", request("main", "fresh"), "Sent", "Read"]);
+  const c = await client("another", [request("main", "same batch"), "Sent", "Noted"]);
+  let aborted;
+  const b = await client("main", [async () => {
+    await a.send("Send one");
+    b.poll();
+    await c.send("Send two");
+    b.poll();
+    b.session.clearQueue();
+    aborted = b.session.abort();
+    return reply("Private");
+  }, "Fresh answer"]);
+  await b.send("Busy");
+  await aborted;
+  await a.receive();
+  await c.receive();
+  for (const sender of [a, c]) assert.equal(incoming(sender.calls.at(-1))?.kind, "interrupted");
+  assert.deepEqual(displayed(b), []);
+  await a.send("Send another");
+  await b.receive(); await a.receive();
+  assert.deepEqual(received(b), ["fresh"]);
+  assert.equal(incoming(a.calls.at(-1)).text, "Fresh answer");
+});
 
 test("a recipient quitting does not retry an unanswered review", async t => {
   const client = await lab(t);
@@ -268,7 +389,7 @@ test("a recipient quitting does not retry an unanswered review", async t => {
   await b.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   await a.receive();
   await a.receive();
-  assert.equal(a.calls.length, 2);
+  assert.deepEqual(displayed(a), []);
 });
 
 for (const same of [false, true]) {
@@ -286,11 +407,11 @@ for (const same of [false, true]) {
     await c.receive();
     assert.equal(incoming(c.calls.at(-1)).text, "Verify");
     await a.receive();
-    assert.equal(readFileSync(join(a.dir, "verdict"), "utf8"), "Verified");
+    assert.equal(verdict(a), "Verified");
     await b.receive();
     await c.receive();
-    assert.equal(b.calls.length, same ? 2 : 1);
-    assert.equal(a.calls.length, 6);
+    assert.deepEqual(received(b), same ? [review, "Verify"] : [review]);
+    assert.deepEqual(received(a), ["Ship", "Verified"]);
   });
 }
 
@@ -302,30 +423,46 @@ test("an interrupted review and a manual answer each deliver one input", async t
   await a.send("Collect review");
   await b.receive();
   await a.receive();
-  assert.equal(incoming(a.calls.at(-1)).kind, "interrupted");
-  assert.equal(a.calls.length, 3);
+  assert.deepEqual(replies(a), [["interrupted", ""]]);
   await b.send("Finish the earlier reply");
   await a.receive();
-  assert.equal(incoming(a.calls.at(-1)).text, "late verdict");
-  assert.equal(a.calls.length, 4);
+  assert.deepEqual(replies(a), [["interrupted", ""], ["reply", "late verdict"]]);
 });
 
-for (const remove of [true, false]) {
-  test(`user asks for news during a queued review: dequeue=${remove}`, { timeout: 5000 }, async t => {
-    const client = await lab(t);
-    const { extension, queue } = atSettlement(true);
-    const b = await client("reviewer", ["live verdict"]);
-    const askAgain = () => {
-      if (remove) a.session.clearQueue();
-      return reply("Sent for review.");
-    };
-    const a = await client("requester", [ask, submitted, askAgain, "Read review."], [peer, extension]);
-    await queue(a, b.receive);
-    await a.receive();
-    assert.equal(a.calls.length, remove ? 3 : 4);
-    assert.deepEqual(inputs(a.calls.at(-1)).map(m => m.text), remove ? [] : ["live verdict"]);
-  });
-}
+test("clearing steering preserves a review and the review does not block a correction", async t => {
+  const client = await lab(t);
+  const b = await client("reviewer", ["live verdict"]);
+  const c = await client("sender", [request("requester", "corrected"), "Sent"]);
+  const a = await client("requester", [ask, submitted, async () => {
+    await b.receive();
+    a.poll();
+    a.session.clearQueue();
+    await c.send("Correct");
+    return tool("write", { path: "step", content: "checked" })();
+  }, "Noted", "Read review."]);
+  await a.send("Ask for a review");
+  await a.send("Any news?");
+  assert.equal(incoming(a.calls.at(-1))?.text, "corrected");
+  await a.receive();
+  assert.deepEqual(received(a), ["corrected", "live verdict"]);
+});
+
+test("clearing steering cannot turn a private wait into an answer to the parent", async t => {
+  const client = await lab(t);
+  const a = await client("requester", [request("main", "Verify"), "Sent", "Read"]);
+  const c = await client("reviewer", ["Evidence"]);
+  const b = await client("main", [ask, async () => {
+    await c.receive();
+    b.poll();
+    b.session.clearQueue();
+    return reply("Private: waiting for child");
+  }, ctx => reply("Final with " + incoming(ctx).text)]);
+  await a.send("Check");
+  await b.receive();
+  await b.receive();
+  await a.receive();
+  assert.deepEqual(received(a), ["Final with Evidence"]);
+});
 
 for (const how of ["abort", "dequeue"]) {
   test("dropping a queued result does not block later requests: " + how, { timeout: 5000 }, async t => {
@@ -341,11 +478,15 @@ for (const how of ["abort", "dequeue"]) {
     }, "Noon"], [peer, extension]);
     await queue(a, b.receive);
     await aborted;
+    const id = incoming(b.calls.at(-1)).id;
+    assert.ok(a.warnings.some(warning => warning.includes(id)));
+    const result = await a.session.extensionRunner.getToolDefinition("peer").execute("lookup", { op: "result", id });
+    assert.equal(JSON.parse(result.content[0].text).answer, "dropped");
     await c.send("Ask the time");
     await a.receive();
     await a.receive();
     await c.receive();
-    assert.deepEqual(inputs(a.calls.at(-1)).map(r => r.text), ["Time?"]);
+    assert.deepEqual(received(a), ["Time?"]);
     assert.equal(incoming(c.calls.at(-1)).text, "Noon");
   });
 }
@@ -367,7 +508,8 @@ for (const mode of ["all", "one-at-a-time"]) {
     await a.receive();
     const texts = b.calls[0].messages.filter(m => m.role === "user").map(m => m.content[0].text);
     for (const text of ["first", "second", "aside"]) assert.ok(texts.includes(text));
-    assert.equal(b.calls.length, 2);
+    assert.ok(!texts.includes("next input"));
+    assert.equal(text(b.calls.at(-1).messages.at(-1)), "next input");
     assert.equal(incoming(a.calls.at(-1)).text, "public");
   });
 }

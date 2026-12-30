@@ -57,13 +57,24 @@ test("invalid text never becomes a request or reply; the automatic warning retai
     const id = (await run(a, { op: "ask", name: "reader", text: "check" })).split(" ")[0];
     const before = b.warnings.length;
     await b.receive();
+    await assert.rejects(run(b, { op: "reply", id, text }), reason);
+    const status = await result(a, id);
+    assert.equal(status.answer, null);
+    if (!text.trim()) {
+      // Ending a turn without final text is not a failed transmission.
+      assert.equal(b.warnings.length, before);
+      const count = a.calls.length;
+      await a.receive();
+      assert.equal(a.calls.length, count);
+      await run(b, { op: "reply", id, text: "later" });
+      await a.receive();
+      assert.equal(received(a.calls.at(-1)).text, "later");
+      continue;
+    }
     assert.ok(b.warnings.length > before);
     assert.match(b.notice(), reason);
     assert.doesNotMatch(b.warnings.slice(before).join(""), /private|原文/);
-    await assert.rejects(run(b, { op: "reply", id, text }), reason);
-    const status = await result(a, id);
     assert.equal(status.state, "interrupted");
-    assert.equal(status.answer, null);
     await a.receive();
     assert.equal(received(a.calls.at(-1)).kind, "interrupted");
     assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /private|原文/);

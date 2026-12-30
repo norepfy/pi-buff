@@ -30,7 +30,8 @@ def check_drafts(parent, call, text, key, screen, focused, task):
     text(parent, "C")
     follow = call("collect", job["receipt"])
     assert follow["status"] == "result_candidate" and follow["pane"] == child
-    assert follow["cleanup"] == "recovered"  # closed before it was collected
+    assert follow["cleanup"] == "kept"
+    call("close", follow["receipt"])
     expect(parent, "Parent draft\nLEFT_ACRIGHT")
     text(parent, "E")
     expect(parent, "Parent draft\nLEFT_ACERIGHT")

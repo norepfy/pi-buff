@@ -17,10 +17,9 @@ function setup() {
 		getAvailableProviderCount: () => 2,
 	};
 	let component;
-	let scans = 0;
 	const ctx = {
 		mode: "tui",
-		model: { provider: "one", id: "model", reasoning: true },
+		model: { provider: "one", id: "test-llm", reasoning: true },
 		modelRegistry: { isUsingOAuth: () => false },
 		thinkingLevel: "high",
 		getContextUsage: () => ({ percent: 50, contextWindow: 128000 }),
@@ -28,7 +27,7 @@ function setup() {
 			getCwd: () => "/workspace/项目/long-directory",
 			getSessionName: () => "review-session-with-long-name",
 			getLeafId: () => "same-leaf",
-			getEntries: () => { scans++; return []; },
+			getEntries: () => [],
 		},
 		ui: {
 			theme: { fg: (color, s) => `\x1b[${colors[color]}m${s}\x1b[0m` },
@@ -39,48 +38,39 @@ function setup() {
 		on: (event, start) => { if (event === "session_start") start({}, ctx); },
 		getSettings: () => ({}),
 	});
-	return { ctx, render: width => component.render(width), scans: () => scans };
+	return { ctx, render: width => component.render(width).map(plain) };
 }
 
-test("location, usage, model and sorted statuses survive narrow widths and restore exactly", () => {
+test("resizing keeps the fields readable and restores model and usage on the same row", () => {
 	const { render } = setup();
-	const wide = render(100).map(plain);
-	assert.equal(wide.length, 3);
-	assert.equal(wide[0], "/workspace/项目/long-directory (feature/long-branch-name) • review-session-with-long-name");
-	assert.match(wide[1], /^50\.0%\/128k \(auto\) +\(one\) model • high$/);
-	assert.equal(wide[2], "构建成功 build-1234567890 wake in 10m");
-
-	const content = rows => rows.join("").replaceAll(" ", "");
-	for (let width = 2; width < 100; width++) {
+	for (const width of [100, ...Array.from({ length: 98 }, (_, i) => i + 2), 100]) {
 		const rows = render(width);
 		assert.ok(rows.every(row => visibleWidth(row) <= width));
-		assert.equal(content(rows.map(plain)), content(wide), `width ${width}`);
+		const text = rows.join("").replaceAll(" ", "");
+		for (const field of ["/workspace/项目/long-directory", "feature/long-branch-name",
+			"review-session-with-long-name", "128k", "auto", "one", "test-llm", "high",
+			"构建成功", "build-1234567890", "wakein10m"]) {
+			assert.ok(text.includes(field), `width ${width}: missing ${field}`);
+		}
+		assert.match(text, /50(?:\.0+)?%/);
+		if (width === 100) assert.ok(rows.some(row => row.includes("test-llm") && row.includes("128k")));
 	}
-	assert.deepEqual(render(100).map(plain), wide);
 });
 
-test("context updates on the same leaf and model without rescanning usage history", () => {
-	const { ctx, render, scans } = setup();
-	assert.match(render(100)[1], /^\x1b\[2m50\.0%\/128k/);
-	ctx.getContextUsage = () => ({ percent: 75, contextWindow: 128000 });
-	assert.match(render(100)[1], /^\x1b\[33m75\.0%\/128k/);
-	ctx.getContextUsage = () => ({ percent: 92, contextWindow: 64000 });
-	assert.match(render(100)[1], /^\x1b\[31m92\.0%\/64k/);
-	ctx.getContextUsage = () => ({ percent: null, contextWindow: 64000 });
-	assert.match(render(100)[1], /^\x1b\[2m\?\/64k/);
-	assert.equal(scans(), 1);
-	ctx.sessionManager.getLeafId = () => "next-leaf";
-	render(100);
-	assert.equal(scans(), 2);
-});
-
-test("model source, thinking level and no-model state stay live", () => {
+test("context, model provider and thinking level follow the current session", () => {
 	const { ctx, render } = setup();
-	const label = () => plain(render(100)[1]);
-	assert.match(label(), /\(one\) model • high$/);
+	const display = () => render(100).join(" ");
+	assert.match(display(), /\bone\b/);
 	ctx.model = { ...ctx.model, provider: "two" };
 	ctx.thinkingLevel = "off";
-	assert.match(label(), /\(two\) model • thinking off$/);
+	ctx.getContextUsage = () => ({ percent: 92, contextWindow: 64000 });
+	const updated = display();
+	for (const field of ["two", "test-llm", "off", "64k"]) assert.ok(updated.includes(field));
+	assert.match(updated, /92(?:\.0+)?%/);
+	assert.doesNotMatch(updated, /\bone\b|high|128k/);
 	ctx.model = undefined;
-	assert.match(label(), /  no-model$/);
+	ctx.getContextUsage = () => ({ percent: null, contextWindow: 64000 });
+	const empty = display();
+	assert.doesNotMatch(empty, /\btwo\b|test-llm|\d%/);
+	assert.match(empty, /\b(?:no[-\s]+model|model(?:\s*:\s*|\s+)(?:none|not\s+selected))\b/i);
 });

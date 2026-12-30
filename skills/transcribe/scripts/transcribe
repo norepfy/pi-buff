@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable
+from contextlib import contextmanager
 from itertools import combinations
 from pathlib import Path
 
@@ -43,7 +44,7 @@ FEED_TIMEOUT_MARGIN_SECONDS = 30.0
 PROVIDER_COMPLETION_TIMEOUT_SECONDS = 30.0
 MAX_CAPTURED_STDERR_LINES = 200
 MAX_CAPTURED_STDERR_CHARS = 4096
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
 DEFAULT_RETRIES = 5
 DEFAULT_RETRY_BACKOFF_SECONDS = 30.0
 DEFAULT_RETRY_BACKOFF_MAX_SECONDS = 300.0
@@ -163,140 +164,93 @@ def check_output(output: Path, original: dict | None, rendered: bytes | None = N
         return True
     if rendered is not None and current["sha256"] == hashlib.sha256(rendered).hexdigest():
         return False
-    raise TranscriptionError(f"Output modified: {output}. Use --from-scratch to overwrite it.")
+    raise TranscriptionError(
+        f"Output differs: {output}. Keep the checkpoint and choose a new --output, or use --from-scratch to redo and overwrite."
+    )
 
 
-def write_json_atomic(path: Path, payload: dict) -> None:
+@contextmanager
+def staged_file(path: Path, data: bytes):
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    descriptor, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".part", dir=path.parent)
+    temporary = Path(name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2, sort_keys=True)
-            stream.write("\n")
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary_name, path)
-    except BaseException:
-        try:
-            os.unlink(temporary_name)
-        except FileNotFoundError:
-            pass
-        raise
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def write_text_atomic(path: Path, rendered: bytes, original: dict | None, check_source: Callable[[], None]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".part", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(rendered)
-            stream.flush()
-            os.fsync(stream.fileno())
-        # Recheck only after staging. Never replace a file that appeared
-        # during transcription when we were not given a draft to overwrite.
+    with staged_file(path, rendered) as temporary:
         check_source()
         if not check_output(path, original, rendered):
             return
         if original is None:
-            os.link(temporary_name, path)
+            os.link(temporary, path)
         else:
-            os.replace(temporary_name, path)
-    finally:
-        Path(temporary_name).unlink(missing_ok=True)
+            os.replace(temporary, path)
 
 
-def retry_delay(attempt: int, base: float = DEFAULT_RETRY_BACKOFF_SECONDS, maximum: float = DEFAULT_RETRY_BACKOFF_MAX_SECONDS) -> float:
-    if attempt < 0:
-        raise ValueError("attempt must be nonnegative")
-    if base <= 0 or maximum <= 0 or base > maximum:
-        raise ValueError("retry backoff bounds are invalid")
-    return min(base * (2**attempt), maximum)
+def checkpoint_digest(checkpoint: dict) -> str:
+    data = json.dumps(checkpoint, ensure_ascii=False, sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()
 
 
-def plan_payload(plan: list[tuple[int, int]]) -> list[dict[str, int]]:
-    return [{"offset": offset, "end_offset": end_offset} for offset, end_offset in plan]
+def save_checkpoint(path: Path, checkpoint: dict) -> None:
+    payload = dict(checkpoint, checksum=checkpoint_digest(checkpoint))
+    with staged_file(path, json.dumps(payload, ensure_ascii=False).encode()) as temporary:
+        os.replace(temporary, path)
 
 
-def validate_plan(plan: list[tuple[int, int]], total_bytes: int, overlap: int) -> None:
-    if not plan or plan[0][0] != 0 or plan[-1][1] != total_bytes:
-        raise TranscriptionError("Checkpoint plan does not cover the full audio")
-    for index, (offset, end_offset) in enumerate(plan):
-        if offset < 0 or end_offset <= offset or end_offset > total_bytes:
-            raise TranscriptionError(f"Invalid range for checkpoint segment {index + 1}")
-        if index and plan[index - 1][1] - offset != overlap * PCM_BYTES_PER_SECOND:
-            raise TranscriptionError("Checkpoint overlap does not match the current settings")
-
-
-def checkpoint_config(args: argparse.Namespace, ffmpeg: str, provider: Path, libopus: str) -> dict[str, object]:
-    return {
-        "segment_seconds": args.segment_seconds,
-        "overlap_seconds": args.overlap_seconds,
-        "jitter_seconds": args.jitter_seconds,
-        "finish_grace": args.finish_grace,
-        "retries": args.retries,
-        "pace_factor": args.pace_factor,
-        "ffmpeg_timeout": args.ffmpeg_timeout,
-        "retry_backoff_seconds": args.retry_backoff_seconds,
-        "retry_backoff_max_seconds": args.retry_backoff_max_seconds,
-        "timestamps": args.timestamps,
-        "ffmpeg": str(Path(ffmpeg).resolve()),
-        "provider_sha256": sha256_file(provider),
-        "libopus": libopus,
-    }
-
-
-def load_checkpoint(path: Path, source: dict[str, object], config: dict[str, object]) -> dict:
+def load_checkpoint(path: Path, source: str) -> dict:
     try:
         checkpoint = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise TranscriptionError(f"Cannot read checkpoint: {path}: {exc}") from exc
-    if not isinstance(checkpoint, dict):
-        raise TranscriptionError(f"Invalid checkpoint format: {path}")
-    if checkpoint.get("version") != CHECKPOINT_VERSION:
-        raise TranscriptionError(f"Incompatible checkpoint version: {path}")
-    if checkpoint.get("source") != source:
-        raise TranscriptionError(f"Checkpoint source mismatch: {path}. Use --from-scratch to restart.")
-    if checkpoint.get("config") != config:
-        raise TranscriptionError(f"Checkpoint settings mismatch: {path}. Use --from-scratch to restart.")
-    raw_plan = checkpoint.get("plan")
-    if not isinstance(raw_plan, list) or not raw_plan:
-        raise TranscriptionError(f"Missing checkpoint segment plan: {path}")
-    try:
-        plan = [(int(item["offset"]), int(item["end_offset"])) for item in raw_plan]
-    except (TypeError, KeyError, ValueError) as exc:
-        raise TranscriptionError(f"Invalid checkpoint segment plan: {path}") from exc
-    checkpoint["plan"] = plan
-    records = checkpoint.get("segments", [])
-    completed = checkpoint.get("completed_segments")
-    if not isinstance(records, list) or not isinstance(completed, int) or completed != len(records):
-        raise TranscriptionError(f"Invalid completed segments in checkpoint: {path}")
-    if completed > len(plan):
-        raise TranscriptionError(f"Completed segments exceed the checkpoint plan: {path}")
-    for index, record in enumerate(records):
-        if not isinstance(record, dict) or record.get("index") != index + 1:
-            raise TranscriptionError(f"Invalid record for checkpoint segment {index + 1}: {path}")
-        if (record.get("offset"), record.get("end_offset")) != plan[index]:
-            raise TranscriptionError(f"Range mismatch for checkpoint segment {index + 1}: {path}")
-        if not isinstance(record.get("raw_text"), str):
-            raise TranscriptionError(f"Missing original text for checkpoint segment {index + 1}: {path}")
+        if not isinstance(checkpoint, dict) or checkpoint.get("version") != CHECKPOINT_VERSION:
+            raise ValueError("invalid or incompatible checkpoint version")
+        if checkpoint.pop("checksum", None) != checkpoint_digest(checkpoint):
+            raise ValueError("checkpoint checksum mismatch")
+        if checkpoint["source"] != source:
+            raise ValueError("source content changed")
+    except (OSError, ValueError, KeyError) as exc:
+        raise TranscriptionError(f"Cannot resume from {path}: {exc}. Use --from-scratch to restart.") from exc
     return checkpoint
 
 
-def build_transcript(records: list[dict], timestamps: bool, overlap: int) -> str:
+def segment_settings(args: argparse.Namespace, checkpoint: dict | None) -> dict:
+    settings = {}
+    for name, default in (("segment_seconds", 60), ("overlap_seconds", 5), ("jitter_seconds", 5)):
+        value = getattr(args, name)
+        if checkpoint:
+            default = checkpoint["settings"][name]
+            if value is not None and value != default:
+                option = "--" + name.replace("_", "-")
+                raise TranscriptionError(f"Checkpoint uses {option} {default}. Omit {option} to resume or use --from-scratch.")
+        settings[name] = default if value is None else value
+    seconds, jitter = settings["segment_seconds"], settings["jitter_seconds"]
+    if jitter < 0 or seconds - jitter < 10 or seconds + jitter > 300:
+        raise TranscriptionError("Segment lengths including jitter must be between 10 and 300 seconds")
+    if not 0 <= settings["overlap_seconds"] < seconds - jitter:
+        raise TranscriptionError("--overlap-seconds must be nonnegative and shorter than the shortest segment")
+    return settings
+
+
+def build_transcript(plan: list, texts: list[str], timestamps: bool, overlap: int) -> str:
     segments: list[str] = []
     previous_text = ""
-    for record in records:
-        raw_text = record["raw_text"]
+    for (offset, end_offset), raw_text in zip(plan, texts, strict=True):
         text = trim_overlap(previous_text, raw_text) if previous_text and overlap else raw_text
         previous_text = raw_text
         if not text:
             continue
         if timestamps:
-            start = record["offset"] // PCM_BYTES_PER_SECOND
-            end = record["end_offset"] // PCM_BYTES_PER_SECOND
-            segments.append(f"[{format_timestamp(start)} - {format_timestamp(end)}]\n{text}")
-        else:
-            segments.append(text)
+            start = format_timestamp(offset // PCM_BYTES_PER_SECOND)
+            end = format_timestamp(end_offset // PCM_BYTES_PER_SECOND)
+            text = f"[{start} - {end}]\n{text}"
+        segments.append(text)
     return "\n\n".join(segments).strip()
 
 
@@ -527,10 +481,7 @@ def transcribe_segment(
         feed_thread = threading.Thread(target=feed_audio, daemon=True)
         feed_thread.start()
         if feed_timeout is None:
-            feed_timeout = max(
-                FEED_TIMEOUT_MARGIN_SECONDS,
-                len(pcm) / PCM_BYTES_PER_SECOND * pace_factor + FEED_TIMEOUT_MARGIN_SECONDS,
-            )
+            feed_timeout = len(pcm) / PCM_BYTES_PER_SECOND * pace_factor + FEED_TIMEOUT_MARGIN_SECONDS
         feed_deadline = time.monotonic() + feed_timeout
         while feed_thread.is_alive():
             feed_thread.join(timeout=0.1)
@@ -616,12 +567,15 @@ def format_timestamp(seconds: int) -> str:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Upload audio to Doubao IME for cloud transcription only with user consent. Rerun with the same settings to skip completed segments.")
+    parser = argparse.ArgumentParser(
+        allow_abbrev=False,
+        description="Upload audio to Doubao IME only with user consent. Reruns use the saved segment plan and skip completed work.",
+    )
     parser.add_argument("media", type=Path, help="Path to an audio or video file readable by ffmpeg")
     parser.add_argument("--output", type=Path, help="Transcript path (default: .txt next to the input)")
-    parser.add_argument("--segment-seconds", type=int, default=60, help="Seconds per recognition session (default: 60)")
-    parser.add_argument("--overlap-seconds", type=int, default=5, help="Overlap between adjacent segments in seconds (default: 5)")
-    parser.add_argument("--jitter-seconds", type=int, default=5, help="Random segment length variation (default: ±5s; 0 disables)")
+    parser.add_argument("--segment-seconds", type=int, help="Seconds per recognition session (default: 60)")
+    parser.add_argument("--overlap-seconds", type=int, help="Overlap between adjacent segments in seconds (default: 5)")
+    parser.add_argument("--jitter-seconds", type=int, help="Random segment length variation (default: ±5s; 0 disables)")
     parser.add_argument("--finish-grace", type=float, default=9, help="Seconds to wait for final results (default: 9)")
     parser.add_argument("--retries", type=int, default=DEFAULT_RETRIES, help="Retries per failed segment (default: 5)")
     parser.add_argument("--retry-backoff-seconds", type=float, default=DEFAULT_RETRY_BACKOFF_SECONDS, help="Initial retry delay in seconds (default: 30)")
@@ -642,6 +596,66 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def recognize_pending(args, checkpoint: dict, path: Path, check_source: Callable[[], None]) -> None:
+    settings = checkpoint["settings"]
+    ffmpeg = resolve_ffmpeg(args.ffmpeg)
+    report_progress(f"Extracting audio: {args.media}")
+    pcm = extract_pcm(args.media, ffmpeg, timeout=args.ffmpeg_timeout)
+    check_source()
+    digest = hashlib.sha256(pcm).hexdigest()
+    if "plan" in checkpoint and checkpoint["pcm_sha256"] != digest:
+        raise TranscriptionError("Decoded audio differs from the checkpoint. Check the decoder or use --from-scratch.")
+
+    provider = provider_path(args.provider_script, args.refresh_provider)
+    libopus = resolve_libopus(args.libopus)
+    if not libopus:
+        raise TranscriptionError("libopus not found. Specify libopus.so.0 with --libopus.")
+    check_source()
+    if "plan" not in checkpoint:
+        checkpoint["pcm_sha256"] = digest
+        checkpoint["plan"] = plan_segments(
+            len(pcm), settings["segment_seconds"], settings["overlap_seconds"], settings["jitter_seconds"]
+        )
+        save_checkpoint(path, checkpoint)
+        report_progress(f"Checkpoint created: {path}")
+
+    plan, texts = checkpoint["plan"], checkpoint["segments"]
+    total_segments = len(plan)
+    report_progress(f"Audio extracted. {len(texts)}/{total_segments} segments already complete. Sending near real time.")
+    for index, (offset, end_offset) in enumerate(plan[len(texts):], start=len(texts) + 1):
+        chunk = pcm[offset:end_offset]
+        report_progress(f"Transcribing segment {index}/{total_segments} ({format_timestamp(offset // PCM_BYTES_PER_SECOND)})...")
+        delay = args.retry_backoff_seconds
+        for attempt in range(args.retries + 1):
+            check_source()
+            try:
+                text = transcribe_segment(
+                    chunk,
+                    provider,
+                    libopus,
+                    args.finish_grace,
+                    session_timeout=30,
+                    pace_factor=args.pace_factor,
+                )
+                break
+            except ProviderRejection:
+                report_progress(f"Segment {index}/{total_segments} rejected or rate-limited. Paused without retrying.")
+                raise
+            except TranscriptionError as exc:
+                if attempt >= args.retries:
+                    report_progress(f"Segment {index}/{total_segments} failed after {args.retries} retries")
+                    raise
+                report_progress(
+                    f"Segment {index}/{total_segments}, attempt {attempt + 1} failed: {exc}. Retrying in {delay:g}s"
+                )
+                time.sleep(delay)
+                delay = min(2 * delay, args.retry_backoff_max_seconds)
+
+        texts.append(text)
+        save_checkpoint(path, checkpoint)
+        report_progress(f"Segment {index}/{total_segments} complete ({len(text)} characters). Checkpoint saved.")
+
+
 def main() -> int:
     args = parse_args()
 
@@ -659,12 +673,6 @@ def main() -> int:
     try:
         if not args.media.is_file():
             raise TranscriptionError(f"Media file not found: {args.media}")
-        if args.segment_seconds < 10 or args.segment_seconds > 300:
-            raise TranscriptionError("--segment-seconds must be between 10 and 300")
-        if args.jitter_seconds < 0 or args.segment_seconds - args.jitter_seconds < 10 or args.segment_seconds + args.jitter_seconds > 300:
-            raise TranscriptionError("Segment lengths including jitter must be between 10 and 300 seconds")
-        if args.overlap_seconds < 0 or args.overlap_seconds >= args.segment_seconds - args.jitter_seconds:
-            raise TranscriptionError("--overlap-seconds must be nonnegative and shorter than the shortest segment")
         if not 0 < args.finish_grace <= 9:
             raise TranscriptionError("--finish-grace must be greater than 0 and at most 9")
         if args.retries < 0:
@@ -699,119 +707,60 @@ def main() -> int:
             if media_revision() != initial_revision:
                 raise TranscriptionError(f"Source changed during transcription: {args.media}")
 
-        source = file_identity(args.media)
-        ffmpeg = resolve_ffmpeg(args.ffmpeg)
-        provider = provider_path(args.provider_script, args.refresh_provider)
-        libopus = resolve_libopus(args.libopus)
-        if not libopus:
-            raise TranscriptionError("libopus not found. Specify libopus.so.0 with --libopus.")
-        config = checkpoint_config(args, ffmpeg, provider, libopus)
-        checkpoint: dict | None = None
-        if checkpoint_file.exists() and not args.from_scratch:
-            checkpoint = load_checkpoint(checkpoint_file, source, config)
-            completed = checkpoint["completed_segments"]
-            original = checkpoint.get("replace_output")
-            if completed < len(checkpoint["plan"]):
-                check_output(output, original)
-            report_progress(f"Found checkpoint with {completed} completed segments: {checkpoint_file}")
-
-        report_progress(f"Extracting audio: {args.media}")
-        report_progress(f"Segment length: {args.segment_seconds} ± {args.jitter_seconds}s. Doubao IME receives audio near real time.")
-        pcm = extract_pcm(args.media, ffmpeg, timeout=args.ffmpeg_timeout)
+        source = sha256_file(args.media)
         check_source()
-        if checkpoint is None:
-            plan = plan_segments(len(pcm), args.segment_seconds, args.overlap_seconds, args.jitter_seconds)
+        if checkpoint_file.exists() and not args.from_scratch:
+            checkpoint = load_checkpoint(checkpoint_file, source)
+            settings = segment_settings(args, checkpoint)
+            report_progress(f"Reusing {len(checkpoint['segments'])} completed segments from {checkpoint_file}")
+        else:
+            settings = segment_settings(args, None)
             checkpoint = {
                 "version": CHECKPOINT_VERSION,
                 "source": source,
-                "config": config,
-                "plan": plan_payload(plan),
+                "settings": settings,
+                "timestamps": False,
                 "segments": [],
-                "completed_segments": 0,
             }
             if original is not None:
                 checkpoint["replace_output"] = original
-            write_json_atomic(checkpoint_file, checkpoint)
-            report_progress(f"Checkpoint created: {checkpoint_file}")
-        else:
-            plan = checkpoint["plan"]
-        validate_plan(plan, len(pcm), args.overlap_seconds)
-        checkpoint["plan"] = plan_payload(plan)
-        records: list[dict] = checkpoint["segments"]
+
+        if args.timestamps:
+            checkpoint["timestamps"] = True
+        original = checkpoint.get("replace_output")
+        texts = checkpoint["segments"]
+        if "plan" not in checkpoint or len(texts) < len(checkpoint["plan"]):
+            check_output(output, original)
+            recognize_pending(args, checkpoint, checkpoint_file, check_source)
+
+        plan = checkpoint["plan"]
         total_segments = len(plan)
-        report_progress(f"Audio extracted. {total_segments} segments; {len(records)} already complete")
-
-        for index, (offset, end_offset) in enumerate(plan, start=1):
-            if index <= len(records):
-                report_progress(f"Resuming segment {index}/{total_segments} from checkpoint (skipped)")
-                continue
-            chunk = pcm[offset:end_offset]
-            report_progress(f"Transcribing segment {index}/{total_segments} ({format_timestamp(offset // PCM_BYTES_PER_SECOND)})...")
-            text = ""
-            for attempt in range(args.retries + 1):
-                if attempt:
-                    report_progress(f"Segment {index}/{total_segments}, attempt {attempt + 1} (retry)")
-                check_source()
-                try:
-                    text = transcribe_segment(
-                        chunk,
-                        provider,
-                        libopus,
-                        args.finish_grace,
-                        session_timeout=30,
-                        pace_factor=args.pace_factor,
-                    )
-                    break
-                except TranscriptionError as exc:
-                    if isinstance(exc, ProviderRejection):
-                        report_progress(f"Segment {index}/{total_segments} rejected or rate-limited. Paused without retrying.")
-                        raise
-                    if attempt >= args.retries:
-                        report_progress(f"Segment {index}/{total_segments} failed after {args.retries} retries")
-                        raise
-                    delay = retry_delay(attempt, args.retry_backoff_seconds, args.retry_backoff_max_seconds)
-                    report_progress(
-                        f"Segment {index}/{total_segments}, attempt {attempt + 1} failed: {exc}. Retrying in {delay:g}s"
-                    )
-                    time.sleep(delay)
-
-            record = {
-                "index": index,
-                "offset": offset,
-                "end_offset": end_offset,
-                "raw_text": text,
-            }
-            records.append(record)
-            checkpoint["completed_segments"] = index
-            write_json_atomic(checkpoint_file, checkpoint)
-            report_progress(f"Segment {index}/{total_segments} complete ({len(text)} characters). Checkpoint saved.")
-
-        if len(records) != total_segments:
-            raise TranscriptionError("Not all segments completed. No final transcript written.")
-        text = build_transcript(records, args.timestamps, args.overlap_seconds)
+        text = build_transcript(plan, texts, checkpoint["timestamps"], settings["overlap_seconds"])
         if not text:
             raise TranscriptionError("Doubao returned no usable text. Checkpoint retained.")
         rendered = (text + "\n").replace("\n", os.linesep).encode("utf-8")
-        write_text_atomic(output, rendered, original, check_source)
+        check_source()
+        if check_output(output, original, rendered):
+            write_text_atomic(output, rendered, original, check_source)
         if checkpoint.pop("replace_output", None) is not None:
-            write_json_atomic(checkpoint_file, checkpoint)
+            save_checkpoint(checkpoint_file, checkpoint)
 
         elapsed = time.perf_counter() - started
         print(f"Saved: {output}")
-        seconds, millis = divmod(len(pcm) * 1000 // PCM_BYTES_PER_SECOND, 1000)
+        seconds, millis = divmod(plan[-1][1] * 1000 // PCM_BYTES_PER_SECOND, 1000)
         end = format_timestamp(seconds) + (f".{millis:03d}" if millis else "")
-        print(f"Extracted PCM coverage: 00:00:00 - {end} ({len(records)}/{total_segments} segments, approximate times)")
-        for record in records:
-            if not record["raw_text"].strip():
-                print(f"Check segment {record['index']}: no text")
-        if args.overlap_seconds and total_segments > 1:
+        print(f"Extracted PCM coverage: 00:00:00 - {end} ({len(texts)}/{total_segments} segments, approximate times)")
+        for index, raw_text in enumerate(texts, 1):
+            if not raw_text.strip():
+                print(f"Check segment {index}: no text")
+        if settings["overlap_seconds"] and total_segments > 1:
             print("Check segment boundaries for missing or repeated words.")
         print(f"Elapsed: {elapsed:.3f}s")
         return 0
     except KeyboardInterrupt:
         message = "Termination signal received. Provider stopped."
-        if checkpoint_file is not None:
-            report_progress(f"{message}. Checkpoint retained: {checkpoint_file}")
+        if checkpoint_file is not None and checkpoint_file.exists():
+            report_progress(f"{message} Checkpoint retained: {checkpoint_file}")
         print(f"Error: {message}", file=sys.stderr)
         return 130
     except (TranscriptionError, OSError) as exc:

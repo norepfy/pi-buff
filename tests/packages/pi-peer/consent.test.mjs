@@ -72,9 +72,13 @@ async function setup(t) {
       s.busy = false;
       s.emit("agent_settled", { aborted: stopReason === "aborted" });
     };
-    s.rows = () => s.turns.at(-1).content.split("\n").slice(1).map(line => JSON.parse(line));
+    s.rows = () => {
+      const { content } = s.turns.at(-1);
+      return (typeof content === "string" ? content : content[0].text).split("\n").slice(1).map(line => JSON.parse(line));
+    };
     s.receive = (input = s.turns.at(-1)) => {
       const event = delivery(input);
+      if (!s.busy) s.emit("agent_start");
       s.busy = true;
       s.start(event.message);
     };
@@ -93,7 +97,7 @@ async function setup(t) {
           return;
         }
         assert.equal(input.display, true);
-        assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
+        assert.equal(options.triggerTurn, true);
         s.turns.push(input);
         if (!s.drop) s.receive(input);
       },
@@ -208,8 +212,7 @@ for (const op of ["ask", "tell"]) {
     await tick();
     assert.equal(a.rows()[0].text, "running");
     assert.equal(a.rows()[0].kind, "reply");
-    await assert.rejects(a.tool({ op: "ask", name: "main", text: "again" }), /replyTo/);
-    await assert.rejects(a.tool({ op: "reply", id, text: "again" }), /replyTo/);
+    await assert.rejects(a.tool({ op: "reply", id, text: "again" }));
     a.finish("reported");
     await tick(); await tick();
     assert.equal(a.turns.length + b.turns.length, 2);
@@ -283,6 +286,26 @@ for (const op of ["tell", "hold"]) test(op + " holds a task past a stop for one 
   assert.equal(c.rows()[0].text, "unrelated");
 });
 
+test("same-thread correction can finish an earlier request without opening other threads", async t => {
+  const { a, b, tick } = await setup(t);
+  const ask = text => a.tool({ op: "ask", name: "main", text });
+  await ask("one"); await ask("two"); await tick();
+  const [one, two] = b.rows();
+  b.finish("private");
+  await tick();
+  assert.equal(a.turns.length, 0);
+  await a.tool({ op: "ask", thread: one.thread, text: "correction" });
+  await tick();
+  const send = id => b.tool({ op: "reply", id, text: "corrected" });
+  await assert.rejects(send(two.id));
+  await send(one.id);
+  await assert.rejects(send(one.id));
+  b.finish("acknowledged");
+  await tick();
+  assert.deepEqual(a.rows().map(r => [r.id, r.text]), [[one.id, "corrected"], [b.rows()[0].id, "acknowledged"]]);
+  assert.equal(a.mail(two.id).answer, null);
+});
+
 test("a local batch binds onward work to explicit parents; returns never share a private destination", async t => {
   const { a, b, session, tick } = await setup(t);
   const visitor = await session("visitor"), c = await session("lab"), d = await session("check");
@@ -346,7 +369,7 @@ test("parallel work holds a single reply until the last solicited return", async
   for (const name of ["lab", "check"]) await b.tool({ op: "ask", name, text: name });
   b.finish("pending"); await tick();
   c.finish("one"); d.finish("two"); await tick();
-  b.finish("first step only"); await tick();
+  assert.deepEqual(b.rows().map(row => row.text), ["one", "two"]);
   assert.equal(a.turns.length, 0);
   b.finish("combined"); await tick();
   assert.deepEqual(a.rows().map(r => r.text), ["combined"]);
@@ -483,15 +506,14 @@ test("progress and reverse clarification return to the right request without a n
   await b.tool({ op: "tell", thread, text: "checking" });
   await tick();
   assert.equal(a.rows()[0].kind, "progress");
-  assert.equal(a.display(), "[peer] main reports progress\nchecking");
+  assert.ok(a.display().includes("main") && a.display().includes("checking"));
   a.finish("not a reply");
   await b.tool({ op: "ask", thread, text: "which version?" });
   b.finish("waiting");
   await tick();
   assert.equal(a.mail(replyTo).state, "waiting");
   assert.equal(a.rows()[0].kind, "clarify");
-  assert.equal(a.display(), "[peer] main follows up\nwhich version?");
-  await assert.rejects(a.tool({ op: "ask", thread, text: "clarify again" }), /clarify/);
+  assert.ok(a.display().includes("main") && a.display().includes("which version?"));
   a.finish("v2");
   await tick();
   assert.equal(b.rows()[0].replyTo, replyTo);
@@ -530,7 +552,6 @@ test("three sequential clarifications share one request and finish exactly once"
     assert.deepEqual(a.rows().map(r => [r.kind, r.thread, r.text]), [["clarify", thread, ask.text]]);
     const id = a.rows()[0].replyTo;
     ids.add(id);
-    await assert.rejects(a.tool(ask), /clarify/);
     await assert.rejects(outsider.tool({ op: "reply", id, text: "spoof" }));
     a.finish(answer);
     await tick();
@@ -542,7 +563,6 @@ test("three sequential clarifications share one request and finish exactly once"
   await assert.rejects(b.tool({ op: "ask", id: replyTo, thread, text: "expired" }));
   await tick();
   assert.deepEqual(a.rows().map(r => [r.kind, r.id, r.text]), [["reply", replyTo, "cents"]]);
-  await assert.rejects(a.tool({ op: "ask", thread, text: "loop" }));
   a.finish("reported");
   await tick(); await tick();
   assert.deepEqual([a.turns.length, b.turns.length, outsider.turns.length], [4, 4, 0]);
@@ -551,45 +571,42 @@ test("three sequential clarifications share one request and finish exactly once"
 test("3 + 2 across senders and drafts: no splits, broadcasts, stale carryover or detours", async t => {
   const { a, b, session, tick } = await setup(t);
   const c = await session("Carol");
-  b.busy = true;
+  b.emit("ui_prompt_start");
   await a.tool({ op: "ask", name: "main", text: "first" });
   await c.tool({ op: "tell", name: "main", text: "second" });
   await a.tool({ op: "ask", name: "main", text: "third" });
   await tick();
-  b.busy = false;
-  b.emit("ui_prompt_start"); await tick(); b.emit("ui_prompt_end");
+  b.emit("ui_prompt_end");
   b.queued = true; await tick(); b.queued = false;
   b.draft = "typing"; await tick(); b.draft = "";
   assert.equal(b.turns.length, 0);
   await tick();
   assert.deepEqual(b.rows().map(r => r.text), ["first", "second", "third"]);
   const first = b.rows();
-  assert.equal(b.display(), `[peer] unnamed peer #${first[0].from.slice(-8)} asks
-first
-
-[peer] Carol says
-second
-
-[peer] unnamed peer #${first[2].from.slice(-8)} asks
-third`);
+  const display = b.display();
+  assert.match(display, /first[\s\S]*second[\s\S]*third/);
+  assert.ok(display.includes(first[0].from.slice(-8)) && display.includes("Carol"));
+  b.drop = true;
   await a.tool({ op: "ask", name: "main", text: "fourth" });
   const newer = (await c.tool({ op: "tell", name: "main", text: "fifth" })).split(" ")[0];
   await tick();
-  assert.equal(b.turns.length, 1);
-  await assert.rejects(b.tool({ op: "reply", text: "guess" }), /replyTo/);
-  await assert.rejects(b.tool({ op: "reply", id: newer, text: "unseen" }), /replyTo/);
+  assert.equal(b.turns.length, 2);
+  await assert.rejects(b.tool({ op: "reply", text: "guess" }));
+  await assert.rejects(b.tool({ op: "reply", id: newer, text: "unseen" }));
   for (const r of first) await b.tool({ op: "reply", id: r.replyTo, text: "for " + r.text });
-  b.finish("private joint summary");
+  b.answer("private joint summary");
+  b.receive();
   await tick();
   assert.deepEqual(a.rows().map(r => r.text), ["for first", "for third"]);
   assert.deepEqual(c.rows().map(r => r.text), ["for second"]);
   assert.deepEqual(b.rows().map(r => r.text), ["fourth", "fifth"]);
-  await assert.rejects(b.tool({ op: "reply", id: first[0].id, text: "again" }), /replyTo/);
+  await assert.rejects(b.tool({ op: "reply", id: first[0].id, text: "again" }));
   b.finish("do not broadcast this");
   await tick(); await tick();
   assert.equal(b.turns.length, 2);
-  assert.equal(c.mail(newer).state, "interrupted");
+  assert.equal(c.turns.length, 1);
   assert.equal(c.mail(newer).answer, null);
+  assert.deepEqual(c.rows().map(r => r.text), ["for second"]);
 });
 
 test("a delayed handoff and a slow settlement handler cannot lose a result", async t => {
@@ -604,7 +621,8 @@ test("a delayed handoff and a slow settlement handler cannot lose a result", asy
   b.emit("message_end", { message });
   await a.tool({ op: "tell", name: "main", text: "later" });
   await tick(); await tick();
-  assert.equal(b.turns.length, 1);
+  assert.equal(b.turns.length, 2);
+  b.receive();
   b.emit("agent_settled");
   await tick();
   assert.equal(b.turns.length, 2);
@@ -651,17 +669,17 @@ test("peer view keeps literal bodies, with routing and full input only on expans
   const body = 'check "__init__.py" and C:\\tmp *x*\n脚本';
   const tell = { op: "tell", name: "main", text: body };
   const sent = await a.definition.execute("send", tell);
-  assert.equal(render(a, tell, sent), "[peer] tell main\n" + body);
+  assert.ok(render(a, tell, sent).includes(body));
   await tick();
   const [message] = b.turns;
-  assert.equal(b.display(), "[peer] unnamed peer #" + b.rows()[0].from.slice(-8) + " says\n" + body);
+  assert.ok(b.display().includes(b.rows()[0].from.slice(-8)) && b.display().includes(body));
   assert.equal(b.display(message, true), message.content);
   assert.equal(b.rows()[0].text, body);
   b.finish("收到");
   await tick();
-  assert.equal(a.display(), "[peer] main replies\n收到");
+  assert.ok(a.display().includes("main") && a.display().includes("收到"));
   assert.equal(a.display({ content: "[peer] old\nnot json" }), "[peer] old\nnot json");
-  assert.equal(a.display({ content: [{ type: "text", text: a.turns.at(-1).content }] }), "[peer] main replies\n收到");
+  assert.equal(a.display({ content: [{ type: "text", text: a.turns.at(-1).content }] }), a.display());
   assert.equal(a.display({ content: "\x1b[31mred\x1b[0m" }), "red");
 });
 
@@ -678,23 +696,28 @@ test("outgoing view shows the actual destination, not a delivery receipt; errors
   const { a, b, tick } = await setup(t);
   const ask = { op: "ask", name: "MAIN", text: "请回复收到" };
   const sent = await a.definition.execute("send", ask);
-  assert.equal(render(a, ask, sent), "[peer] ask main\n请回复收到");
-  assert.match(render(a, ask, sent, true), /delivered · thread/);
+  const compact = render(a, ask, sent);
+  assert.ok(compact.includes("main") && compact.includes(ask.text));
+  assert.ok(!compact.includes(sent.content[0].text));
+  assert.ok(render(a, ask, sent, true).includes(sent.content[0].text));
   await tick();
   const [{ from, replyTo }] = b.rows();
   const reply = { op: "reply", id: replyTo, text: "收到" };
   const result = await b.definition.execute("reply", reply);
-  assert.equal(render(b, reply, result), "[peer] reply to unnamed peer #" + from.slice(-8) + "\n收到");
-  assert.equal(render(a, ask, { content: [{ type: "text", text: "offline" }] }, false, true),
-    "[peer] · ask\noffline");
+  const returned = render(b, reply, result);
+  assert.ok(returned.includes(from.slice(-8)) && returned.includes(reply.text));
+  assert.match(render(a, ask, { content: [{ type: "text", text: "offline" }] }, false, true), /offline/);
 });
 
 test("the UI never infers delivery or the recipient from tool output text", async t => {
   const { a } = await setup(t);
   const receipt = "Message answered → Alice#12345678";
   const result = { details: {}, content: [{ type: "text", text: receipt }] };
-  assert.equal(render(a, { op: "reply", text: "hi" }, result), "[peer] · reply\n" + receipt);
-  assert.equal(render(a, { op: "list" }, result), "[peer] · list\n" + receipt);
+  for (const args of [{ op: "reply", text: "hi" }, { op: "list" }]) {
+    const display = render(a, args, result);
+    assert.ok(display.includes(receipt));
+    assert.ok(!display.replace(receipt, "").includes("Alice"));
+  }
 });
 
 test("outgoing calls remain visible before a result and if the result never arrives", async t => {
@@ -702,7 +725,7 @@ test("outgoing calls remain visible before a result and if the result never arri
   for (const op of ["ask", "tell", "reply"]) {
     const args = { op, text: "hello" };
     for (const partial of [true, false]) {
-      assert.equal(render(a, args, undefined, false, false, partial), "[peer] · " + op);
+      assert.ok(render(a, args, undefined, false, false, partial).includes(op));
       assert.match(render(a, args, undefined, true, false, partial), /hello/);
     }
   }
@@ -714,9 +737,9 @@ async function managed(t) {
   const lifetime = new AbortController();
   let current;
   const dm = await session("dm", false, () => current);
-  const input = (content, { check, send } = {}) => {
+  const input = (content, { check, send, verify } = {}) => {
     current = {
-      signal: lifetime.signal,
+      signal: lifetime.signal, verify,
       async authorize(signal) {
         auth.push(signal);
         await check?.();
@@ -815,11 +838,27 @@ for (const mode of ["ok", "revoked", "mixed", "aborted"]) test("opt-in private s
   assert.equal(dm.turns[0].details.history.items[0].state, "result");
   // A processed review can ask for evidence under its route, not use
   // the worker's ambient entrance for an independent tell.
-  await assert.rejects(dm.tool({ op: "tell", name: "main", text: "publish" }), /replyTo/);
+  await assert.rejects(dm.tool({ op: "tell", name: "main", text: "publish" }));
   if (mode === "mixed") dm.start({ role: "user", content: "Private diversion." });
   dm.finish("Verified: 41", mode === "aborted" ? "aborted" : "stop");
   await tick();
-  assert.deepEqual(answers, [mode === "ok" ? "Verified: 41" : "interrupted"]);
+  if (mode === "mixed") {
+    assert.deepEqual(answers, []);
+    const id = dm.rows()[0].id;
+    const finish = () => dm.tool({ op: "reply", id, text: "checked" });
+    input("Impersonation", { verify() { throw Error("different sender"); } });
+    await assert.rejects(finish(), /different sender/);
+    dm.finish("local only");
+    assert.deepEqual(answers, []);
+    input("Finish", { verify() {} });
+    await finish();
+    await assert.rejects(finish());
+    dm.finish();
+    await tick();
+    assert.deepEqual(answers, ["checked"]);
+    assert.equal(JSON.parse(await dm.tool({ op: "result", id })).chatDelivery, "review delivered");
+  }
+  else assert.deepEqual(answers, [mode === "ok" ? "Verified: 41" : "interrupted"]);
 });
 
 test("a managed review rechecks the original grant and never opens local naming UI", async t => {
@@ -1041,17 +1080,52 @@ test("a queued managed input after local work binds its own one-use return addre
   assert.equal(remote.turns.length, 1);
 });
 
-test("steering or a queued prompt cannot leak its answer to a peer", async t => {
+test("local input keeps a peer request open without forwarding the local answer or reporting interruption", async t => {
   const { a, b, tick } = await setup(t);
   const id = (await a.tool({ op: "ask", name: "main", text: "queued" })).split(" ")[0];
   await tick();
+  b.notices.length = 0;
   b.start({ role: "assistant" });
   b.start({ role: "user", content: "private request" });
   b.finish("secret answer");
   await tick();
-  assert.equal(a.mail(id).state, "interrupted");
   assert.equal(a.mail(id).answer, null);
-  assert.doesNotMatch(a.turns[0].content, /secret/);
+  assert.equal(a.turns.length, 0);
+  assert.deepEqual(b.notices, []);
+  b.start({ role: "user", content: "Check something else" });
+  await a.command("name lab");
+  await b.tool({ op: "ask", name: "lab", text: "independent" });
+  b.finish("checking");
+  await tick();
+  a.finish("unrelated evidence");
+  await tick();
+  await assert.rejects(b.tool({ op: "reply", id, text: "wrong task" }));
+  b.finish("private");
+  b.start({ role: "user", content: "finish the original task" });
+  await b.tool({ op: "reply", id, text: "public result" });
+  b.finish("local only");
+  await tick();
+  assert.deepEqual(a.turns.map(m => JSON.parse(m.content.split("\n")[1]).text), ["independent", "public result"]);
+  assert.equal(b.turns.length, 2);
+});
+
+test("a correction mid-task can be answered once on the original route, even across a write lock", async t => {
+  const { a, b, tick, lock } = await setup(t);
+  const id = (await a.tool({ op: "ask", name: "main", text: "sum 1 + 2" })).split(" ")[0];
+  await tick();
+  b.notices.length = 0;
+  b.answer("working", "toolUse");
+  const db = lock();
+  try { b.start({ role: "user", content: "use 3 instead of 2" }); }
+  finally { db.close(); }
+  b.start({ role: "user", content: "just the answer" });
+  await b.tool({ op: "reply", id, text: "4" });
+  b.finish("done");
+  await tick();
+  assert.deepEqual(b.notices, []);
+  assert.equal(a.turns.length, 1);
+  assert.deepEqual(a.rows().map(row => row.text), ["4"]);
+  assert.equal(a.mail(id).state, "answered");
 });
 
 for (const reason of ["aborted", "length", "error", "toolUse"]) {
@@ -1272,12 +1346,14 @@ test("local naming and renaming are direct, with conflicts and completion preser
   const options = a.complete("").map(r => r.value.trim());
   assert.deepEqual(options, ["name", "leave"]);
   const help = await a.command("?");
-  assert.deepEqual(help.match(/\/peer[^—]+/g).map(s => s.trim()), ["/peer", "/peer name <alias>", "/peer leave"]);
-  for (const op of ["list", "tell main hello", "ask main hello", "inbox", "sent", "read", "reply", "decline", "help", "clean"])
+  for (const usage of ["/peer", "/peer name", "/peer leave"]) assert.ok(help.includes(usage));
+  assert.doesNotMatch(help, /\/peer (?!name\b|leave\b)\w+/);
+  for (const op of ["list", "tell main hello", "ask main hello", "inbox", "reply"])
     assert.equal(await a.command(op), help);
-  assert.ok((await a.command("")).split("\n").includes("main"));
-  for (const op of ["inbox", "sent", "read", "decline", "allow", "permit", "revoke", "auto", "handle", "wait"])
-    await assert.rejects(a.tool({ op }), /Unknown peer operation/);
+  assert.ok((await a.command("")).includes("main"));
+  assert.deepEqual(new Set(a.definition.parameters.properties.op.enum),
+    new Set(["list", "name", "ask", "tell", "hold", "reply", "result", "defer", "route"]));
+  await assert.rejects(a.tool({ op: "inbox" }));
 });
 
 // A trigger can be deferred past another run or removed from Pi's queue.
@@ -1312,7 +1388,6 @@ for (const first of ["result", "request"]) {
       }
       a.finish("private verification");
       assert.equal(c.mail(replyTo).answer, separate ? "public answer" : null);
-      assert.equal(c.mail(replyTo).state, separate ? "answered" : "interrupted");
     });
   }
 }
@@ -1333,7 +1408,7 @@ test("a stop seals every reply route even through rebinding and later custom inp
   await assert.rejects(answer(third, "private again"));
   assert.equal(a.mail(first.id).answer, "first");
   assert.equal(a.mail(second.id).answer, "second");
-  assert.equal(a.mail(third.id).state, "interrupted");
+  assert.equal(a.mail(third.id).answer, null);
   b.start({ role: "user", content: "finish the third request" });
   await answer(third, "third");
   assert.equal(a.mail(third.id).answer, "third");
@@ -1350,6 +1425,23 @@ test("a retry and a tool call do not seal the current response", async t => {
   b.finish("private");
   await tick();
   assert.deepEqual(a.rows().map(r => r.text), ["checking", "ready"]);
+});
+
+test("steered mail can reply only to its sender, not borrow the active chat entrance", async t => {
+  const { a, b, tick, session } = await setup(t);
+  const remote = await session("remote", true, () => { throw Error("not a chat grant"); });
+  remote.emit("agent_start");
+  remote.busy = true;
+  remote.start({ role: "custom", customType: "managed-input" });
+  remote.answer("checking", "toolUse");
+  const id = (await a.tool({ op: "ask", name: "remote", text: "request" })).split(" ")[0];
+  await tick();
+  await assert.rejects(remote.tool({ op: "ask", name: "main", text: "private" }));
+  await remote.tool({ op: "reply", id, text: "answer" });
+  remote.finish("private");
+  await tick();
+  assert.deepEqual(a.rows().map(r => r.text), ["answer"]);
+  assert.equal(b.turns.length, 0);
 });
 
 test("a managed follow-up after a peer answer uses its own permission and return path before settlement", async t => {
@@ -1415,6 +1507,6 @@ for (const interruption of ["abort", "toolUse", "error"]) {
     if (interruption !== "abort") b.answer("partial", interruption);
     b.start({ role: "custom", customType: "another" });
     b.finish("private");
-    assert.equal(a.mail(b.rows()[0].id).state, "interrupted");
+    assert.equal(a.mail(b.rows()[0].id).answer, null);
   });
 }

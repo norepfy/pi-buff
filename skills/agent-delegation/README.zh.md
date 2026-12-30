@@ -21,6 +21,7 @@
 - 在 Herdr 中，只有根会话能登记跨 Harness 授权。仅本次任务可用时，在每次获准的直接 `run` 或 `ask` 上用 `--authorized once`，不向子会话授予可复用权限。会话授权用 `--authorized session` 在首次直接派发时登记，或预先用 `grant --kind claude` 登记。会话授权覆盖整条委派链，唤醒和追问后仍有效，直至撤销。
 - **升级注意：** 不再读取项目或全局的 `agent-delegation.json`。旧文件不再授权，也不再限制模型。模型和用途要求由代理遵守，脚本不强制执行模型白名单或费用上限。
 - 限定在当前工作区（Herdr 的 `parent.workspace_id`）。勿注入编辑器、代点确认或重发状态不明任务，请在同一父会话与目录查 `pending`。
+- agy 和 Codex 仅在本次启动时信任任务目录，不授予委派权限，也不修改已保存的信任设置。
 - Herdr 专用标签页随代理进程退出而关闭，不退回交互式 shell。Pi 按条读取当前任务的原生记录（单条上限 16 MiB，回复正文上限 8 MiB），不限制整轮累计大小。
 - 任务结束并关闭标签页时，不保留执行窗口中未发送的文字。
 - 如果子任务留下了 Herdr 窗格，只有在确认旧进程和进程组都已退出后，才把同一终端里另开的全新会话视为独立会话。它不继承原授权。恢复原子会话仍受原委派链约束；无法核实归属时，不允许自行授权。
@@ -75,17 +76,17 @@ flowchart LR
 <details>
 <summary>常用命令</summary>
 
-涉及回执的命令须在同一父窗格与工作目录中执行：
+使用原父会话。每轮在发起该轮的目录里列出和查收回执：
 
 - `"$DELEGATE" --help` — 查看用法。用 `run` 或 `batch` 的 `--model ID` 选模；Pi 须使用 `pi --no-extensions --list-models` 中的完整 `provider/id`。
 - `"$DELEGATE" run [--label TITLE] --task TEXT` — 派发单个任务（默认有界同步；`--async` 确认提交即返回；亦支持 `--keep`、`--thinking`）。
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务（`--async`）。
-- `"$DELEGATE" steer RECEIPT --task "补充要求"` — 给**运行中的** Pi、Claude、agy、Codex 或 OpenCode 追加消息，不另开任务。仍用原回执查收最终回复；`queued` 不等于已送达。绝不重发。跨 Harness 时使用现有授权，或再次传 `--authorized once`。任务已结束则先查收，再在支持的 Harness 上用 `ask`。详见[运行中的消息](#messages-during-a-run)。
+- `"$DELEGATE" steer RECEIPT --task "补充要求"` — 给**运行中的** Pi、Claude、agy、Codex 或 OpenCode 追加消息，不另开任务。仍用原回执查收最终回复；`queued` 不等于已送达。绝不重发。跨 Harness 时使用现有授权，或再次传 `--authorized once`。任务结束后，可直接在支持的 Harness 上用 `ask`。详见[运行中的消息](#messages-during-a-run)。
 - `"$DELEGATE" status` — 只读查看当前父会话、目录和工作区的待查收或保留任务。区分任务状态、回收结果（`cleanup`）和当前窗格（`resource`）；`gone` 表示已不在该工作区。不会查收、重发或关闭任务。
 - `"$DELEGATE" pending` — 核查状态不明或待查收的任务。在同一终端服务、原工作目录中用原会话文件恢复 Pi，换窗格也能查收。`already_collected` 表示已归档的回执已查收，应核对原结果，不以通知为准。
-- `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收保留 `--keep` 的 Pi 会话时仍需传 `--keep`。
+- `"$DELEGATE" collect [--async] RECEIPT...` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收不会关闭保留的窗口。
 - `"$DELEGATE" wait RECEIPT...` — *（仅用于宿主后台任务）* 等待全部回执结算，不消费、不受原前台预算影响；提示后仍需 `collect --async` 核实。
-- `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
+- `"$DELEGATE" ask [--async] [--keep] RECEIPT --task TEXT` — 本轮结束即可追问同一 Pi、Claude 或 agy 会话，无需先查收。
 - `"$DELEGATE" cancel RECEIPT` — 取消单个运行中的任务并关闭其窗格（包括 `--keep`）。成功返回 `cancelled`，从 `pending` 移除且不再唤醒；不回滚已做的修改，也不递归取消下游委派。任务已完成时请用 `collect` 查收。你向 Pi 执行者输入过消息，或切到过其他执行者的窗格后，拒绝取消。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
 - `"$DELEGATE" grant --kind NAME` — 预登记用户授权，不启动模型（仅 Herdr 根会话）。
@@ -116,9 +117,8 @@ Tern 仅支持 Pi。在非 Pi 窗口中，`steer` 可能将你未发送的文字
 
 **续接原会话**
 - Herdr 支持 Pi、Claude 和 agy，Tern 支持 Pi。无需再填 Harness、模型或会话 ID。每轮返回新回执，下一轮用新回执；独立复审用 `run`。
-- Claude 和 agy 仅支持自动回收的会话，不支持通过 `ask` 追问 `--keep` 窗口。续接会复查当前授权，并沿用记录中的模型。回执已用、会话被接手或无法核实时不会改派。送达不明时不要重发。
-- 在原父会话、原工作目录中使用最新回执执行 `"$DELEGATE" ask RECEIPT --task TEXT`。自动回收后 24 小时内可重新打开原会话上下文——恢复的是上下文，不是运行中的进程。该期限不影响未查收的回复。
-- 异步回复须先执行 `"$DELEGATE" collect`，再追问或关闭。
+- `ask` 复核当前授权，在子任务原工作目录续接原会话。`--keep` 或用户补充后保留的窗口仍会保留。自动回收后，只要能可靠恢复原会话即可续接，不保证恢复进程内状态。
+- 父会话换目录后仍可追问。每张回执只能续接一次，未读原文仍可分轮查收。用 `close` 关闭保留的 Pi 前须先查收末轮回复。会话已变化、被接管或回执已用时不会重派。送达不明时不要重发。
 - `pendingChildren` 非零表示子 Pi 还有下游结果待收，可让它回到原派发目录继续查收，无需重派任务。
 - 续接会核对会话记录和当前终端可见的占用信息。Tern 只能识别启动命令中包含原会话路径或 ID 的占用；在其他终端、已有 Shell 或 Pi 内手动恢复后，请勿同时委派续接。
 - 升级前请先收齐未查收的回复，并结束驻留会话。

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { citedFields } from "./cited-fields.mjs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import register from "../../../packages/pi-compact/extensions/index.ts";
 import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
@@ -9,7 +10,7 @@ const text = text => ({type:"text", text});
 
 function action(sm, name, id, args, result) {
   sm.appendMessage({role:"assistant",stopReason:"toolUse",content:[{type:"toolCall",name,id,arguments:args}]});
-  sm.appendMessage({role:"toolResult",toolName:name,toolCallId:id,isError:false,content:[text(result)]});
+  return sm.appendMessage({role:"toolResult",toolName:name,toolCallId:id,isError:false,content:[text(result)]});
 }
 
 test("External requests retain the whole correction on automatic cut and reload; other custom messages stay untrusted",async()=>{
@@ -81,15 +82,20 @@ function multi(length,count,size) {
   const ids=Array.from({length:count},(_,i)=>"R-"+(1001+i));
   const spec=("Verify "+ids.join(", ")+". "+data).slice(0,length);
   sm.appendMessage({role:"user",content:spec});
-  ids.forEach((ref,i)=>action(sm,"settle","pay"+i,{ref},"OK TX-"+i+" "+data.slice(0,size)));
+  const receipts=ids.map((ref,i)=>action(sm,"settle","pay"+i,{ref},"OK TX-"+i+" "+data.slice(0,size)));
   sm.appendMessage({role:"assistant",stopReason:"stop",content:[text("Reported. "+data.slice(0,800)+"Pending.")]});
   sm.appendMessage({role:"user",content:"继续"});
   const branch=sm.getBranch(), summary=checkpoint(branch,branch.length,11000);
   const key=[length,count,size].join("/");
   assert.ok(summary.length<=11000 && summary.includes(spec),"missing goal: "+key);
   for (const part of ["Reported.","Pending.","继续"]) assert.ok(summary.includes(part),key+" "+part);
-  ids.forEach((ref,i)=>assert.ok(summary.split("\n").some(l=>l.includes("call=pay"+i) &&
-    l.includes(ref) && l.includes("OK TX-"+i)),key+" "+ref));
+  const records=citedFields(summary,new Set(receipts));
+  receipts.forEach((id,i)=>{
+    const fields=records.get(id) ?? [];
+    assert.deepEqual(fields.filter(t=>ids.includes(t)),[ids[i]],key+" "+id);
+    assert.deepEqual(fields.filter(t=>t.startsWith("TX-")),["TX-"+i],key+" "+id);
+    assert.ok(fields.includes("pay"+i) && fields.includes("OK"),key+" "+id);
+  });
 }
 
 test("six long matched results plus 继续 cannot hide a 9k specification",()=>multi(9000,6,500));

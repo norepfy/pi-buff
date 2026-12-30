@@ -12,7 +12,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from test_agent_link import ROOT, SCRIPT, module
+from quick_tunnel import simulate
+from test_agent_link import ROOT, SCRIPT, cleanup_receivers, module
 
 
 class Model(BaseHTTPRequestHandler):
@@ -34,16 +35,23 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         # Model the normal skill flow: a tool call, then a reply using its verified invitation.
         response, finish = {"role": "assistant", "content": "ok"}, "stop"
+        command = None
+        opened = getattr(self.server, "opened", {})
         if self.server.open_command and len(self.server.prompts) == 1:
-            call = {"name": "bash", "arguments": json.dumps({"command": self.server.open_command})}
-            response = {"role": "assistant", "tool_calls": [
-                {"index": 0, "id": "call_open", "type": "function", "function": call}]}
-            finish = "tool_calls"
-        elif self.server.open_command and len(self.server.prompts) == 2:
+            command = self.server.open_command
+        elif self.server.open_command and body["messages"][-1]["role"] == "tool":
             # Pi appends an exit-code note when the host reports a missing prerequisite.
             result, _ = json.JSONDecoder().raw_decode(body["messages"][-1]["content"])
             self.server.opened = result
-            response["content"] = result.get("message") or result["error"]
+            response["content"] = result.get("message") or result.get("error") or result["start_id"]
+        elif (opened.get("status") == "starting" and opened["start_id"] in self.server.prompts[-1]
+              and any(kind in self.server.prompts[-1] for kind in ("link_ready", "link_failed"))):
+            command = shlex.join([str(SCRIPT), "status", opened["start_id"]])
+        if command:
+            call = {"name": "bash", "arguments": json.dumps({"command": command})}
+            response = {"role": "assistant", "tool_calls": [
+                {"index": 0, "id": f"call_{len(self.server.prompts)}", "type": "function", "function": call}]}
+            finish = "tool_calls"
         for delta, reason in [(response, None), ({}, finish)]:
             chunk = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "test",
                      "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
@@ -491,29 +499,46 @@ class PiTests(unittest.TestCase):
         live = os.getenv("AGENT_LINK_LIVE_TEST") == "1"
         if live:
             self.env.pop("AGENT_LINK_CLOUDFLARED")
+        self.check_link_start([str(SCRIPT), "receive", "--detach"] + ([] if live else ["--local"]), live=live)
+
+    def test_delayed_start_wakes_for_verified_invitation_then_file(self):
+        self.check_link_start([*simulate(self.env, "recover"), "receive", "--detach"], simulated=True)
+
+    def check_link_start(self, command, *, live=False, simulated=False):
         self.install_skill()
         self.package("install", "--local")
         self.start_model()
-        self.model.open_command = 'XDG_CACHE_HOME="$PWD/cache" ' + shlex.join(
-            [str(SCRIPT), "receive", "--detach"] + ([] if live else ["--local"]))
+        self.model.open_command = 'XDG_CACHE_HOME="$PWD/cache" ' + shlex.join(command)
         send, until = self.rpc(self.project, "--model", "mock/test", "--tools", "read,bash")
         try:
             send("get_commands")
             commands = until("response")["data"]["commands"]
             link_skill, = [c for c in commands if c["name"] == "skill:agent-link"]
             self.assertNotEqual(link_skill["sourceInfo"]["origin"], "package")
-            self.assertIn("link start", link_skill["description"])
             send("get_state")
             self.env["PI_SESSION_ID"] = until("response")["data"]["sessionId"]
             send("prompt", message="link start")
-            result = until("agent_end", 140 if live else 15)
+            result = until("agent_end", 20)
             self.assertIn("link start", self.model.prompts[0])
+            pending = self.model.opened.get("status") == "starting"
+            if simulated:
+                self.assertTrue(pending)
+                (Path(self.env["HOME"]) / "published").touch()
+            if pending:
+                start_id = self.model.opened["start_id"]
+                self.assertNotIn("link", self.model.opened)
+                self.assertNotIn("token", self.model.opened)
+                result = until("agent_end", 33 * 60 if live else 20)
+                self.assertIn(start_id, self.model.prompts[2])
+                self.assertTrue(self.model.opened.get("active"), self.model.opened.get("error"))
+                self.assertIn("link_ready", self.model.prompts[2])
             state = self.cli("status")
-            self.assertTrue(state["active"])
+            self.assertTrue(state["active"], state.get("error"))
             self.assertEqual(self.model.opened["notifications"]["listener"], "active")
             self.assertEqual(result["messages"][-1]["content"][0]["text"], state["message"])
             # No further user prompt. A guest uploads only a file, via HTTP.
-            req = module.client_request(state["link"] + "/file?name=private.png", method="PUT", data=b"sample")
+            link = f"http://127.0.0.1:{state['port']}/{state['token']}" if simulated else state["link"]
+            req = module.client_request(link + "/file?name=private.png", method="PUT", data=b"sample")
             with module.open_http(req, 20) as resp:
                 self.assertEqual(resp.status, 200)
             until("agent_end", 15)
@@ -521,14 +546,13 @@ class PiTests(unittest.TestCase):
             send("get_messages")
             messages = until("response")["data"]["messages"]
             self.assertFalse(any(m.get("customType") == "wake" for m in messages))
-            self.assertEqual(len(self.model.prompts), 3)
+            self.assertEqual(len(self.model.prompts), 5 if pending else 3)
             receipt = self.model.prompts[-1]
+            self.assertNotIn("link_ready", receipt)
             self.assertIn("agent-link:", receipt)
             self.assertIn("file(s)", receipt)
             self.assertNotIn("private.png", receipt)
             self.assertNotIn(state["token"], receipt)
             self.assertFalse(list(Path(self.env["XDG_CACHE_HOME"], "pi-wake/inbox").glob("*/*.json")))
         finally:
-            for path in Path(self.env["AGENT_LINK_STATE_DIR"]).glob("*.json"):
-                if json.loads(path.read_text()).get("active"):
-                    self.cli("close", path.stem)
+            cleanup_receivers(self.env)

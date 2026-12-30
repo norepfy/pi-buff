@@ -121,7 +121,7 @@ export async function failedTurnEnd(path: string, anchor: string, requirePrompt 
 }
 
 function answer(rows: Iterable<any>, expected: string, model?: string) {
-  let inputs = 0;
+  const inputs: string[] = [];
   let started = false, previous: string | undefined;
   let result: string | { failure: string } | undefined;
   let retry: string | undefined;
@@ -133,7 +133,8 @@ function answer(rows: Iterable<any>, expected: string, model?: string) {
     // Input from the user or the dispatcher adds to the task, even after a
     // provisional stop or Esc. Only a later complete answer counts.
     if (started && type === 'message' && message.role === 'user') {
-      inputs++;
+      const { content } = message;
+      inputs.push(typeof content === 'string' ? content : content.filter(p => p.type === 'text').map(p => p.text).join(''));
       result = retry = undefined;
       continue;
     }

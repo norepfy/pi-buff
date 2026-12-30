@@ -8,7 +8,7 @@ const session = 'e34b9db2-c77e-433e-aac8-14816259f256';
 const task = '再看看';
 const rows = (...items: object[]) => items.map(r => JSON.stringify(r) + '\n').join('');
 
-test('native continuation requires both ACK and final cleanup; expiration never hides uncollected replies', async t => {
+test('only the same parent can resume a finished turn; collection and elapsed time are independent', async t => {
   const home = mkdtempSync(join(tmpdir(), 'hd-resume-'));
   const old = process.env.HOME;
   process.env.HOME = home;
@@ -18,7 +18,7 @@ test('native continuation requires both ACK and final cleanup; expiration never 
     rmSync(home, { recursive: true, force: true });
   });
   const { digest, parentState } = await import('../../../skills/agent-delegation/scripts/state.mts');
-  const { acknowledge, bindParent, archiveDelivered, recovered, lifetime } =
+  const { acknowledge, bindParent, archiveDelivered, recovered } =
     await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
   const { continuation } = await import('../../../skills/agent-delegation/scripts/native.mts');
   const file = join(home, 'root.jsonl');
@@ -34,27 +34,29 @@ test('native continuation requires both ACK and final cleanup; expiration never 
   const state = parentState('pane', 'owner');
   const path = join(process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects',
     process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), session + '.jsonl');
-  for (const order of ['ack', 'cleanup', 'expired']) {
+  for (const order of ['ack', 'cleanup', 'kept']) {
     const receipt = 'native.claude.' + digest(order).slice(0, 32);
     const key = digest(receipt);
     const prior = () => continuation(state, receipt, 'claude');
-    const saved = { receipt, kind: 'claude', target: { pane: 'child' }, proof: { path, session } };
+    const saved = { receipt, cwd: process.cwd(), kind: 'claude', target: { pane: 'child' }, proof: { path, session } };
     state.write(key, { ...saved, cleanup: 'pending' });
     if (order === 'ack') {
       acknowledge(receipt, true);
       assert.throws(prior, /not_resumable/);
     }
-    state.write(key, { ...saved, cleanup: 'closed', closedAt: Date.now() - (order === 'expired' ? lifetime : 0),
+    state.write(key, { ...saved, cleanup: order === 'kept' ? 'kept' : 'closed', live: { pid: 1234 },
       resume: { bytes: 1, hash: digest('x'), after: 'tail', model: 'actual-model' } });
     archiveDelivered(key);
     if (order !== 'ack') {
-      assert.throws(prior, /reply_uncollected/);
+      assert.equal(prior().model, 'actual-model');
       assert.equal(recovered(assert.fail)[0].receipt, receipt);
       acknowledge(receipt, true);
     }
     assert.deepEqual(recovered(assert.fail), []);
-    if (order === 'expired') assert.throws(prior, /receipt_expired/);
-    else assert.equal(prior().model, 'actual-model');
+    state.prune(Date.now() + 30 * 86400000);
+    assert.equal(prior().model, 'actual-model');
+    assert.equal(parentState('other', 'owner').previous(key), undefined);
+    assert.equal(parentState('pane', 'another').previous(key), undefined);
     for (const kind of ['codex', 'opencode']) assert.throws(() => continuation(state, receipt, kind), /not_resumable/);
     state.remove(key);
     assert.throws(prior, /receipt_unavailable/);

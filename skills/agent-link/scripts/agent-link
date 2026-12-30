@@ -35,9 +35,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CHUNK_SIZE = 8 * 1024 * 1024  # Cloudflare caps request bodies at 100 MB
-MAX_FILE_GIB = 50
-MAX_FILE = MAX_FILE_GIB * 1024**3
-FILE_LIMIT_ERROR = f"file exceeds the {MAX_FILE_GIB} GiB per-file limit"
 MAX_MESSAGE_BYTES = 200 * 1024
 MAX_MESSAGES = 10000
 STAGING_TTL = 7 * 24 * 3600
@@ -45,6 +42,8 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 COPY_BUF = 1024 * 1024
 FID_RE = re.compile(r"[A-Za-z0-9_-]{1,160}")
 TOKEN_RE = re.compile(r"[A-Za-z0-9]{24}")
+DETACH_GRACE = 5
+VERIFY_TIMEOUT = 30 * 60
 CLIENT_RETRIES = 6
 CHUNK_TIMEOUT = 300.0
 RETRY_HTTP = {408, 429, 500, 502, 503, 504, 524, 530}
@@ -191,9 +190,10 @@ def receipt_inbox(session: str) -> Path | None:
     return root / "inbox" / session
 
 
-def notifications(box: dict) -> dict:
+def notifications(box: dict, channel: str | None = None) -> dict:
     # A detached inbox can outlive the listener. Check the calling Pi session, not the server.
-    session, channel = box["receipt_session"], box["token"][:8]
+    session = box["receipt_session"]
+    channel = channel or box["token"][:8]
     inbox = receipt_inbox(session)
     active = inbox and session == os.environ.get("PI_SESSION_ID") == os.environ.get("PI_WAKE_ACTIVE_SESSION")
     queued = sum(1 for _ in inbox.glob(f"{channel}-*.json")) if inbox else 0
@@ -201,15 +201,19 @@ def notifications(box: dict) -> dict:
 
 
 def queue_receipt(token: str, kind: str, count: int, seq: int) -> None:
+    publish_receipt(token[:8], kind, count, seq)
+
+
+def publish_receipt(channel: str, kind: str, count: int, seq: int) -> None:
     """Session-local wake-up signal. Never put peer data or the link credential here."""
     inbox = receipt_inbox(receipt_session())
     if inbox is None:
         return
-    receipt = {"source": "agent-link", "channel": token[:8], "kind": kind,
+    receipt = {"source": "agent-link", "channel": channel, "kind": kind,
                "count": count, "next": seq, "time": int(time.time())}
     try:
         inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = inbox / f"{token[:8]}-{seq}.json"
+        path = inbox / f"{channel}-{seq}.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(receipt), encoding="utf-8")
         tmp.replace(path)
@@ -268,6 +272,8 @@ class Session:
         self.parallel = parallel
         self.state_file = state_file
         self.process_birth = secrets.token_hex(16)
+        self.background = False
+        self.previous_link = None
         self.note = note or ""
         self.mode = mode
         self.port: int | None = None
@@ -339,6 +345,7 @@ class Session:
 
     def hydrate(self, data: dict) -> None:
         """Restore a stopped session from its persisted state file."""
+        self.previous_link = data.get("link")
         self.note = data["note"]
         self.messages = list(data["messages"])
         self.incoming_seq = data["incoming_seq"]
@@ -379,7 +386,9 @@ class Session:
             "status": self.status,
             "active": active,
             "peer_seen": self.peer_seen,
-            "link": self.link,
+            "link": self.link if self.message else None,
+            "background": self.background,
+            **({"link_changed": self.link != self.previous_link} if self.previous_link and self.message else {}),
             "message": self.message,
             "note": self.note,
             "token": self.token,
@@ -569,7 +578,6 @@ Link: {base}
 Expires: {expire}
 Idle timeout: {idle}
 Total upload limit: {limit}
-Per-file limit: {MAX_FILE_GIB} GiB
 
 This link is deposit-only: you can send messages and upload files to its owner.
 Reading, listing, downloading, and closing are not available on this link.
@@ -592,7 +600,7 @@ URL-encode `name`; optional `&sha=HEX_SHA256`. Returns `{{"ok":true}}`.
 ## Upload large or resumable files
 Split large files into chunk requests, not separate files.
 
-1. Begin — returns `chunkSize` ({CHUNK_SIZE} bytes), `parallel`, `maxFileBytes`,
+1. Begin — returns `chunkSize` ({CHUNK_SIZE} bytes), `parallel`,
    and `maxBytes` (null = unlimited):
     curl -fsS -X POST '{base}/begin' --json '{{}}'
 
@@ -719,7 +727,6 @@ def make_handler(state: Session):
                     "expires_at": state.expires_at,
                     "idle_hours": state.idle_hours,
                     "max_bytes": state.max_bytes,
-                    "max_file_bytes": MAX_FILE,
                     "chunk_size": CHUNK_SIZE,
                     "instructions": instructions,
                 }
@@ -781,7 +788,6 @@ def make_handler(state: Session):
                     "chunkSize": CHUNK_SIZE,
                     "parallel": state.parallel,
                     "maxBytes": state.max_bytes,
-                    "maxFileBytes": MAX_FILE,
                     "expiresAt": state.expires_at,
                 }
             log(f"upload session started by {self.who()}")
@@ -830,8 +836,6 @@ def make_handler(state: Session):
                 return self.json(400, {"error": "bad request"}, close=True)
             if length < 0:
                 return self.json(400, {"error": "missing or invalid Content-Length"}, close=True)
-            if length > MAX_FILE:
-                return self.json(413, {"error": FILE_LIMIT_ERROR}, close=True)
             if want_sha is not None and not HEX64.fullmatch(want_sha):
                 return self.json(400, {"error": "bad checksum"}, close=True)
             with state.lock:
@@ -917,8 +921,6 @@ def make_handler(state: Session):
                 return self.json(400, {"error": "bad request"}, close=True)
             if want_sha is not None and not HEX64.fullmatch(want_sha):
                 return self.json(400, {"error": "bad checksum"}, close=True)
-            if size > MAX_FILE:
-                return self.json(413, {"error": FILE_LIMIT_ERROR}, close=True)
             nchunks = max(1, -(-size // CHUNK_SIZE))
             offset = index * CHUNK_SIZE
             if (
@@ -943,8 +945,6 @@ def make_handler(state: Session):
                     state.out_dir.mkdir(parents=True, exist_ok=True)
                     state.staging.mkdir(parents=True, exist_ok=True)
                     part, meta = state.staging / f"{fid}.part", state.staging / f"{fid}.json"
-                    with open(part, "wb") as fh:
-                        fh.truncate(size)  # sparse file; chunks fill it in any order
                     f = {
                         "name": name,
                         "part": part,
@@ -957,8 +957,10 @@ def make_handler(state: Session):
                         "sender": sender,
                     }
                     try:
+                        with open(part, "wb") as fh:
+                            fh.truncate(size)  # sparse file; chunks fill it in any order
                         save_meta(f)
-                    except OSError as exc:
+                    except (OSError, OverflowError) as exc:
                         part.unlink(missing_ok=True)
                         log(f"cannot start upload: {exc}")
                         return self.json(500, {"error": "cannot create checkpoint"}, close=True)
@@ -1026,8 +1028,6 @@ def make_handler(state: Session):
                     return self.json(409, {"error": "incomplete", "fids": missing})
                 if any(k in state.finishing or f["busy"] for k, f in pending.items()):
                     return self.json(409, {"error": "upload still in progress"})
-                if any(f["size"] > MAX_FILE for f in pending.values()):
-                    return self.json(413, {"error": FILE_LIMIT_ERROR})
                 for k, sha in expected.items():
                     if k in state.completed and sha != state.completed[k]["sha256"]:
                         return self.json(422, {"error": "checksum mismatch", "fid": k})
@@ -1112,17 +1112,17 @@ def find_cloudflared() -> str:
     )
 
 
-def start_tunnel(port: int) -> tuple[subprocess.Popen, str]:
+def start_tunnel(port: int, check=None) -> tuple[subprocess.Popen, str]:
     # Isolate Quick Tunnels from any existing cloudflared ingress rules.
     with tempfile.NamedTemporaryFile(suffix=".yml") as config:
         config.write(b"{}\n")
         config.flush()
         cmd = [find_cloudflared(), "tunnel", "--config", config.name,
                "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"]
-        return launch_tunnel(cmd)
+        return launch_tunnel(cmd, check)
 
 
-def launch_tunnel(cmd: list[str]) -> tuple[subprocess.Popen, str]:
+def launch_tunnel(cmd: list[str], check) -> tuple[subprocess.Popen, str]:
     log("starting Cloudflare Quick Tunnel ...")
     proc = subprocess.Popen(
         cmd,
@@ -1147,11 +1147,19 @@ def launch_tunnel(cmd: list[str]) -> tuple[subprocess.Popen, str]:
         ready.set()
 
     threading.Thread(target=pump, daemon=True).start()
-    ready.wait(timeout=120)
-    if not found or proc.poll() is not None:
+    deadline = time.monotonic() + 120
+    try:
+        while not ready.wait(0.25):
+            if check:
+                check()
+            if proc.poll() is not None or time.monotonic() >= deadline:
+                break
+        if not found or proc.poll() is not None:
+            raise StartupError("failed to start tunnel:\n" + "\n".join(tail))
+        return proc, found[0]
+    except BaseException:
         stop_proc(proc)
-        raise StartupError("failed to start tunnel:\n" + "\n".join(tail))
-    return proc, found[0]
+        raise
 
 
 def is_inbox(link: str, status: int, info: dict) -> bool:
@@ -1159,32 +1167,51 @@ def is_inbox(link: str, status: int, info: dict) -> bool:
             and info.get("deposit_only") is True and info.get("link") == link)
 
 
+def startup_error(error: str, token: str) -> str:
+    # Transport errors and cloudflared stderr can echo a URL or just its hostname.
+    return re.sub(r"(?i)https?://\S+|[a-z0-9-]+\.trycloudflare\.com", "[redacted]",
+                  error.replace(token, "[redacted]"))
+
+
 def wait_for_public_link(link: str) -> None:
-    # DNS and edge routing (HTTP 530) can lag behind tunnel registration.
-    deadline = time.monotonic() + 45
+    # DNS publication can lag registration by tens of minutes (cloudflared #1835).
+    deadline = time.monotonic() + VERIFY_TIMEOUT
+    delay = 1
     while True:
         try:
-            status, info = http_json(f"{link}?format=json", timeout=5)
-            if status < 500 or time.monotonic() >= deadline:
-                break
+            status, info = http_json(f"{link}?format=json", timeout=5, retry_dns=False)
+            if is_inbox(link, status, info):
+                return
+            error = f"cannot verify deposit-only link (HTTP {status})"
+            if status < 500:
+                raise StartupError(error)
         except (OSError, HTTPException) as exc:
-            if time.monotonic() >= deadline:
-                raise StartupError(f"opening public link: {exc}") from exc
-        time.sleep(0.5)
-    if not is_inbox(link, status, info):
-        raise StartupError(f"cannot verify deposit-only link (HTTP {status})")
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if isinstance(reason, socket.gaierror):
+                error = ("Quick Tunnel returned a URL, but DNS resolution failed during "
+                         f"public inbox verification: {reason}. No link was verified. Try again later.")
+            else:
+                error = f"opening public link: {exc}"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise StartupError(startup_error(error, link.rsplit("/", 1)[-1]))
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 30)
 
 
-def stop_proc(proc: subprocess.Popen | None) -> None:
+def stop_proc(proc: subprocess.Popen | None, timeout: float = 2) -> None:
     if proc and proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=5)
-        except Exception:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
             try:
-                proc.kill()
-            except Exception:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
                 pass
+        except ProcessLookupError:
+            pass
+        proc.wait()
 
 
 def cmd_serve(args, token: str) -> int:
@@ -1236,13 +1263,40 @@ def cmd_serve(args, token: str) -> int:
             owner.unlink(missing_ok=True)
 
 
+def verify_tunnel(link: str, check) -> None:
+    # A socket timeout does not bound getaddrinfo. Keep the owner responsive
+    # even while the resolver is blocked. Only the owner may publish readiness.
+    errors = []
+
+    def probe():
+        try:
+            wait_for_public_link(link)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=probe, daemon=True)
+    deadline = time.monotonic() + VERIFY_TIMEOUT + 5
+    worker.start()
+    while worker.is_alive():
+        check()
+        if time.monotonic() >= deadline:
+            raise StartupError("public inbox verification timed out")
+        worker.join(0.25)
+    if errors:
+        raise errors[0]
+
+
 def serve(args, state: Session, owner_fd: int) -> int:
     token, out_dir = state.token, state.out_dir
-    state.set_status("starting")
+    handoff = time.monotonic() + DETACH_GRACE
+    failure = None
+    ready = None
 
     httpd = Server(("127.0.0.1", args.port), make_handler(state))
     port = httpd.server_address[1]
     state.port = port
+    with state.lock:
+        state.write_status_locked(required=True)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     proc = None
@@ -1251,26 +1305,42 @@ def serve(args, state: Session, owner_fd: int) -> int:
     def on_signal(signum, frame):
         stopped.set()
 
+    def check_start():
+        if stopped.is_set() or os.fstat(owner_fd).st_size:
+            raise InterruptedError("startup cancelled")
+        if proc and proc.poll() is not None:
+            raise StartupError("tunnel exited during public inbox verification")
+        with state.lock:
+            if state.ended_locked():
+                raise StartupError(state.error or "startup ended")
+            if args.serve_child and not state.background and time.monotonic() >= handoff:
+                # The same owner that hands off startup also posts its result.
+                state.background = True
+                state.write_status_locked(required=True)
+
     old_term = signal.signal(signal.SIGTERM, on_signal)
     old_int = signal.signal(signal.SIGINT, on_signal)
     try:
         if args.local:
             base = f"http://127.0.0.1:{port}"
         else:
-            proc, base = start_tunnel(port)
+            proc, base = start_tunnel(port, check_start)
         link = f"{base}/{token}"
         with state.lock:
             state.link = link
         if not args.local:
-            wait_for_public_link(link)
+            verify_tunnel(link, check_start)
+            check_start()
         with state.lock:
             if state.done.is_set():
                 return 0 if state.status == "closed" else 1
             state.message = default_message(link, state.note)
             state.status = "active" if state.peer_seen else "waiting"
             state.error = None
-            state.write_status_locked()
+            state.write_status_locked(required=True)
             ready = state.snapshot_locked()
+        if state.background:
+            publish_receipt("start-" + state.process_birth, "link_ready", 1, 1)
         if not args.serve_child:
             if args.json:
                 print(json.dumps(session_payload(ready, token), ensure_ascii=False), flush=True)
@@ -1293,13 +1363,11 @@ def serve(args, state: Session, owner_fd: int) -> int:
                 state.set_status("error", "tunnel exited unexpectedly")
                 state.done.set()
                 break
-    except StartupError as exc:
-        log(f"startup failed: {exc}")
-        state.set_status("error", str(exc))
-        return 1
+    except InterruptedError:
+        log("startup cancelled")
     except Exception as exc:
-        log(f"unexpected error: {exc!r}")
-        state.set_status("error", str(exc))
+        failure = startup_error(str(exc), token)
+        log(f"startup failed: {failure}")
         return 1
     finally:
         httpd.shutdown()
@@ -1309,8 +1377,11 @@ def serve(args, state: Session, owner_fd: int) -> int:
         signal.signal(signal.SIGINT, old_int)
         with state.lock:
             if state.status in ("starting", "waiting", "active"):
-                state.status = "stopped"
+                state.status = "error" if failure else "stopped"
+                state.error = failure
                 state.write_status_locked()
+        if state.background and ready is None and state.status in ("error", "expired"):
+            publish_receipt("start-" + state.process_birth, "link_failed", 1, 1)
         if out_dir.exists() and not any(out_dir.iterdir()):
             try:
                 out_dir.rmdir()
@@ -1339,35 +1410,51 @@ def session_payload(snapshot: dict, token: str) -> dict:
     return payload
 
 
-def wait_child_ready(proc: subprocess.Popen, state_file: Path, log_file: Path, timeout: float = 120.0):
-    deadline = time.time() + timeout
-    data: dict | None = None
-    while time.time() < deadline:
-        if state_file.exists():
-            try:
-                data = load_snapshot(state_file)
-                if data["pid"] != proc.pid or not probe_owner(state_file, data):
-                    data = None
-            except (OSError, ValueError):
-                data = None
-            if data:
-                if data.get("status") in ("waiting", "active") and data.get("link"):
+def startup_view(data: dict) -> dict:
+    # Allow-list startup fields: paths and even local command hints can contain the token.
+    start_id = "start-" + data["process_birth"]
+    status = data["status"]
+    error = data.get("error")
+    if status in ("starting", "waiting", "active") and data.get("process_alive") is False:
+        status, error = "error", "receiver is no longer running"
+    script = shlex.quote(str(Path(__file__).resolve()))
+    return {
+        "ok": status not in ("error", "expired"), "status": status, "active": False,
+        "start_id": start_id, "notifications": notifications(data, start_id),
+        "status_cmd": f"{script} status {start_id}",
+        "cancel_cmd": f"{script} stop {start_id}",
+        **({"error": startup_error(error, data["token"])} if error else {}),
+    }
+
+
+def inbox_view(data: dict) -> dict:
+    if data["status"] == "starting" or not data.get("message"):
+        return startup_view(data)
+    return data
+
+
+def wait_child_ready(proc: subprocess.Popen, state_file: Path, previous_birth: str | None = None,
+                     timeout: float = DETACH_GRACE + 5):
+    deadline = time.monotonic() + timeout
+    while True:
+        exited = proc.poll() is not None
+        try:
+            data = load_snapshot(state_file)
+            if data["pid"] == proc.pid and data["process_birth"] != previous_birth:
+                # A handoff survives exit, but an invitation requires a live owner.
+                if data.get("background"):
                     return data, None
-                if data.get("status") in ("error", "expired", "closed"):
-                    return None, data.get("error") or f"session {data.get('status')}"
-        if proc.poll() is not None:
-            time.sleep(0.1)
-            try:
-                last = load_snapshot(state_file)
-            except (OSError, ValueError):
-                last = None
-            error = None
-            if last and last.get("pid") == proc.pid:
-                error = last.get("error") or (f"session {last.get('status')}" if last.get("status") else None)
-            return None, error or "failed to start channel"
+                if exited:
+                    return None, data.get("error") or f"session {data['status']}"
+                if data["status"] in ("waiting", "active") and data.get("link") and probe_owner(state_file, data):
+                    return data, None
+        except (OSError, ValueError):
+            pass
+        if exited:
+            return None, "failed to start channel"
+        if time.monotonic() >= deadline:
+            return None, "receiver did not report startup state"
         time.sleep(0.2)
-    stop_proc(proc)
-    return None, "timed out starting channel"
 
 
 def print_start_error(log_file: Path, error: str) -> None:
@@ -1380,9 +1467,9 @@ def print_start_error(log_file: Path, error: str) -> None:
         json.dumps(
             {
                 "ok": False,
-                "error": error,
-                "log_file": str(log_file),
-                "log_tail": tail,
+                # The private log's filename is the inbox token.
+                "error": startup_error(error, log_file.stem),
+                "log_tail": startup_error(tail, log_file.stem),
             },
             ensure_ascii=False,
         )
@@ -1407,19 +1494,22 @@ def start_detached(state_file: Path, options: list[str], previous: dict | None =
                 close_fds=True,
             )
     except OSError as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": startup_error(str(exc), token)}, ensure_ascii=False))
         return 1
 
-    ready, error = wait_child_ready(proc, state_file, log_file)
+    ready, error = wait_child_ready(proc, state_file, previous and previous["process_birth"])
     if not ready:
-        if proc.poll() is None:
-            stop_proc(proc)
+        # Give the receiver time to shut down HTTP and reap its own tunnel.
+        stop_proc(proc, timeout=5)
         print_start_error(log_file, error or "failed to start channel")
         return 1
 
-    payload = session_payload(ready, token)
-    if previous is not None:
-        payload["link_changed"] = ready["link"] != previous.get("link")
+    # Handoff is irrevocable. The child may have finished (even exited)
+    # between polls; only the wake/status path delivers a background result.
+    if ready.get("background"):
+        payload = startup_view(dict(ready, status="starting", error=None))
+    else:
+        payload = session_payload(ready, token)
     print(json.dumps(payload, ensure_ascii=False))
     return 0
 
@@ -1430,7 +1520,10 @@ def cmd_receive(args) -> int:
         return cmd_serve(args, args.serve_child)
     token = make_token()
     if not args.detach:
-        return cmd_serve(args, token)
+        try:
+            return cmd_serve(args, token)
+        except OSError as exc:
+            raise ValueError(startup_error(str(exc), token)) from exc
 
     state_file = state_dir() / f"{token}.json"
     options = [
@@ -1464,7 +1557,7 @@ def load_snapshot(path: Path) -> dict:
     return data
 
 
-def resolve_state_path(session_arg: str | None) -> Path | None:
+def resolve_state_path(session_arg: str | None, *, start_id: str | None = None) -> Path | None:
     if session_arg is not None:
         if not TOKEN_RE.fullmatch(session_arg):
             return None
@@ -1474,7 +1567,8 @@ def resolve_state_path(session_arg: str | None) -> Path | None:
     session = receipt_session()
     for path in sorted(state_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
         try:
-            if load_snapshot(path)["receipt_session"] == session:
+            data = load_snapshot(path)
+            if data["receipt_session"] == session and (not start_id or start_id == "start-" + data["process_birth"]):
                 return path
         except (OSError, ValueError):
             continue
@@ -1575,17 +1669,17 @@ def cmd_wait(args) -> int:
         try:
             data = read_state(path)
         except (OSError, ValueError) as exc:
-            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": startup_error(str(exc), path.stem)}, ensure_ascii=False))
             return 1
         status = data.get("status")
-        if args.incoming and data.get("incoming_seq", 0) > args.after:
+        if args.incoming and data.get("message") and data.get("incoming_seq", 0) > args.after:
             result = {"ok": True, "status": status, "next": data["incoming_seq"]}
             for key in ("messages", "files"):
                 result[key] = [e for e in data[key] if e.get("incoming_seq", 0) > args.after]
             print(json.dumps(result, ensure_ascii=False))
             return 0
         if status not in ("starting", "waiting", "active"):
-            print(json.dumps(data, ensure_ascii=False))
+            print(json.dumps(inbox_view(data), ensure_ascii=False))
             return 0 if status == "closed" else 1
         if not data.get("process_alive"):
             time.sleep(0.2)
@@ -1595,11 +1689,11 @@ def cmd_wait(args) -> int:
                 pass
             if data.get("status") not in ("starting", "waiting", "active"):
                 continue
-            print(json.dumps({**data, "ok": False, "error": "session process is not running"}, ensure_ascii=False))
+            print(json.dumps({**inbox_view(data), "ok": False, "error": "session process is not running"}, ensure_ascii=False))
             return 1
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            print(json.dumps({**data, "timeout": True}, ensure_ascii=False))
+            print(json.dumps({**inbox_view(data), "timeout": True}, ensure_ascii=False))
             return 124
         time.sleep(min(max(0.05, args.interval), remaining))
 
@@ -1642,7 +1736,7 @@ def resume_inbox(path: Path) -> int:
         print(json.dumps({"ok": False, "status": status, "error": data.get("error") or "link expired"}))
         return 1
     if data.get("process_alive"):
-        print(json.dumps({"ok": False, "error": "session is already running", "token": token}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": "session is already running"}))
         return 1
     if data["receipt_session"] != receipt_session():
         raise ValueError("resume in the original session")
@@ -1685,13 +1779,14 @@ def open_http(req: urllib.request.Request, timeout: float):
 
 
 def http_json(url: str, payload: dict | None = None, method: str | None = None, raw: bytes | None = None,
-              headers: dict | None = None, timeout: float = 60.0) -> tuple[int, dict]:
+              headers: dict | None = None, timeout: float = 60.0, retry_dns: bool = True) -> tuple[int, dict]:
     data = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
     req = client_request(url, headers, data=data, method=method)
     if payload is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with open_http(req, timeout) as resp:
+        # The startup probe has its own backoff; do not burst-retry DNS inside it.
+        with (open_http if retry_dns else HTTP.open)(req, timeout=timeout) as resp:
             status = resp.status
             body = resp.read(8 * 1024 * 1024 + 1)
             if len(body) > 8 * 1024 * 1024:
@@ -1764,8 +1859,6 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", *, reserve
     entries = []
     for entry in raw_entries:
         st = entry["path"].stat()
-        if st.st_size > MAX_FILE:
-            raise UploadError(f"{entry['name']}: {FILE_LIMIT_ERROR}")
         sha256 = file_sha256(entry["path"])
         nchunks = max(1, -(-st.st_size // chunk_size))
         entries.append(
@@ -1961,11 +2054,29 @@ def cmd_pair(args) -> dict:
         return {"ok": True, "name": args.name, "paired": True, "remaining": remaining}
 
 
+def startup_command(start_id: str, cancel: bool) -> dict:
+    path = resolve_state_path(None, start_id=start_id)
+    if not path:
+        raise ValueError("startup not found in this session")
+    try:
+        with locked(path):
+            data = read_state(path)
+            if start_id != "start-" + data["process_birth"] or data["receipt_session"] != receipt_session():
+                raise ValueError("startup no longer current")
+            if cancel:
+                data = stop_owner(path, data)
+            if data["active"]:
+                return session_payload(data, path.stem)
+            return startup_view(data)
+    except OSError as exc:
+        raise ValueError(startup_error(str(exc), path.stem)) from exc
+
+
 def cmd_status(args) -> dict:
     path = local_path(None) if args.session is None else resolve_state_path(args.session)
     if path:
         inbox = read_state(path)
-        return {**inbox, "notifications": notifications(inbox)}
+        return inbox_view({**inbox, "notifications": notifications(inbox)})
     pair = load_pair(pair_path(args.session))
     inbox = read_state(local_path(pair["token"]))
     try:
@@ -2045,21 +2156,21 @@ def build_parser() -> argparse.ArgumentParser:
     receive.add_argument("-e", "--expire", type=nonnegative, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
     receive.add_argument("-i", "--idle", type=nonnegative, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
     receive.add_argument("-m", "--max-gb", type=nonnegative, default=0,
-                         help=f"total upload quota in GiB (default: 0 = unlimited; {MAX_FILE_GIB} GiB per file)")
+                         help="total upload quota in GiB (default: 0 = unlimited)")
     receive.add_argument("-j", "--parallel", type=int, default=4, help="parallel chunk uploads for the client (default: 4)")
     receive.add_argument("-p", "--port", type=int, default=0, help="local port (default: random)")
     receive.add_argument("--note", default="", help="Optional context included in the forwardable invitation only; not exposed in HTTP instructions.")
     receive.add_argument("--local", action="store_true", help="serve on localhost only (for testing)")
-    receive.add_argument("--detach", action="store_true", help="start a Quick Tunnel in the background and print the verified invitation")
+    receive.add_argument("--detach", action="store_true", help="return a verified invitation or a background startup ID for status/stop")
     receive.add_argument("--json", action="store_true", help="print the ready payload as JSON in foreground mode")
     receive.add_argument("--serve-child", help=argparse.SUPPRESS)
     receive.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
 
     status = sub.add_parser("status", help="show inbox/pair state (JSON)")
-    status.add_argument("session", nargs="?", help="temporary name or local token (default: latest inbox)")
+    status.add_argument("session", nargs="?", help="temporary name, local token or startup ID (default: latest inbox)")
 
     stop = sub.add_parser("stop", help="pause inbox (URL changes on resume)")
-    stop.add_argument("session", nargs="?", help="local token (default: latest inbox)")
+    stop.add_argument("session", nargs="?", help="local token or startup ID (default: latest inbox)")
 
     resume = sub.add_parser("resume", help="restore inbox with new URL")
     resume.add_argument("session", help="local inbox token")
@@ -2111,14 +2222,16 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_receive(args)
         if args.command == "wait":
             return cmd_wait(args)
-        if args.command in ("stop", "resume", "close"):
+        if args.command in ("status", "stop") and re.fullmatch(r"start-[0-9a-f]{32}", args.session or ""):
+            result = startup_command(args.session, args.command == "stop")
+        elif args.command in ("stop", "resume", "close"):
             path = local_path(args.session)
             load_snapshot(path)  # Reject unsupported state before creating a lock; re-read under it.
             with locked(path):
                 if args.command == "resume":
                     return resume_inbox(path)
                 if args.command == "stop":
-                    result = {**stop_owner(path, read_state(path)), "stopped": True}
+                    result = {**inbox_view(stop_owner(path, read_state(path))), "stopped": True}
                 else:
                     result = close_inbox(path, args.sender)
         elif args.command == "status":

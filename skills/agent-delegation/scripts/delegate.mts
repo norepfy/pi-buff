@@ -4,9 +4,9 @@ import { parentState } from './state.mts';
 import { wakeId } from './wake.mts';
 import { nativeTargets, parentKind } from './parent.mts';
 import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './policy.mts';
-import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running, steerNative } from './pi-recovery.mts';
+import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running } from './pi-recovery.mts';
 import { controlPi, collect, dispatch, submit } from './pi-task.mts';
-import { herdr, herdrParent, herdrWithTimeout, herdrTerminal, resources as herdrResources, type Pane } from './herdr.mts';
+import { herdr, herdrParent, herdrTerminal, resources as herdrResources, type Pane } from './herdr.mts';
 import { ternParent, ternTerminal, resources as ternResources } from './tern.mts';
 
 const nativeReceipt = /^native\.[a-z]+\.[0-9a-f]{32}$/;
@@ -15,7 +15,7 @@ const inTern = !process.env.HERDR_ENV && !process.env.HERDR_PANE_ID && !!process
 const terminal = inTern ? ternTerminal : herdrTerminal;
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const help = `submitted ≠ done. Verify replies; never resend uncertain work or approve prompts.
-Same parent + directory. delegate status | delegate cancel RECEIPT.
+Use the original parent. Check or collect in the dispatch directory. delegate status | delegate cancel RECEIPT.
 Still running: delegate steer RECEIPT --task "Correction" (same receipt; queued ≠ done). Don't type into its tab.
 --keep only on request; delegate close RECEIPT for kept Pi.
 run/batch: --label TITLE (public; all or none), --model ID (Pi: exact provider/id from pi --no-extensions --list-models).
@@ -115,7 +115,7 @@ async function main() {
         if (item.pane) {
           try { process.stderr.write(`receipt=${item.receipt} pane=${item.pane}\n`); } catch {}
         }
-        if (!values.async) return collectPi(item.receipt, !!values.keep, false, true);
+        if (!values.async) return collectPi(item.receipt, false, true);
       }
       return item;
     };
@@ -127,11 +127,11 @@ async function main() {
     check(!grant.cross && sameGrant(next.grant, grant), 'authorization_changed');
   }
   async function send(task: string, name: string, grant: Grant, model?: string, receipt?: string,
-    title?: string, options: string[] = []) {
+    title?: string, options: string[] = [], cwd?: string) {
     try {
       check(expected && sameGrant(expected, grant), 'authorization_changed');
       const args = [...options];
-      if (piNeedsTrustFallback()) args.unshift('--no-approve');
+      if (piNeedsTrustFallback(cwd)) args.unshift('--no-approve');
       if (model) args.unshift('--model', model);
       return await submit(terminal, { task, name, model, receipt, title, native: args, options, keep: values.keep },
         parent.workspace_id!, grant, () => confirm(task, grant, model));
@@ -140,7 +140,7 @@ async function main() {
   if (command === 'steer') {
     const other = nativeReceipt.test(token);
     check((other || receiptPattern.test(token)) && values.task?.trim() && !extra.length && !native.length &&
-      Object.keys(values).every(k => k === 'task' || (other && k === 'authorized')), 'invalid_receipt');
+      Object.keys(values).every(k => k === 'task' || k === 'authorized'), 'invalid_receipt');
     if (other) {
       check(!inTern, 'not_wrapped');
       const kind = token.split('.')[1];
@@ -150,22 +150,22 @@ async function main() {
       const { model } = running(token, parent.workspace_id);
       const { grant } = authorize(kind, model, parent, scope);
       try {
-        return await steerNative(token, parent.workspace_id, task, () => confirmGrant({ kind, model, task, grant }, herdr, true),
-          pane => herdrWithTimeout(['agent', 'prompt', pane, task], 10_000));
+        const { steerNative } = await import('./native.mts');
+        return await steerNative(parent, token, { kind, task, grant, model });
       } catch (error) { return failure(error, { receipt: token }); }
     }
     const saved = running(token, parent.workspace_id);
     const task = promptFor(values.task!);
-    const { grant } = authorize('pi', saved.target.model, parent);
+    const { grant } = authorize('pi', saved.target.model, parent, scope);
     await controlPi(terminal, saved, { task, confirm: () => confirm(task, grant, saved.target.model) });
     return { status: 'queued', receipt: token, pane: saved.target.pane };
   }
   if (['collect', 'ask', 'close', 'cancel', 'wait'].includes(command)) {
-    const keys = command === 'ask' ? ['task', 'async', 'keep', 'authorized'] : command === 'collect' ? ['keep', 'async'] : [];
+    const keys = command === 'ask' ? ['task', 'async', 'keep', 'authorized'] : command === 'collect' ? ['async'] : [];
     const receipts = [token, ...extra];
     check(!native.length && (!extra.length || command === 'collect' || command === 'wait') && Object.keys(values).every(k => keys.includes(k)) &&
       (command !== 'ask' || values.task?.trim()) && receipts.every(r => receiptPattern.test(r) ||
-        (command !== 'close' && !values.keep && nativeReceipt.test(r))) &&
+        (command !== 'close' && nativeReceipt.test(r))) &&
       new Set(receipts).size === receipts.length, 'invalid_receipt');
     const jobs = receipts.map(async receipt => {
       const [name, type, , , id] = receipt.split('.');
@@ -192,21 +192,21 @@ async function main() {
         const task = promptFor(values.task!);
         const { grant, model } = authorize(type, prior.model, parent, scope);
         return nativeJob('native.' + type + '.' + randomBytes(16).toString('hex'), session,
-          { kind: type, task, grant, model, prior: receipt }, values.async, isPi);
+          { kind: type, task, grant, model, prior: receipt, keep: values.keep }, values.async, isPi);
       }
-      if (command !== 'ask') return collectPi(receipt, !!values.keep, command === 'close');
+      if (command !== 'ask') return collectPi(receipt, command === 'close');
       const task = promptFor(values.task!);
       // Recheck the current scope, not the authorization used for the previous turn.
       const { grant } = authorize(type, model, parent, scope);
       if (!worker) return handoff(grant);
-      const { resume } = pointer(receipt, true);
+      const { resume, pi } = pointer(receipt, true);
       check(resume, 'not_resumable');
       // The terminal's implicit model may come from a Pi extension not
       // visible to --no-extensions. Retain the original selection mode;
       // the child bridge also checks the actual provider, id and thinking.
-      if (model !== undefined) await checkPiModel(model);
+      if (model !== undefined) await checkPiModel(model, pi.cwd);
       const args = piArgs(['--', ...resume.options], resume.options.includes('--thinking') ? [] : [resume.thinking]);
-      return send(task, name, grant, model, receipt, undefined, args);
+      return send(task, name, grant, model, receipt, undefined, args, pi.cwd);
     });
     return extra.length ? Promise.all(jobs) : jobs[0];
   }
@@ -252,9 +252,9 @@ async function nativeJob(receipt: string, session?: string,
   } catch (error) { return failure(error, { receipt }); }
 }
 
-async function collectPi(receipt: string, keep: boolean, close: boolean, direct = false) {
+async function collectPi(receipt: string, close: boolean, direct = false) {
   try {
-    const result = await collect(terminal, receipt, keep, close, direct);
+    const result = await collect(terminal, receipt, close, direct);
     if (result.status === 'unconfirmed') process.exitCode = 1;
     recordDelivery(receipt, result, true);
     return result;

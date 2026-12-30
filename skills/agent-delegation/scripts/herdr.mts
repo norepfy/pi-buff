@@ -26,7 +26,6 @@ type ProcessInfo = {
 const exec = promisify(execFile);
 const env = Object.fromEntries(['PATH', 'HERDR_ENV', 'HERDR_SOCKET_PATH', 'HERDR_PANE_ID',
   'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID'].map(key => [key, process.env[key]]));
-const cwd = process.cwd();
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
@@ -117,7 +116,7 @@ export async function watchFocus() {
   };
 }
 
-export async function openTab(parent: Pane, title: string, focus?: Awaited<ReturnType<typeof watchFocus>>) {
+export async function openTab(parent: Pane, title: string, focus?: Awaited<ReturnType<typeof watchFocus>>, cwd = process.cwd()) {
   check(parent.workspace_id && parent.tab_id, 'wrong_parent');
   const { tab, root_pane: root } = await herdr<CreatedTab>('tab', 'create', '--workspace', parent.workspace_id,
     '--no-focus', '--label', title, '--cwd', cwd);
@@ -202,13 +201,13 @@ export const herdrTerminal: PiTerminal = {
     const { agents } = await herdrWithTimeout<{ agents: Agent[] }>(['agent', 'list'], 5000);
     return agents.some(a => a.agent_session?.value === path);
   },
-  async open(session, title, name, id, socket, envArgs) {
+  async open(session, title, name, id, socket, envArgs, cwd) {
     const parent = await herdrParent();
     check(parent.workspace_id === session, 'wrong_parent');
     await ensureIntegration('pi');
     const focus = await watchFocus();
     try {
-      const tab = await openTab(parent, title, focus);
+      const tab = await openTab(parent, title, focus, cwd);
       const { pane } = tab;
       const fresh = async () => {
         const { pane: current } = await herdr<{ pane: Pane & { cwd: string; focused: boolean; agent?: string } }>('pane', 'get', pane);
@@ -242,7 +241,7 @@ export const herdrTerminal: PiTerminal = {
     check(agent.name === target.name && agent.agent === 'pi' && agent.pane_id === target.pane, 'startup_unconfirmed');
     delete target.unnamed;
   },
-  async inspect({ pane, tab, terminal, shell, pid, name, unnamed }, path) {
+  async inspect({ pane, tab, terminal, shell, pid, name, unnamed, cwd }, path) {
     check(pane !== env.HERDR_PANE_ID && terminal && shell && shell > 0, 'wrong_parent');
     const found = await herdr<{ pane: Pane & { cwd: string; agent?: string; focused: boolean } }>('pane', 'get', pane)
       .catch(error => { if (error.message !== 'pane_not_found') throw error; });

@@ -35,8 +35,7 @@ export default function delegation(pi: ExtensionAPI) {
             if (steer) {
               if (turn.cancelling || turn.client.destroyed) return client.end('not_running\n');
               if (typeof task !== 'string' || !task.trim()) return client.end('invalid_task\n');
-              // The owner counts these against the native log before accepting a reply.
-              turn.client.write('steer\n');
+              turn.client.write('steer ' + JSON.stringify(task.trim()) + '\n');
               pi.sendUserMessage(task, { deliverAs: 'steer' });
               return client.end('queued\n');
             }

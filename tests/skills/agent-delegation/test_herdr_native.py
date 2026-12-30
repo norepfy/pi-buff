@@ -1,6 +1,5 @@
 """Real Claude TUI with an isolated directory and a loopback response fixture."""
 from contextlib import contextmanager
-from hashlib import sha256
 import http.server
 import json
 import os
@@ -126,7 +125,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 def claude_fixture(root, env):
     project = root / "empty"
     project.mkdir()
-    # Herdr runs agy in the already trusted checkout with the user's native logs.
+    # The opt-in live agy client writes native logs under its own HOME.
     brain = Path(".gemini/antigravity-cli/brain")
     (root / brain).parent.mkdir(parents=True)
     (root / brain).symlink_to(Path.home() / brain, target_is_directory=True)
@@ -281,9 +280,6 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(os.environ["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:"))
         self.hd = Path(__file__).resolve().parents[3] / "skills/agent-delegation/scripts/delegate"
         self.options = dict(cwd=self.root / "empty", env=request_fixture(self.root, "claude", "agy"))
-        # The scripts under test can live in an isolated worktree. Use an
-        # already trusted checkout for live agy; never approve a trust dialog.
-        self.agy_cwd = Path(os.environ.get("HD_AGY_CWD", self.hd.parents[3])).resolve()
 
     def call(self, *args, code=0):
         if args[0] == "run" and "thirdparty" not in args:
@@ -560,16 +556,15 @@ class NativeTests(unittest.TestCase):
         cmd = ("ask", first["receipt"], "--task", follow)
         original_options = self.options
         try:
-            self.options = dict(original_options, cwd=self.root)
-            self.assertEqual(self.call(*cmd, code=1)["reason"], "receipt_unavailable")
             self.options = dict(original_options, env=request_fixture(self.root, "claude"))
             self.assertEqual(self.call(*cmd, code=1)["reason"], "receipt_unavailable")
         finally:
             self.options = original_options
-        second = self.call(*cmd, "--async")
-        self.assertEqual(second["status"], "submitted")
-        self.assertEqual(self.call("ask", second["receipt"], "--task", follow, code=1)["reason"], "reply_uncollected")
-        second = self.collect_after_visit(second, stay=True)
+        try:
+            self.options = dict(original_options, cwd=self.root)
+            second = self.collect_after_visit(self.call(*cmd, "--async"), stay=True)
+        finally:
+            self.options = original_options
         self.assertEqual(second["result"], "review-1")
         self.closed(second["pane"])
         self.assertEqual(self.call("ask", first["receipt"], "--task", follow, code=1)["reason"], "receipt_unavailable")
@@ -592,19 +587,11 @@ class NativeTests(unittest.TestCase):
         with path.open("a") as f:
             f.write(json.dumps({"type": "user", "message": {"content": "takeover"}}) + "\n")
         self.assertEqual(self.call("ask", third["receipt"], "--task", follow, code=1)["reason"], "session_changed")
-        # Age only the isolated receipt, not the actual machine clock.
-        key = sha256(third["receipt"].encode()).hexdigest()
-        [pointer] = (self.root / ".agent-delegation").glob(f"*/{key}.resume")
-        saved = json.loads(pointer.read_text())
-        saved["closedAt"] -= 24 * 60 * 60 * 1000
-        pointer.write_text(json.dumps(saved))
-        self.assertEqual(self.call("ask", third["receipt"], "--task", follow, code=1)["reason"], "receipt_expired")
         self.call("revoke", "--kind", "claude")
         self.assertEqual(self.call("ask", other["receipt"], "--task", follow, code=1)["reason"], "authorization_required")
 
     def test_agy_steer_and_user_input_are_answered_and_delivered(self):
         # A small live probe; agy has no local model endpoint.
-        self.options["cwd"] = self.agy_cwd
         for who in ("dispatcher", "user", "both"):
             with self.subTest(who):
                 word = "plum" + uuid4().hex[:6]
@@ -642,7 +629,6 @@ class NativeTests(unittest.TestCase):
                     self.closed(pane)
 
     def test_agy_resumes_the_same_conversation_without_keep(self):
-        self.options["cwd"] = self.agy_cwd
         marker = uuid4().hex[:10]
         task = f"Remember marker {marker}. No tools. Reply only READY."
         follow = "What marker did I ask you to remember? Reply with only the marker. No tools."
@@ -777,7 +763,6 @@ class NativeTests(unittest.TestCase):
                 self.assertTrue(job["result"] == answer["content"], "agy transcript mismatch")
 
     def test_agy_visit_closes_tab_and_returns_reply(self):
-        self.options["cwd"] = self.agy_cwd
         task = "Do not use tools. Briefly acknowledge probe " + uuid4().hex
         job = self.call("run", "--async", "--kind", "agy", "--task", task)
         pane, parent = job["pane"], os.environ["HERDR_TAB_ID"]
@@ -813,7 +798,6 @@ class NativeTests(unittest.TestCase):
             self.closed(pane)
 
     def test_agy_live_handoff_and_cleanup(self):
-        self.options["cwd"] = self.agy_cwd
 
         task = "Do not use tools. Briefly acknowledge probe "
         first = task + uuid4().hex

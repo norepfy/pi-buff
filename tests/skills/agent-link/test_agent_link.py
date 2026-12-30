@@ -21,6 +21,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
+from quick_tunnel import simulate
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "skills/agent-link/scripts/agent-link"
 loader = importlib.machinery.SourceFileLoader("agent_link", str(SCRIPT))
@@ -90,6 +92,10 @@ class UnitTests(unittest.TestCase):
                 data = json.loads(result.stdout)
                 self.assertNotIn("needs_setup", data)
                 self.assertIn("simulated offline tunnel", data["error"])
+                logs = list((root / "out" / ".sessions").glob("*.log"))
+                self.assertTrue(logs)
+                for log in logs:
+                    self.assertFalse(log.stem in result.stdout, "startup failure exposed the inbox token")
                 args = json.loads(cloudflared.with_suffix(".args").read_text())
                 self.assertEqual(args[:2], ["tunnel", "--config"])
                 self.assertEqual(args[3:-1], ["--no-autoupdate", "--url"])
@@ -156,16 +162,75 @@ class UnitTests(unittest.TestCase):
                 module.open_http(req, 10)
             self.assertEqual(post.call_count, 1)
 
-    def test_public_probe_retries_530_and_checks_the_exact_link(self):
+    def test_public_probe_reports_resolution_failure_without_disclosing_the_link(self):
+        link = "https://probe.trycloudflare.com/" + "Z" * 24
+        failure = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        for error in (urllib.error.URLError(failure), failure, TimeoutError("timed out")):
+            with self.subTest(error=error), mock.patch.object(module, "time") as clock:
+                clock.monotonic.return_value = 0
+
+                def fail(*args, **kwargs):
+                    clock.monotonic.return_value = 1801
+                    raise error
+
+                with mock.patch.object(module.HTTP, "open", side_effect=fail):
+                    with self.assertRaises(module.StartupError) as raised:
+                        module.wait_for_public_link(link)
+                message = str(raised.exception)
+                self.assertNotIn("probe.trycloudflare.com", message)
+                self.assertNotIn("Z" * 24, message)
+                if isinstance(error, TimeoutError):
+                    self.assertIn("timed out", message)
+                    self.assertNotIn("DNS", message)
+                else:
+                    self.assertIn(str(failure), message)
+                    self.assertIn("Quick Tunnel", message)
+                    self.assertIn("verif", message.lower())
+                    self.assertIn("DNS", message)
+
+    def test_delayed_publication_reuses_one_link_at_low_frequency(self):
+        link = "https://delayed.trycloudflare.com/" + "A" * 24
+        probes = []
+        with mock.patch.object(module, "time") as clock:
+            clock.monotonic.return_value = 0
+
+            def sleep(delay):
+                clock.monotonic.return_value += delay
+
+            def get(req, timeout):
+                self.assertEqual(req.full_url, link + "?format=json")
+                probes.append(clock.monotonic())
+                if probes[-1] < 22 * 60:
+                    raise urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "not published"))
+                reply = mock.MagicMock(status=200)
+                reply.read.return_value = json.dumps({"service": "agent-link", "link": link,
+                                                      "deposit_only": True}).encode()
+                return mock.MagicMock(__enter__=mock.Mock(return_value=reply))
+
+            clock.sleep.side_effect = sleep
+            with mock.patch.object(module.HTTP, "open", side_effect=get):
+                module.wait_for_public_link(link)
+            self.assertLessEqual(probes[-1], 23 * 60)
+            self.assertLess(len(probes), 80)  # Count actual requests, including any inner DNS retries.
+            clock.monotonic.return_value = 0
+            with mock.patch.object(module, "http_json", return_value=(530, {})):
+                with self.assertRaisesRegex(module.StartupError, "530"):
+                    module.wait_for_public_link(link)
+            self.assertAlmostEqual(clock.monotonic(), 1800, delta=5)
+
+    def test_public_probe_retries_dns_and_530_and_checks_the_exact_link(self):
         link = "https://link.example.com/this-channel"
         ready = {"service": "agent-link", "link": link, "deposit_only": True}
-        with (
-            mock.patch.object(module, "http_json", side_effect=[(530, {}), (200, ready)]) as get,
-            mock.patch.object(time, "sleep"),
-        ):
-            module.wait_for_public_link(link)
-        self.assertEqual(get.call_count, 2)
-        self.assertNotIn("X-Agent-Link-Role", get.call_args.kwargs.get("headers") or {})
+        dns_error = urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "Name or service not known"))
+        for transient in (dns_error, (530, {})):
+            with (
+                self.subTest(transient=transient),
+                mock.patch.object(module, "http_json", side_effect=[transient, (200, ready)]) as get,
+                mock.patch.object(time, "sleep"),
+            ):
+                module.wait_for_public_link(link)
+                self.assertEqual(get.call_count, 2)
+                self.assertNotIn("X-Agent-Link-Role", get.call_args.kwargs.get("headers") or {})
         for wrong in (dict(ready, link="https://link.example.com/another-channel"), dict(ready, deposit_only=False)):
             with mock.patch.object(module, "http_json", return_value=(200, wrong)):
                 with self.assertRaises(module.StartupError):
@@ -517,7 +582,7 @@ class SessionStateTests(unittest.TestCase):
         self.state.set_status("waiting")
         child = mock.Mock(pid=os.getpid())
         child.poll.return_value = 1
-        ready, error = module.wait_child_ready(child, self.path, self.path.with_suffix(".log"))
+        ready, error = module.wait_child_ready(child, self.path)
         self.assertIsNone(ready)
         self.assertTrue(error)
 
@@ -569,10 +634,18 @@ class SessionStateTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
 
 
+def cleanup_receivers(env):
+    # A timed-out or failed test may never have obtained a token from stdout.
+    for path in Path(env["AGENT_LINK_STATE_DIR"]).glob("*.json"):
+        if json.loads(path.read_text())["status"] in ("starting", "waiting", "active"):
+            subprocess.run([sys.executable, str(SCRIPT), "close", path.stem], env=env,
+                           capture_output=True, timeout=15, check=True)
+
+
 class LinkFixture(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.command = [sys.executable, str(SCRIPT)]
         self.env = os.environ.copy()
         self.env["AGENT_LINK_NOTIFY"] = "0"
         self.env["XDG_CACHE_HOME"] = str(self.root / "cache")
@@ -593,11 +666,10 @@ class LinkFixture(unittest.TestCase):
         for token in self.tokens:
             if self.cli("close", token).returncode:
                 self.cli("stop", token)
-        self.tmp.cleanup()
 
     def cli(self, *args, timeout=60):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *[str(a) for a in args]],
+            [*self.command, *[str(a) for a in args]],
             capture_output=True,
             text=True,
             env=self.env,
@@ -620,8 +692,17 @@ class LinkFixture(unittest.TestCase):
             self.assertTrue(opened[command + "_cmd"].endswith(f" {command} {opened['token']}"))
         return data
 
+    def await_start(self, result, timeout=33 * 60):
+        deadline = time.monotonic() + timeout
+        while result["status"] == "starting":
+            self.assertLess(time.monotonic(), deadline, "receiver never finished startup")
+            time.sleep(0.2 if timeout < 60 else 3)
+            result = self.cli_json("status", result["start_id"], timeout=10)
+        return result
+
     def resume_channel(self, token, timeout=60):
-        resumed = self.cli_json("resume", token, timeout=timeout)
+        resumed = self.await_start(self.cli_json("resume", token, timeout=timeout))
+        self.assertTrue(resumed["active"], resumed.get("error"))
         self.assertNotIn("send_cmd", resumed)
         return {**self.cli_json("status", token), **resumed}
 
@@ -630,12 +711,142 @@ class LinkFixture(unittest.TestCase):
         return entry
 
 
+class StartupTests(LinkFixture):
+    def start_pending(self, mode):
+        self.addCleanup(cleanup_receivers, self.env)
+        self.command = simulate(self.env, mode)
+        pending = self.cli_json("receive", "--detach", "--note", "private note", timeout=5)
+        self.assertEqual(pending["status"], "starting")
+        self.start_id = pending["start_id"]
+        self.assertEqual(pending["notifications"]["listener"], "unconfirmed")
+        self.assertTrue(pending["status_cmd"].endswith("status " + self.start_id))
+        self.assertTrue(pending["cancel_cmd"].endswith("stop " + self.start_id))
+        self.inbox = Path(self.env["PI_WAKE_ROOT"]) / "inbox/test-session"
+        path, = (self.root / "state").glob("*.json")
+        self.token = path.stem
+        self.port = json.loads(path.read_text())["port"]
+        for data in (pending, self.cli_json("status"), self.cli_json("status", self.start_id),
+                     self.cli_json("wait", "--timeout", "0", expect=124)):
+            self.assertEqual(data["start_id"], self.start_id)
+            self.assert_private(data)
+        return pending
+
+    def assert_private(self, data):
+        for secret in (self.token, self.token[:8], "trycloudflare.com", "https://", "private note"):
+            self.assertNotIn(secret, json.dumps(data))
+
+    def assert_cleanup(self):
+        launch, = (self.root / "launches").read_text().splitlines()
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(launch.split()[0]), 0)
+        with socket.socket() as sock:
+            self.assertNotEqual(sock.connect_ex(("127.0.0.1", self.port)), 0)
+        self.assertFalse(list((self.root / "state").glob("*.owner")))
+
+    def assert_completion(self, kind):
+        receipt, = self.inbox.glob("*.json")
+        event = json.loads(receipt.read_text())
+        self.assert_private(event)
+        self.assertEqual((event["source"], event["channel"], event["kind"]),
+                         ("agent-link", self.start_id, kind))
+
+    def test_recovery_and_distinct_receipts(self):
+        pending = self.start_pending("recover")
+        with mock.patch.dict(self.env, AGENT_LINK_SESSION_ID="another"):
+            for command in ("status", "stop"):
+                self.cli_json(command, self.start_id, expect=1)
+        (self.root / "published").touch()
+        ready = self.await_start(pending, 10)
+        self.assertTrue(ready["active"])
+        self.assertEqual(ready["token"], self.token)
+        self.assertIn(ready["link"], ready["message"])
+        self.assertIn("private note", ready["message"])
+        self.assert_completion("link_ready")
+        self.assertEqual(ready["notifications"]["queued"], 0)
+        url = f"http://127.0.0.1:{self.port}/{self.token}/message"
+        self.assertEqual(http_request(url, "POST", b'{"text":"hello"}')[0], 200)
+        events = [json.loads(p.read_text()) for p in self.inbox.glob("*.json")]
+        self.assertCountEqual([(e["kind"], e["channel"]) for e in events],
+                              [("link_ready", self.start_id), ("message", self.token[:8])])
+        self.cli_json("close", self.token)
+        self.assert_cleanup()
+
+    def test_resume_has_its_own_startup_and_rejects_old_wakes_and_stops(self):
+        pending = self.start_pending("recover")
+        published = self.root / "published"
+        published.touch()
+        original = self.await_start(pending, 10)
+        self.cli_json("stop", self.token)
+        published.unlink()
+        resumed = self.cli_json("resume", self.token, timeout=5)
+        self.assert_private(resumed)
+        self.assertNotEqual(resumed["start_id"], self.start_id)
+        for command in ("status", "stop"):
+            self.cli_json(command, self.start_id, expect=1)
+        published.touch()
+        ready = self.await_start(resumed, 10)
+        self.assertEqual(ready["token"], self.token)
+        self.assertNotEqual(ready["link"], original["link"])
+        self.assertTrue(ready["link_changed"])
+        self.assertCountEqual([json.loads(p.read_text())["channel"] for p in self.inbox.glob("*.json")],
+                              [self.start_id, resumed["start_id"]])
+
+    def test_persistent_dns_failure(self):
+        failed = self.await_start(self.start_pending("timeout"), 10)
+        self.assertEqual(failed["status"], "error")
+        self.assertIn("DNS", failed["error"])
+        self.assert_private(failed)
+        self.assert_private(self.cli_json("status"))
+        self.assert_completion("link_failed")
+        self.assert_cleanup()
+
+    def check_cancel(self, mode):
+        self.start_pending(mode)
+        stopped = self.cli_json("stop", self.start_id, timeout=6)
+        self.assertEqual(stopped["status"], "stopped")
+        self.assert_private(stopped)
+        self.assert_private(self.cli_json("status"))
+        self.assertFalse(list(self.inbox.glob("*.json")))
+        self.assert_cleanup()
+
+    def test_cancel_during_registration(self):
+        self.check_cancel("registering")
+
+    def test_cancel_stuck_resolution_and_terminate_unresponsive_tunnel(self):
+        self.check_cancel("blocked")
+
+    def check_late_parent(self, mode, kind):
+        self.addCleanup(cleanup_receivers, self.env)
+        self.command = simulate(self.env, mode)
+        pending = self.cli_json("receive", "--detach", timeout=10)
+        self.assertEqual(pending["status"], "starting")
+        self.assertNotIn("error", pending)
+        self.start_id = pending["start_id"]
+        self.inbox = Path(self.env["PI_WAKE_ROOT"]) / "inbox/test-session"
+        self.token, = [p.stem for p in (self.root / "state").glob("*.json")]
+        self.assert_private(pending)
+        self.assert_completion(kind)
+        return self.cli_json("status", self.start_id)
+
+    def test_handoff_wins_over_ready_before_parent_poll(self):
+        ready = self.check_late_parent("race_ready", "link_ready")
+        self.assertTrue(ready["active"])
+        self.assertEqual(ready["token"], self.token)
+
+    def test_handoff_wins_over_failure_and_exit_before_parent_poll(self):
+        failed = self.check_late_parent("race_failure", "link_failed")
+        self.assertIn("DNS", failed["error"])
+        self.assert_private(failed)
+
+
 class ChannelTests(LinkFixture):
     @unittest.skipUnless(os.environ.get("AGENT_LINK_LIVE_TEST") == "1", "opens public Quick Tunnels")
     def test_public_quick_tunnel_and_resume(self):
         self.env["HOME"] = str(self.root)
         start = time.monotonic()
-        invitation = self.cli_json("receive", "--detach", "--note", "live test", timeout=150)
+        self.addCleanup(cleanup_receivers, self.env)
+        invitation = self.await_start(self.cli_json("receive", "--detach", "--note", "live test", timeout=20))
+        self.assertTrue(invitation["active"], invitation.get("error"))
         created_at = time.monotonic()
         token = invitation["token"]
         self.tokens.append(token)
@@ -665,7 +876,7 @@ class ChannelTests(LinkFixture):
         code, body = request("/file?name=hello.txt", "PUT", b"hello")
         self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
         self.cli_json("stop", token)
-        resumed = self.resume_channel(token, timeout=150)
+        resumed = self.resume_channel(token, timeout=20)
         self.assertEqual(resumed["mode"], "quick")
         self.assertTrue(resumed["link_changed"])
         self.assertNotEqual(resumed["link"], link)
@@ -714,43 +925,19 @@ class ChannelTests(LinkFixture):
         self.assertEqual(code, 200)
         info = json.loads(body)
         self.assertIsNone(info["max_bytes"])
-        limit = 50 * 1024**3
-        self.assertEqual(info["max_file_bytes"], limit)
-        self.assertIn("Total upload limit: unlimited", info["instructions"])
-        self.assertIn("Per-file limit: 50 GiB", info["instructions"])
-        self.assertNotIn("95 MB", info["instructions"])
-
         code, body, _ = http_request(link + "/begin", "POST", b"{}")
         self.assertEqual(code, 200)
         begin = json.loads(body)
         self.assertIsNone(begin["maxBytes"])
-        self.assertEqual(begin["maxFileBytes"], info["max_file_bytes"])
 
-        # Reserve exactly 50 GiB with one chunk of a sparse file. Another file
-        # must still fit: the cap applies to each file, not their combined size.
-        chunk_size = begin["chunkSize"]
-        last = limit // chunk_size - 1
-        url = f"{link}/chunk?fid=large&index={last}&size={limit}&name=large.bin"
-        code, body, _ = http_request(url, "PUT", b"x" * chunk_size)
+        # Send only the last byte. The receiver reserves a sparse file.
+        last = 8192
+        size = last * begin["chunkSize"] + 1
+        url = f"{link}/chunk?fid=large&index={last}&size={size}&name=large.bin"
+        code, body, _ = http_request(url, "PUT", b"x")
         self.assertEqual(code, 200, body)
         self.assertEqual(json.loads(body), {"done": 1, "chunks": last + 1})
         self.assertEqual(http_request(link + "/file?name=more", "PUT", b"x")[0], 200)
-
-    def test_oversized_file_rejected_by_both_endpoints_and_client(self):
-        link = self.start_channel()["link"]
-        size = 50 * 1024**3 + 1
-        last = (size - 1) // module.CHUNK_SIZE
-        url = f"{link}/chunk?fid=over&index={last}&size={size}&name=over.bin"
-        self.assertEqual(http_request(url, "PUT", b"x")[0], 413)
-        headers = {"Content-Length": str(size)}
-        self.assertEqual(http_request(link + "/file?name=over", "PUT", b"", headers)[0], 413)
-
-        path = self.root / "over.bin"
-        with path.open("wb") as f:
-            f.truncate(size)
-        with self.assertRaisesRegex(module.UploadError, "50 GiB"):
-            module.upload_files(link, [str(path)])
-
     def test_raw_upload_identifies_client_and_spoofed_role_is_still_incoming(self):
         data = self.start_channel()
         link, token = data["link"], data["token"]

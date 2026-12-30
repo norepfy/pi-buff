@@ -60,7 +60,9 @@ test("the worker sees an opaque prefix, not target IDs; a later tool call uses t
     registerTool(tool: any) { if (tool.name === "lark_manage") manage = tool; },
     sendMessage(message: any) { prompts.push(message); },
   } as never);
-  events.get("session_start")!({}, { ui: { setStatus() {} }, abort() {}, shutdown() {} });
+  events.get("session_start")!({}, {
+    ui: { setStatus() {} }, abort() {}, shutdown() {}, isIdle: () => true, hasPendingMessages: () => false,
+  });
   await bot.drain();
   const start = (i: number) => events.get("message_start")!({ message: { ...prompts[i], role: "custom" } });
   start(0);

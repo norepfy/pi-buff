@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import * as ActualLark from "@larksuiteoapi/node-sdk";
 import { LarkTransport, type LarkSdk } from "../../../../packages/pi-lark/src/lark.ts";
-import { ApprovalCards } from "../../../../packages/pi-lark/src/approval.ts";
+import { InteractionCards } from "../../../../packages/pi-lark/src/cards.ts";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { registerPushTools } from "../../../../packages/pi-lark/src/push-tools.ts";
 import { readConfigSnapshot, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
@@ -64,36 +64,37 @@ function fakeSdk() {
   };
 }
 
-test("approval uses card.action.trigger operator, message and chat, not IDs in the button", { timeout: 3000 }, async () => {
+test("only the original sender can answer a card once in its original chat", { timeout: 3000 }, async () => {
   const fake = fakeSdk(), transport = new LarkTransport(config, undefined, fake.sdk);
-  const approvals = new ApprovalCards();
-  transport.setCardActionHandler(async (...args) => { approvals.handle(...args); });
-  let executions = 0;
-  const result = approvals.run(transport, { chat: "oc_1", sender: "ou_one", title: "Confirm deletion", button: "Confirm", details: "File" },
-    new AbortController().signal, async () => { executions++; return { status: "Deleted", text: "done" }; });
+  const cards = new InteractionCards();
+  transport.setCardActionHandler(async (...args) => { cards.handle(...args); });
+  const result = cards.ask(transport, { chat: "oc_1", sender: "ou_one", title: "Choose", choices: ["A", "B"] },
+    new AbortController().signal, async () => {});
   await new Promise(resolve => setImmediate(resolve));
   const sent = JSON.parse(fake.calls.create[0].data.content);
-  const value = sent.body.elements.find((el: any) => el.type === "danger").behaviors[0].value;
-  const click = (id: string) => fake.action({ operator: { open_id: id },
-    context: { open_message_id: "out-1", open_chat_id: "oc_1" }, action: { value: { ...value, operatorId: "ou_one" } } });
-  await click("ou_other");
-  assert.equal(executions, 0);
-  await click("ou_one");
-  assert.equal(await result, "done");
-  assert.equal(executions, 1);
-  assert.match(fake.calls.patch[0].data.content, /Deleted/);
+  const buttons = sent.body.elements.filter((el: any) => el.tag === "button");
+  const click = (index: number, id = "ou_one", chat = "oc_1", message = "out-1") => fake.action({
+    operator: { open_id: id }, context: { open_message_id: message, open_chat_id: chat },
+    action: { value: { ...buttons[index].behaviors[0].value, operatorId: "ou_one" } },
+  });
+  await click(0, "ou_other");
+  await click(0, "ou_one", "oc_2");
+  await click(0, "ou_one", "oc_1", "out-2");
+  await click(1);
+  await click(0);
+  assert.equal(await result, 1);
+  assert.equal(fake.calls.patch.length, 1);
+  assert.doesNotMatch(fake.calls.patch[0].data.content, /button/);
 });
 
-test("unanswered approval expires without a click and removes buttons", async t => {
+test("an unanswered card expires without a click and removes buttons", async t => {
   const fake = fakeSdk(), transport = new LarkTransport(config, undefined, fake.sdk);
-  const approvals = new ApprovalCards();
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  const result = approvals.run(transport, { chat: "oc_1", sender: "ou_one", title: "Confirm", button: "Confirm", details: "File" },
-    new AbortController().signal, async () => assert.fail("expired operation executed"));
+  const result = new InteractionCards().ask(transport, { chat: "oc_1", sender: "ou_one", title: "Continue?" },
+    new AbortController().signal, async () => {});
   await new Promise(resolve => setImmediate(resolve));
   t.mock.timers.tick(120_001);
   await assert.rejects(result, /timed out/);
-  assert.match(fake.calls.patch[0].data.content, /超时.*未执行/);
   assert.doesNotMatch(fake.calls.patch[0].data.content, /button/);
 });
 

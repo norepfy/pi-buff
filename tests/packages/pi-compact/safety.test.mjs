@@ -242,9 +242,11 @@ test("focus marks both cut edges and keeps nearby negation for assistant and too
     const id=sm.appendMessage(role==="assistant" ? {role,content,stopReason:"stop"} :
       {role,content,toolName:"bash",toolCallId:"x",isError:false});
     const summary=checkpoint(sm.getBranch(),1,11000,"R-42");
-    const line=summary.split("\n").find(l=>l.includes(disputed));
-    assert.ok(line?.includes(id) && line.includes("… ") && line.endsWith(" …"),line);
-    assert.ok(line.includes(denial),line);
+    const excerpt=summary.split(/\n(?=\[)/).find(part=>part.includes(disputed));
+    assert.ok(excerpt?.includes(id),summary);
+    const start=excerpt.indexOf(denial), claim=excerpt.indexOf(disputed);
+    assert.ok(start>=0 && start<claim,excerpt);
+    assert.ok(excerpt.slice(0,start).includes("…") && excerpt.slice(claim+disputed.length).includes("…"),excerpt);
     assert.ok(summary.length<=11000);
   }
 });

@@ -26,7 +26,9 @@ test("registers with begin, addon URL, pending poll, and returns credentials", a
   assert.match(shown, /createOnly=true/);
   const addons = JSON.parse(gunzipSync(Buffer.from(new URL(shown).searchParams.get("addons")!, "base64url")).toString("utf8"));
   assert.equal(addons.preset, false);
-  assert.deepEqual(addons.events.items.tenant, ["im.message.receive_v1"]);
+  const events = new Set(addons.events.items.tenant);
+  assert.ok(events.has("im.message.receive_v1"));
+  assert.ok(events.has("im.message.recalled_v1"));
   assert.deepEqual(addons.scopes.tenant, ["im:message:send_as_bot", "im:message.p2p_msg:readonly", "im:message.group_at_msg:readonly", "im:message:readonly", "im:message:update", "im:resource:upload", "cardkit:card:write"]);
   assert.deepEqual(addons.callbacks.items, ["card.action.trigger"]);
   assert.equal(new URL(shown).hostname, "open.feishu.cn");

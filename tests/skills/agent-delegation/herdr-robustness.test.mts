@@ -112,8 +112,8 @@ test('claudeTurn handles compaction, isMeta, turn_duration and background task r
   for (let n = 1; n < lines.length; n++) assert.throws(() =>
     claudeTurn(lines.slice(0, n).join('\n') + '\n', sessionId, 'go', { requireTurnDuration: true }));
   // A summary is not a request. User input in the same position is.
-  assert.equal(claudeTurn(whole, sessionId, 'go').added, 0);
-  assert.equal(claudeTurn(restored({}), sessionId, 'go').added, 7);
+  assert.equal(claudeTurn(whole, sessionId, 'go').added.length, 0);
+  assert.equal(claudeTurn(restored({}), sessionId, 'go').added.length, 1);
 
   // Trailing end_turn chunk after turn_duration invalidates hasTurnDuration
   const splitAfterDuration = jsonl([
@@ -133,7 +133,7 @@ test('claudeTurn handles compaction, isMeta, turn_duration and background task r
     { ...base, type: 'assistant', uuid: 'a2', parentUuid: 'u2', message: { id: 'm2', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'second' }] } },
   ]);
   const pasted = claudeTurn(forged, sessionId, 'go');
-  assert.deepEqual([pasted.text, pasted.added > 0], ['second', true]);
+  assert.deepEqual([pasted.text, pasted.added.length > 0], ['second', true]);
 
   // Compaction with wrong logicalParentUuid still rejected
   const badCompact = jsonl([
@@ -149,7 +149,7 @@ test('claudeTurn handles compaction, isMeta, turn_duration and background task r
     { ...base, type: 'user', uuid: 'u2', parentUuid: 'u1', message: { content: 'also' } },
     { ...base, type: 'assistant', uuid: 'a1', parentUuid: 'u2', message: { id: 'msg1', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] } },
   ]);
-  assert.deepEqual([claudeTurn(plainUser, sessionId, 'go').text, claudeTurn(plainUser, sessionId, 'go').added], ['done', 4]);
+  assert.deepEqual([claudeTurn(plainUser, sessionId, 'go').text, claudeTurn(plainUser, sessionId, 'go').added], ['done', ['also']]);
 
   // requireTurnDuration rejects end_turn without turn_duration
   const noDuration = jsonl([
@@ -357,6 +357,17 @@ if (cmd === 'pane current') {
   process.exit(0);
 } else if (cmd === 'agent list') {
   ok({ agents: [] });
+} else if (cmd === 'agent prompt') {
+  if (!state.agentStarted || args[2] !== state.childPane || state.agentStatus === 'blocked') process.exit(1);
+  const rows = fs.readFileSync(state.transcript, 'utf8').trim().split('\\n').map(JSON.parse);
+  const id = 'p' + rows.length;
+  const append = row => fs.appendFileSync(state.transcript, JSON.stringify({ sessionId: state.sessionId, cwd, ...row }) + '\\n');
+  append({ type: 'user', uuid: id, parentUuid: rows.at(-1).uuid,
+    message: { content: args[3].replaceAll('\\t', '    ').split('\\n').map(line => line.trimEnd()).join('\\n') } });
+  append({ type: 'assistant', uuid: id + 'a', parentUuid: id, message: { model: 'test', role: 'assistant',
+    stop_reason: 'end_turn', content: [{ type: 'text', text: args[3] + '-done' }] } });
+  fs.writeFileSync(statePath, JSON.stringify({ ...state, agentStatus: 'idle' }));
+  ok({});
 } else if (cmd === 'agent get') {
   // The user writes again after the reply was accepted, before the tab closes.
   const receipts = ${JSON.stringify(join(home, '.agent-delegation'))};
@@ -500,6 +511,47 @@ test('async run without pi-wake reports wake: false and writes no inbox file', a
     cwd: sim.cwd, env: sim.env, timeout: 10000,
   });
   assert.equal(JSON.parse(collected).result, 'claude-done');
+});
+
+for (const keep of [true, false]) test('retained native conversation: direct ask, independent collection, keep=' + keep, async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'working', transcriptMode: 'idle_ok' });
+  const cli = (cwd: string, ...args: string[]) => exec(delegateBin, args, { cwd, env: sim.env, timeout: 15000 })
+    .then(r => JSON.parse(r.stdout));
+  const call = (...args: string[]) => cli(sim.cwd, ...args);
+  const state = () => JSON.parse(readFileSync(sim.statePath, 'utf8'));
+  const set = (patch: object) => writeFileSync(sim.statePath, JSON.stringify({ ...state(), ...patch }));
+  const first = await call('run', '--async', '--kind', 'claude', '--authorized', 'session', '--task', 'start', ...(keep ? ['--keep'] : []));
+  const { sessionId, transcript } = state();
+  const extra = 'extra  \r\n\tline';
+  const steer = () => call('steer', first.receipt, '--task', extra);
+  const reason = (expected: string) => (e: any) => JSON.parse(e.stdout).reason === expected;
+  set({ agentStatus: 'blocked' });
+  await assert.rejects(steer, reason('agent_blocked'));
+  if (!keep) {
+    sim.visit();
+    writeFileSync(transcript, jsonl([{ sessionId, cwd: sim.cwd, type: 'user', uuid: 'u2',
+      parentUuid: 'a1', message: { content: 'condition' } }]), { flag: 'a' });
+  }
+  set({ agentStatus: 'working' });
+  assert.equal((await steer()).status, 'queued');
+  assert.equal((await call('wait', first.receipt)).status, 'ready');
+  assert.deepEqual(await cli(sim.dir, 'pending'), []);
+  await assert.rejects(cli(sim.dir, 'collect', first.receipt), reason('wrong_directory'));
+  const ask = (receipt: string) => cli(sim.dir, 'ask', receipt, '--task', 'again');
+  await call('revoke', '--kind', 'claude');
+  await assert.rejects(ask(first.receipt), reason('authorization_required'));
+  await call('grant', '--kind', 'claude');
+  const next = await ask(first.receipt);
+  assert.deepEqual([next.session, next.pane, next.result, next.cleanup], [sessionId, first.pane, 'again-done', 'kept']);
+  await assert.rejects(ask(first.receipt), reason('receipt_unavailable'));
+  const old = await call('collect', first.receipt);
+  assert.deepEqual([old.result, old.cleanup, old.reason], [extra + '-done', 'kept', keep ? undefined : 'user_active']);
+  await assert.rejects(call('collect', first.receipt), reason('already_collected'));
+  const before = readFileSync(transcript, 'utf8');
+  set({ sessionId: 'e34b9db2-c77e-433e-aac8-14816259f256' });
+  await assert.rejects(ask(next.receipt), reason('session_changed'));
+  assert.equal(readFileSync(transcript, 'utf8'), before);
+  assert.ok(!existsSync(sim.closedLog));
 });
 
 test('a submitted follow-up keeps the pane and prevents ask even after focus returns to the parent', async t => {

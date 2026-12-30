@@ -64,12 +64,14 @@ def read_response(urls, headers, read, *, offset=0, timeout=30):
         if attempt:
             time.sleep(0.5 * attempt)
         url = urls[(offset + attempt) % len(urls)]
-        request = Request(url, headers={k: v for k, v in headers.items() if k.lower() != "cookie"})
+        request = Request(url)
         for key, value in headers.items():
-            if key.lower() == "cookie":
-                if not url.startswith((PAGES_API, PLAY_API)):
-                    raise DownloadError("Refusing to send a Cookie outside the player APIs")
+            if key.lower() != "cookie":
+                request.add_header(key, value)
+            elif url.startswith((PAGES_API, PLAY_API)):
                 request.add_unredirected_header(key, value)
+            else:
+                raise DownloadError("Refusing to send a Cookie outside the player APIs")
         try:
             with urlopen(request, timeout=timeout) as response:
                 return read(response)
@@ -156,19 +158,15 @@ def safe_filename(value: str, fallback: str, max_bytes: int = 255) -> str:
     return stem[:max_bytes].decode("utf-8", "ignore").rstrip(" .")
 
 
-def media_urls(playurl: dict) -> list[str]:
-    entries = playurl.get("durl") or []
-    urls: list[str] = []
-    for entry in entries:
-        for key in ("url", "backup_url", "backupUrl"):
-            candidates = entry.get(key, []) if key != "url" else [entry.get(key)]
-            if isinstance(candidates, str):
-                candidates = [candidates]
-            elif not candidates:
-                candidates = []
-            for candidate in candidates:
-                if candidate and candidate not in urls:
-                    urls.append(candidate)
+def media_urls(entry: dict) -> list[str]:
+    urls = []
+    for key in ("url", "backup_url", "backupUrl"):
+        candidates = entry.get(key) or []
+        if isinstance(candidates, str):
+            candidates = [candidates]
+        for url in candidates:
+            if url and url not in urls:
+                urls.append(url)
     return urls
 
 
@@ -213,7 +211,7 @@ def validate_mp4_brand(stream, payload: int) -> None:
 
 
 def validate_mp4(path: Path, size: int) -> None:
-    """Check container boundaries and decode a frame from a non-cover video stream."""
+    """Check the container and decode all video (excluding cover art) and audio to EOF."""
     missing = {b"ftyp", b"moov", b"mdat"}
     with path.open("rb") as stream:
         while stream.tell() < size:
@@ -240,10 +238,10 @@ def validate_mp4(path: Path, size: int) -> None:
         raise DownloadError("Missing MP4 file type, movie information or media data")
     result = subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-f", "mov", "-i", str(path),
-        "-map", "0:V:0", "-frames:v", "1", "-abort_on", "empty_output", "-f", "null", "-",
+        "-map", "0:V", "-map", "0:a?", "-abort_on", "empty_output_stream", "-f", "null", "-",
     ], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode:
-        raise DownloadError("No decodable MP4 video frame")
+        raise DownloadError("MP4 validation failed: missing or undecodable video or damaged audio")
 
 
 def download_parallel(
@@ -322,8 +320,9 @@ def download_parallel(
             futures = [pool.submit(fetch_chunk, i, start, end) for i, (start, end) in enumerate(chunks)]
             for future in as_completed(futures):
                 future.result()
+        transfer_seconds = time.perf_counter() - started
         if show_progress:
-            print()
+            print("\nVerifying MP4...")
         if completed != size or part.stat().st_size != size:
             raise DownloadError("Downloaded size mismatch")
         validate_mp4(part, size)
@@ -338,7 +337,7 @@ def download_parallel(
                     os.link(part, output)
             except FileExistsError as exc:
                 raise DownloadError(f"Output exists (use --force to overwrite): {output}") from exc
-    return time.perf_counter() - started
+    return transfer_seconds
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -394,7 +393,8 @@ def main() -> int:
         durl_entries = playurl.get("durl") or []
         if len(durl_entries) > 1:
             raise DownloadError("Multiple progressive segments are not supported. Use a tool that can merge them with ffmpeg.")
-        urls = media_urls(playurl)
+        entry = durl_entries[0] if durl_entries else {}
+        urls = media_urls(entry)
         # These fields leave the API boundary via filenames, output or media requests.
         if cookie:
             for pair in cookie.split(";"):
@@ -405,7 +405,6 @@ def main() -> int:
             if playurl.get("dash"):
                 raise DownloadError("Only DASH streams available at this quality. Try a lower --quality or a DASH downloader with ffmpeg.")
             raise DownloadError("No media URL returned. Check sign-in and video access.")
-        entry = durl_entries[0]
         for declared in (playurl.get("format"), entry.get("format")):
             if declared and not re.fullmatch(r"(?:hd)?mp4(?:_?[0-9]+)?", declared, re.IGNORECASE):
                 raise DownloadError("Only single progressive MP4 streams are supported. Use ffmpeg for other formats.")

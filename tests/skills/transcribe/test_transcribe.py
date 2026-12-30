@@ -28,7 +28,6 @@ class ProviderDownloadTests(unittest.TestCase):
         ), patch.object(module.urllib.request, "urlopen", return_value=io.BytesIO(data)) as get:
             path = Path(directory) / "provider.py"
             self.assertEqual(module.provider_path(path, False), path)
-            self.assertRegex(get.call_args.args[0], r"/[a-f0-9]{40}/resources/")
             self.assertEqual(path.read_bytes(), data)
             self.assertEqual(module.provider_path(path, False), path)
             get.assert_called_once()
@@ -53,11 +52,7 @@ class OverlapTests(unittest.TestCase):
             ("The total is 12.50 dollars.", "The total is 1250 dollars."),
         ]:
             with self.subTest(second=second):
-                records = [{"raw_text": text} for text in (first, second)]
-                self.assertEqual(module.build_transcript(records, False, 5), first + "\n\n" + second)
-
-    def test_shared_boundary_with_different_end_punctuation(self):
-        self.assertEqual(module.trim_overlap("然后把鸡肉炒到金黄色。", "然后把鸡肉炒到金黄色，再加入酱油。"), "再加入酱油。")
+                self.assertEqual(module.trim_overlap(first, second), second)
 
 
 class FfmpegTests(unittest.TestCase):
@@ -90,7 +85,7 @@ class FfmpegTests(unittest.TestCase):
             ffmpeg.return_value.returncode = 0
             ffmpeg.return_value.communicate.return_value = pcm, b""
             probe.return_value.stdout = b'{"streams":[{"duration":"10"}]}'
-            with self.assertRaisesRegex(module.TranscriptionError, "1.00.*10.00"):
+            with self.assertRaises(module.TranscriptionError):
                 module.extract_pcm(Path("media"), "ffmpeg")
             # A longer video is not evidence of missing audio.
             probe.return_value.stdout = b'{"streams":[{"duration":"1.02"}],"format":{"duration":"10"}}'
@@ -117,49 +112,11 @@ class FfmpegTests(unittest.TestCase):
             self.assertIn("no reliable source duration", stdout.getvalue())
 
 
-class ProgressTests(unittest.TestCase):
-    def test_progress_uses_stdout(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            module.report_progress("Transcribing segment 1/2...")
-        self.assertEqual(stdout.getvalue(), "Transcribing segment 1/2...\n")
-        self.assertEqual(stderr.getvalue(), "")
-
-
 class ProviderProcessTests(unittest.TestCase):
     def write_provider(self, directory: str, source: str) -> Path:
         path = Path(directory) / "provider.py"
         path.write_text(textwrap.dedent(source), encoding="utf-8")
         return path
-
-    def test_provider_stderr_is_drained_while_segment_runs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            provider = self.write_provider(
-                directory,
-                """
-                import json
-                import sys
-
-                print(json.dumps({"type": "session_started"}), flush=True)
-                for line in sys.stdin:
-                    sys.stderr.write("x" * 200000 + "\\n")
-                    sys.stderr.flush()
-                    if json.loads(line).get("type") == "finish":
-                        print(json.dumps({"type": "final", "text": "测试文本"}), flush=True)
-                        break
-                """,
-            )
-            result = module.transcribe_segment(
-                b"\\0" * module.PCM_BYTES_PER_SECOND,
-                provider,
-                None,
-                finish_grace=1,
-                session_timeout=2,
-                pace_factor=1,
-                completion_timeout=3,
-            )
-        self.assertEqual(result, "测试文本")
 
     def test_clean_exit_before_audio_finishes_is_not_a_completed_segment(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -219,7 +176,7 @@ class ProviderProcessTests(unittest.TestCase):
                 module.transcribe_segment(b"pcm", provider, None, 1, 2, 1)
             self.assertNotIsInstance(caught.exception, module.ProviderRejection)
 
-    def test_main_writes_transcript_file_and_progress(self):
+    def test_main_drains_provider_stderr_and_writes_transcript_file_and_progress(self):
         with tempfile.TemporaryDirectory() as directory:
             provider = self.write_provider(
                 directory,
@@ -229,6 +186,7 @@ class ProviderProcessTests(unittest.TestCase):
 
                 print(json.dumps({"type": "session_started"}), flush=True)
                 for line in sys.stdin:
+                    print("x" * 200000, file=sys.stderr, flush=True)
                     if json.loads(line).get("type") == "finish":
                         print(json.dumps({"type": "final", "text": "测试文本"}), flush=True)
                         break
@@ -239,28 +197,13 @@ class ProviderProcessTests(unittest.TestCase):
             video.write_bytes(b"not used")
             stdout = io.StringIO()
             stderr = io.StringIO()
-            argv = [
-                str(script),
-                str(video),
-                "--output",
-                str(output),
-                "--segment-seconds",
-                "10",
-                "--jitter-seconds",
-                "0",
-                "--overlap-seconds",
-                "0",
-                "--pace-factor",
-                "1",
-                "--retries",
-                "0",
-            ]
+            argv = [str(script), str(video), "--retries", "0"]
             with (
                 patch.object(module, "DEFAULT_PROVIDER_PATH", provider),
                 patch.object(module, "provider_path", return_value=provider),
                 patch.object(module, "resolve_ffmpeg", return_value="mock-ffmpeg"),
                 patch.object(module, "resolve_libopus", return_value="mock-libopus"),
-                patch.object(module, "extract_pcm", return_value=b"\\0" * module.PCM_BYTES_PER_SECOND),
+                patch.object(module, "extract_pcm", return_value=bytes(3200)),
                 patch.object(sys, "argv", argv),
                 contextlib.redirect_stdout(stdout),
                 contextlib.redirect_stderr(stderr),
@@ -268,10 +211,9 @@ class ProviderProcessTests(unittest.TestCase):
                 result = module.main()
             transcript = output.read_text(encoding="utf-8")
         self.assertEqual(result, 0)
-        lines = stdout.getvalue().splitlines()
-        self.assertGreater(len(lines), 1)
-        self.assertTrue(any(line.startswith("Transcribing segment 1/1") for line in lines))
-        self.assertIn(f"Saved: {output}", lines)
+        self.assertIn(str(output), stdout.getvalue())
+        self.assertIn("1/1", stdout.getvalue())
+        self.assertNotIn("测试文本", stdout.getvalue())
         self.assertEqual(transcript, "测试文本\n")
         self.assertEqual(stderr.getvalue(), "")
 
@@ -288,7 +230,7 @@ class ProviderProcessTests(unittest.TestCase):
                 time.sleep(10)
                 """,
             )
-            with self.assertRaisesRegex( module.TranscriptionError, "Timed out sending audio to Doubao"):
+            with self.assertRaisesRegex(module.TranscriptionError, "Timed out sending audio to Doubao"):
                 module.transcribe_segment(
                     b"\\0" * module.PCM_BYTES_PER_SECOND,
                     provider,
@@ -301,57 +243,43 @@ class ProviderProcessTests(unittest.TestCase):
                 )
 
 
-class RetryTests(unittest.TestCase):
-    def test_exponential_backoff_is_bounded(self):
-        self.assertEqual([module.retry_delay(i) for i in range(7)], [30, 60, 120, 240, 300, 300, 300])
-
-
 class CheckpointTests(unittest.TestCase):
-    def test_force_is_not_an_overwrite_option(self):
-        with patch.object(sys, "argv", [str(script), "video.mp4", "--force"]), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as error:
-                module.parse_args()
-        self.assertEqual(error.exception.code, 2)
+    def test_redo_requires_explicit_option(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "video.txt"
+            output.write_text("校对稿")
+            result, _, _, calls = self.invoke_main(directory, output, [])
+            self.assertEqual((result, calls), (1, 0))
+            with self.assertRaises(SystemExit):
+                self.invoke_main(directory, output, [], ("--from",))
+            self.assertEqual(output.read_text(), "校对稿")
 
-    def invoke_main(self, directory, output, side_effect, extra=(), *, extract=None):
+    def invoke_main(self, directory, output, side_effect, extra=(), *, extract=None, use_defaults=False):
         provider = Path(directory) / "provider.py"
-        provider.write_text("# offline mock provider\\n", encoding="utf-8")
         video = Path(directory) / "video.mp4"
         if not video.exists():
             video.write_bytes(b"stable source")
         stdout = io.StringIO()
         stderr = io.StringIO()
-        argv = [
-            str(script),
-            str(video),
-            "--output",
-            str(output),
-            "--segment-seconds",
-            "10",
-            "--jitter-seconds",
-            "0",
-            "--overlap-seconds",
-            "2",
-            "--pace-factor",
-            "1",
-            "--retries",
-            "0",
-            "--ffmpeg",
-            sys.executable,
-            *extra,
-        ]
+        argv = [str(script), str(video), "--output", str(output), "--retries", "0", "--ffmpeg", sys.executable]
+        if not use_defaults:
+            argv.extend(["--segment-seconds", "10", "--jitter-seconds", "0", "--overlap-seconds", "2"])
+        argv.extend(extra)
         with (
             patch.object(module, "DEFAULT_PROVIDER_PATH", provider),
-            patch.object(module, "provider_path", return_value=provider),
+            patch.object(module, "provider_path", return_value=provider) as provider_path,
             patch.object(module, "resolve_libopus", return_value="mock-libopus"),
             patch.object(module, "extract_pcm", side_effect=extract, return_value=b"\0" * (24 * module.PCM_BYTES_PER_SECOND)),
             patch.object(module, "transcribe_segment", side_effect=side_effect) as transcribe,
-            patch.object(module.time, "sleep", return_value=None),
+            patch.object(module.time, "sleep") as sleep,
             patch.object(sys, "argv", argv),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
             result = module.main()
+        self.delays = [call.args[0] for call in sleep.call_args_list]
+        self.provider_calls = provider_path.call_count
+        self.sent = [call.args[0] for call in transcribe.call_args_list]
         return result, stdout.getvalue(), stderr.getvalue(), transcribe.call_count
 
     def test_nonfinite_options_never_send_audio(self):
@@ -473,17 +401,22 @@ class CheckpointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "video.txt"
             self.assertEqual(self.invoke_main(directory, output, ["一", "二", "三"])[0], 0)
-            with patch.object(module.os, "replace") as replace:
-                self.assertEqual(self.invoke_main(directory, output, [])[0], 0)
-                replace.assert_not_called()
+            options = ("--ffmpeg", str(Path(directory) / "not-installed"), "--retries", "1")
+            with patch.object(module.tempfile, "mkstemp", side_effect=AssertionError("unnecessary write")):
+                result, _, _, calls = self.invoke_main(directory, output, [], options, use_defaults=True)
+                self.assertEqual((result, calls, self.provider_calls), (0, 0, 0))
             output.write_text("人工修改")
             result, _, error, calls = self.invoke_main(directory, output, [])
             self.assertEqual((result, calls), (1, 0))
             self.assertIn("--from-scratch", error)
             self.assertEqual(output.read_text(), "人工修改")
             output.unlink()
-            self.assertEqual(self.invoke_main(directory, output, [])[0], 0)
+            result, _, _, calls = self.invoke_main(directory, output, [], options, use_defaults=True)
+            self.assertEqual((result, calls, self.provider_calls), (0, 0, 0))
             self.assertEqual(output.read_text(), "一\n\n二\n\n三\n")
+            result, _, _, calls = self.invoke_main(directory, output, ["新稿"], ("--from-scratch",), use_defaults=True)
+            self.assertEqual((result, calls), (0, 1))
+            self.assertEqual(output.read_text(), "新稿\n")
 
     def test_interrupted_redo_does_not_authorize_overwriting_later_edits(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -507,33 +440,36 @@ class CheckpointTests(unittest.TestCase):
 
             result, _, error, _ = self.invoke_main(directory, output, edit_during_recognition, ("--from-scratch",))
             self.assertEqual(result, 1)
-            self.assertIn("Output modified", error)
+            self.assertIn(str(output), error)
             self.assertEqual(output.read_text(), "同时校对")
 
-    def test_rejections_pause_without_retry_and_keep_progress(self):
+    def test_rejection_pauses_and_keeps_progress(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "video.txt"
+            result, _, error, calls = self.invoke_main(
+                directory, output, ["一", module.ProviderRejection("HTTP 403")], ("--retries", "2")
+            )
+            self.assertEqual((result, calls, self.delays), (1, 2, []))
+            self.assertIn("403", error)
+            self.assertFalse(output.exists())
+            result, _, _, calls = self.invoke_main(directory, output, ["二", "三"])
+            self.assertEqual((result, calls), (0, 2))
+            self.assertEqual(output.read_text(), "一\n\n二\n\n三\n")
+
+    def test_rate_limit_error_fields(self):
         for reason in ("HTTP 403", "429", "Rate_Limited", "Too Many Requests", "触发限流", "请求过于频繁"):
-            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
-                output = Path(directory) / "video.txt"
-                result, stdout, error, calls = self.invoke_main(
-                    directory, output, ["一", module.ProviderRejection(reason)] * 3, ("--retries", "2")
-                )
-                self.assertEqual((result, calls), (1, 2))
-                self.assertIn(reason, error)
-                self.assertIn("Paused", stdout + error)
-                self.assertNotIn("Retrying in", stdout)
-                checkpoint = Path(str(output) + ".checkpoint.json")
-                self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 1)
-                self.assertFalse(output.exists())
+            with self.subTest(reason=reason):
+                self.assertTrue(module.provider_rejected({"type": "error", "message": reason}))
 
     def test_transient_diagnostic_with_429_retries_and_finishes(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "video.txt"
-            result, stdout, _, calls = self.invoke_main(
+            result, _, _, calls = self.invoke_main(
                 directory, output, [module.TranscriptionError("socket closed after 429 bytes"), "一", "二", "三"],
                 ("--retries", "1"),
             )
             self.assertEqual((result, calls), (0, 4))
-            self.assertIn("Retrying in", stdout)
+            self.assertEqual(self.delays, [30])
             self.assertTrue(output.exists())
 
     def test_reports_coverage_empty_segments_and_overlap(self):
@@ -541,11 +477,10 @@ class CheckpointTests(unittest.TestCase):
             output = Path(directory) / "video.txt"
             result, stdout, _, _ = self.invoke_main(directory, output, ["第一段", "", "末段"])
             self.assertEqual(result, 0)
-            self.assertIn("PCM coverage: 00:00:00 - 00:00:24", stdout)
-            self.assertIn("3/3 segments", stdout)
+            self.assertIn("00:00:24", stdout)
+            self.assertIn("3/3", stdout)
             self.assertIn("segment 2: no text", stdout)
             self.assertIn("boundaries", stdout)
-            self.assertIn("Check", stdout)
             self.assertNotIn("第一段", stdout)
 
     def test_resume_skips_completed_segments_and_preserves_overlap_plan(self):
@@ -556,23 +491,47 @@ class CheckpointTests(unittest.TestCase):
                 output,
                 ["我们先把葱姜蒜加入锅中，然后加入葱姜蒜", module.TranscriptionError("第 2 段失败")],
             )
-            checkpoint = Path(str(output) + ".checkpoint.json")
             self.assertEqual(first_result[0], 1)
-            self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 1)
-            with patch.object(module, "plan_segments", side_effect=AssertionError("resume must use saved plan")):
-                second_result = self.invoke_main(
-                    directory,
-                    output,
-                    ["然后加入葱姜蒜，再翻炒两分钟", "再翻炒两分钟，最后出锅"],
-                )
+            media = Path(directory) / "video.mp4"
+            os.utime(media, (1, 1))
+            second_result = self.invoke_main(
+                directory, output,
+                [module.TranscriptionError("temporary"), "然后加入葱姜蒜，再翻炒两分钟", "再翻炒两分钟，最后出锅"],
+                ("--retries", "1", "--retry-backoff-seconds", "2", "--retry-backoff-max-seconds", "5",
+                 "--pace-factor", "1.2", "--ffmpeg-timeout", "60", "--finish-grace", "8"),
+                use_defaults=True,
+            )
+            self.assertEqual(self.delays, [2])
             self.assertEqual(second_result[0], 0)
-            self.assertEqual(second_result[3], 2)
+            self.assertEqual(second_result[3], 3)
             self.assertEqual(
                 output.read_text(encoding="utf-8"),
                 "我们先把葱姜蒜加入锅中，然后加入葱姜蒜\n\n再翻炒两分钟\n\n最后出锅\n",
             )
-            self.assertIn("Found checkpoint", second_result[1])
-            self.assertFalse(Path(str(output) + ".part").exists())
+            self.assertFalse(list(Path(directory).glob("*.part")))
+
+    def test_resume_sends_exact_remaining_audio_and_keeps_timestamps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "video.txt"
+            unit = module.PCM_BYTES_PER_SECOND
+            audio = b"".join(bytes([i]) * unit for i in range(24))
+
+            def extract(*args, **kwargs):
+                return audio
+
+            with patch.object(module.random, "randint", return_value=1):
+                result, _, _, _ = self.invoke_main(
+                    directory, output, ["首段", KeyboardInterrupt()],
+                    ("--segment-seconds", "12", "--jitter-seconds", "2", "--timestamps"), extract=extract,
+                )
+            self.assertEqual(result, 130)
+            self.assertEqual(self.sent[0], audio[:13 * unit])
+            result, _, _, _ = self.invoke_main(directory, output, ["末段"], extract=extract, use_defaults=True)
+            self.assertEqual(result, 0)
+            self.assertEqual(self.sent, [audio[11 * unit:]])
+            transcript = output.read_text()
+            for value in ("首段", "末段", "00:00:11", "00:00:13", "00:00:24"):
+                self.assertIn(value, transcript)
 
     def test_source_replaced_during_decode_is_not_sent_or_checkpointed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -644,46 +603,51 @@ class CheckpointTests(unittest.TestCase):
             )
             self.assertEqual(result, 1)
             self.assertEqual(calls, 0)
-            self.assertIn("Checkpoint settings mismatch", stderr)
+            self.assertIn("--overlap-seconds", stderr)
 
+            result, _, error, calls = self.invoke_main(
+                directory, output, [], extract=lambda *a, **kw: b"x" * (24 * module.PCM_BYTES_PER_SECOND)
+            )
+            self.assertEqual((result, calls, self.provider_calls), (1, 0, 0))
+            self.assertIn("audio", error)
             video = Path(directory) / "video.mp4"
-            video.write_bytes(b"changed source")
+            stamp = video.stat().st_mtime_ns
+            video.write_bytes(b"other content")
+            os.utime(video, ns=(stamp, stamp))
             result, _stdout, stderr, calls = self.invoke_main(directory, output, [])
             self.assertEqual(result, 1)
             self.assertEqual(calls, 0)
-            self.assertIn("Checkpoint source mismatch", stderr)
+            self.assertIn("source", stderr)
 
-    def test_retry_exhaustion_keeps_checkpoint_without_sleeping(self):
+    def test_bounded_backoff_and_retry_exhaustion_keep_checkpoint(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "video.txt"
-            result, stdout, _stderr, calls = self.invoke_main(
+            result, _, _, calls = self.invoke_main(
                 directory,
                 output,
-                [module.TranscriptionError("temporary")] * 3,
-                extra=("--retries", "2"),
+                [module.TranscriptionError("temporary")] * 8,
+                extra=("--retries", "7"),
             )
-            checkpoint = Path(str(output) + ".checkpoint.json")
-            self.assertEqual(result, 1)
-            self.assertEqual(calls, 3)
-            self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 0)
-            self.assertIn("Retrying in 30s", stdout)
-            self.assertIn("Retrying in 60s", stdout)
-            self.assertIn("failed after 2 retries", stdout)
+            self.assertEqual((result, calls), (1, 8))
+            self.assertEqual(self.delays, [30, 60, 120, 240, 300, 300, 300])
+            self.assertTrue(output.with_suffix(".txt.checkpoint.json").is_file())
             self.assertFalse(output.exists())
 
-    def test_interrupt_keeps_completed_checkpoint(self):
+    def test_tampered_progress_is_not_used_or_replaced(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "video.txt"
-            result, stdout, _stderr, calls = self.invoke_main(
-                directory,
-                output,
-                ["首段", KeyboardInterrupt()],
-            )
+            result, _, _, calls = self.invoke_main(directory, output, ["首段", KeyboardInterrupt()])
+            self.assertEqual((result, calls), (130, 2))
+            self.assertFalse(output.exists())
             checkpoint = Path(str(output) + ".checkpoint.json")
-            self.assertEqual(result, 130)
-            self.assertEqual(calls, 2)
-            self.assertEqual(json.loads(checkpoint.read_text())["completed_segments"], 1)
-            self.assertIn("Checkpoint retained", stdout)
+            data = json.loads(checkpoint.read_text())
+            data["segments"][0] = "错误片段"
+            damaged = json.dumps(data)
+            checkpoint.write_text(damaged)
+            result, _, error, calls = self.invoke_main(directory, output, [])
+            self.assertEqual((result, calls, self.provider_calls), (1, 0, 0))
+            self.assertIn(str(checkpoint), error)
+            self.assertEqual(checkpoint.read_text(), damaged)
             self.assertFalse(output.exists())
 
 

@@ -22,6 +22,7 @@ Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [
 - **Upgrading:** Project and global `agent-delegation.json` files no longer grant access or restrict models. Agents must respect the requested model and purpose; the CLI does not enforce model allowlists or spending limits.
 - Runs stay in the caller's workspace (`parent.workspace_id` in Herdr). Never inject into editors, approve dialogs, or resubmit uncertain delivery—check `pending` from the same parent and directory.
 - A dedicated Herdr tab exits with its agent instead of returning to a shell. Pi streams its native log with a 16 MiB per-record limit and an 8 MiB reply limit, not a whole-turn cap.
+- agy and Codex receive task-directory trust for that invocation only. This does not grant permission to delegate or change saved trust settings.
 - Unsent text in a worker's tab is not kept when the task finishes and the tab closes.
 - If a worker leaves a Herdr pane behind, a new session in that terminal is independent only after the original process and its group have exited. It inherits no grants. Resuming the original worker keeps its original restrictions. An uncertain owner cannot grant itself access.
 
@@ -75,17 +76,17 @@ flowchart LR
 <details>
 <summary>Commands</summary>
 
-Use the same parent pane and working directory for receipt commands:
+Use the original parent session. List and collect each turn in the directory where you dispatched it:
 
 - `"$DELEGATE" --help` — show usage. Select a model with `--model ID` on `run` or `batch`; Pi requires an exact `provider/id` from `pi --no-extensions --list-models`.
 - `"$DELEGATE" run [--label TITLE] --task TEXT` — delegate a task (bounded sync by default; `--async` returns once submitted; also `--keep`, `--thinking`).
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — dispatch parallel tasks (`--async`).
-- `"$DELEGATE" steer RECEIPT --task "Correction"` — add a message to a **running** Pi, Claude, agy, Codex or OpenCode worker without starting another task. Collect the final answer with the same receipt; `queued` does not prove delivery. Updates are never resent. For another harness, use an existing grant or repeat `--authorized once`. After completion, collect first, then `ask` where supported. See [Messages during a run](#messages-during-a-run).
+- `"$DELEGATE" steer RECEIPT --task "Correction"` — add a message to a **running** Pi, Claude, agy, Codex or OpenCode worker without starting another task. Collect the final answer with the same receipt; `queued` does not prove delivery. Updates are never resent. For another harness, use an existing grant or repeat `--authorized once`. After completion, use `ask` where supported. See [Messages during a run](#messages-during-a-run).
 - `"$DELEGATE" status` — read-only view of outstanding or retained receipts for this parent, directory and workspace. Task state, cleanup outcome and current pane observation (`resource`) are separate; `gone` means absent from this workspace. Does not collect, retry or close.
 - `"$DELEGATE" pending` — check uncertain or uncollected deliveries. A saved Pi session can resume in another pane on the same terminal server using the original session file and directory. `already_collected` means the archived receipt was acknowledged; check the original result, not the notification.
-- `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — fetch replies; `--async` returns finished items immediately and leaves unfinished ones as `submitted` without consuming them. Pass `--keep` when collecting a kept Pi session.
+- `"$DELEGATE" collect [--async] RECEIPT...` — fetch replies; `--async` returns finished items immediately and leaves unfinished ones as `submitted` without consuming them. Collection leaves retained tabs open.
 - `"$DELEGATE" wait RECEIPT...` — *(host background task only)* wait until all receipts settle without consuming them or applying the foreground budget. Always follow with `collect --async`.
-- `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — follow up on auto-closed Pi, Claude or agy sessions (within 24h), or a kept Pi session.
+- `"$DELEGATE" ask [--async] [--keep] RECEIPT --task TEXT` — continue a finished Pi, Claude or agy conversation, even before collection.
 - `"$DELEGATE" cancel RECEIPT` — stop one running task and close its pane (even with `--keep`). Success returns `cancelled`, removes it from `pending` and suppresses wake. This does not undo changes or recursively cancel downstream delegations. If the task already finished, use `collect`. It is refused once you have sent input to a Pi worker or visited another worker's pane.
 - `"$DELEGATE" close RECEIPT` — close a kept Pi session.
 - `"$DELEGATE" grant --kind NAME` — register the user's authorization without starting a model (Herdr root only).
@@ -116,9 +117,8 @@ Tern supports Pi only. In a non-Pi tab, a `steer` can submit your unsent text to
 
 **Continue the original conversation**
 - Herdr supports Pi, Claude and agy; Tern supports Pi. No harness, model or native session ID is needed. Use the new receipt after each turn. Use `run` for an independent review.
-- For Claude and agy, `ask` requires automatic cleanup, not `--keep`. It rechecks authorization and reuses the recorded model. A spent receipt, takeover or unverifiable session never triggers fresh dispatch. Do not resend if delivery is uncertain.
-- Run `"$DELEGATE" ask RECEIPT --task TEXT` from the same parent and directory using the latest receipt. For 24 hours after automatic cleanup, this reopens the original session context—not its running processes. The deadline does not affect uncollected replies.
-- Run `"$DELEGATE" collect` before following up on or closing an asynchronous turn.
+- `ask` checks current authorization and continues the same conversation in its original working directory. A retained tab stays open across follow-ups, including after user corrections. A closed tab can be restored while its session is verifiable, not necessarily with its running processes.
+- You can ask from a different directory. Each receipt allows one follow-up; the previous answer remains independently collectible. Collect a kept Pi's last reply before `close`. A changed session, takeover or spent receipt never triggers a fresh run. Do not resend uncertain work.
 - A nonzero `pendingChildren` means the child still has results to collect: ask it to finish in the original dispatch directory rather than reassigning the work.
 - Continuation checks the transcript and visible terminal ownership. Tern can only detect another launch that includes the session path or ID in its block command. Do not continue a session concurrently after manually resuming it in another terminal, an existing shell, or Pi itself.
 - Collect outstanding replies and finish kept sessions before upgrading.

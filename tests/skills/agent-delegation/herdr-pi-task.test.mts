@@ -86,7 +86,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
   const { controlPi, submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
   const { default: bridge } = await import('../../../skills/agent-delegation/scripts/pi-bridge.ts');
 
-  for (const outcome of ['cancelled', 'user_active', 'close_unconfirmed', 'completed', 'steer', 'takeover']) {
+  for (const outcome of ['cancelled', 'user_active', 'close_unconfirmed', 'completed', 'steer', 'lost_steer', 'correction']) {
     await t.test('Pi control: ' + outcome, async t => {
       bindParent(outcome, 'parent');
       const path = join(home, outcome + '.jsonl');
@@ -107,8 +107,9 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
             sendUserMessage(task: string, options?: { deliverAs: string }) {
               if (rows.length) assert.equal(options?.deliverAs, 'steer');
               idle = false;
-              rows.push(message({ role: 'user', content: task }));
-              if (outcome === 'completed') rows.push(message(stop));
+              const logged = task.replaceAll('\t', '    ').split('\n').map(line => line.trimEnd()).join('\n');
+              rows.push(message({ role: 'user', content: options && outcome === 'lost_steer' ? 'other' : logged }));
+              if (outcome === 'completed' || outcome === 'lost_steer') rows.push(message(stop));
               if (outcome === 'steer') rows.push(message({ ...stop, content: [{ type: 'text', text: 'reply-' + task }] }));
               writeFileSync(path, rows.map((row, i) =>
                 JSON.stringify({ ...row, id: String(i), parentId: String(i - 1) }) + '\n').join(''));
@@ -147,10 +148,19 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       const abort = (p: ReturnType<typeof pointer>) => controlPi(host, p);
       await assert.rejects(cancelReceipt(receipt, 'other', abort), /wrong_parent/);
       await assert.rejects(abort({ ...pointer(receipt), receipt: 'stale' }), /not_running/);
-      if (outcome === 'steer' || outcome === 'takeover') {
+      if (outcome === 'lost_steer') {
+        await controlPi(host, pointer(receipt), { task: 'extra', confirm: async () => {} });
+        idle = true;
+        events.agent_settled({ aborted: false });
+        const reply = await collect(host, receipt);
+        assert.deepEqual([reply.status, reply.reason, reply.cleanup, reply.result, closes],
+          ['unconfirmed', 'steer_unconfirmed', 'kept', undefined, 0]);
+        return;
+      }
+      if (outcome === 'steer' || outcome === 'correction') {
         const steer = (task: string, confirm = async () => {}) => controlPi(host, pointer(receipt), { task, confirm });
         await assert.rejects(steer('ignore', async () => { throw Error('authorization_changed'); }), /authorization_changed/);
-        if (outcome === 'takeover') {
+        if (outcome === 'correction') {
           events.input({ source: 'interactive' });
           // Neither the user's input, a draft nor a new thinking level blocks the dispatcher.
           draft = 'human draft';
@@ -181,11 +191,11 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
           assert.equal(closes, 0);
           return;
         }
-        for (let i = 0; i < 64; i++) await steer('correction-' + i);
+        for (let i = 0; i < 64; i++) await steer('correction-  \r\n\t' + i);
         idle = true;
         events.agent_settled({ aborted: false });
         const final = await replay(receipt, true);
-        assert.equal(final.result, 'reply-correction-63');
+        assert.equal(final.result, 'reply-correction-  \r\n\t63');
         assert.equal(final.cleanup, 'closed');
         assert.equal(closes, 1);
         assert.ok(!JSON.stringify(pointer(receipt)).includes('correction-'));
@@ -197,7 +207,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
         assert.deepEqual(recovered(assert.fail), []);
       } else {
         await assert.rejects(result, new RegExp(outcome === 'completed' ? 'not_running' : outcome));
-        const answer = await collect(host, receipt, true);
+        const answer = await collect(host, receipt);
         if (outcome === 'completed') assert.equal(answer.result, stop.content[0].text);
         else assert.equal(answer.reason, outcome);
       }
@@ -271,14 +281,10 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       const prior = pointer(receipt);
       const ask = () => submit(host, { name, model: 'p/m', receipt, native: [], task: 'next' },
         'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'claude', id: 'root' } }, async () => {});
-      await assert.rejects(ask(), /reply_uncollected/);
       if (kept) {
-        await assert.rejects(collect(host, receipt, false, true), /reply_uncollected/);
+        await assert.rejects(collect(host, receipt, true), /reply_uncollected/);
       } else {
-        t.mock.method(Date, 'now', () => prior.closedAt! + 86400001);
-        assert.throws(() => pointer(receipt, true), /receipt_expired/);
         assert.equal((await collect(host, receipt)).result, stop.content[0].text);
-        t.mock.restoreAll();
         // The collector has proof while cleanup is blocked. Run both orders
         // with a stale finalizer snapshot: neither fact may erase the other.
         for (const first of ['ack', 'cleanup']) {
@@ -303,15 +309,15 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       refuse = true;
       await assert.rejects(ask(), /not_ready/);
       assert.equal(pointer(receipt, true).cleanup, prior.cleanup);
-      assert.equal(recovered(assert.fail).length, kept ? 1 : 0);
+      assert.equal(recovered(assert.fail).length, 0);
       if (kept) {
-        assert.equal((await collect(host, receipt, false, true)).status, 'closed');
+        assert.equal((await collect(host, receipt, true)).status, 'closed');
         assert.equal(closed, 1);
       } else {
         assert.equal(closed, 2); // failed restore also cleaned up
         const now = Date.now();
         t.mock.method(Date, 'now', () => now + 86400001);
-        assert.throws(() => pointer(receipt, true), /receipt_expired/);
+        assert.equal(pointer(receipt, true).path, path);
         t.mock.restoreAll();
         refuse = false;
         drop = true;
@@ -327,7 +333,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     if (kept) {
       assert.deepEqual([checks, closed], [0, 0]);
       assert.deepEqual(recovered(assert.fail), [{ receipt, pane, recovered: false }]);
-      assert.deepEqual(await collect(host, receipt, false, true), { status: 'closed', pane, receipt });
+      assert.deepEqual(await collect(host, receipt, true), { status: 'closed', pane, receipt });
     }
     assert.deepEqual([checks, closed], [1, 1]);
   });

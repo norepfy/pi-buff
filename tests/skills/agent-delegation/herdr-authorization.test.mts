@@ -54,20 +54,15 @@ after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test('help offers --authorized only for targets that accept it', async () => {
+test('explicit cross-harness scope applies to every other supported target and not to self', async () => {
   const { nativeTargets } = await import('../../../skills/agent-delegation/scripts/parent.mts');
   const all = ['pi', ...nativeTargets];
-  const options = (caller?: typeof parent) =>
-    resourceHelp(caller).match(/choose NAME from ([\w, -]+):/)?.[1].split(', ');
-  assert.deepEqual(options(), all);
   for (const agent of all) {
     const caller = agent === 'pi' ? parent : { pane_id: 'p2', agent, agent_session: {
       agent, kind: 'id', source: 'herdr:' + (agent === 'agy' ? 'antigravity_cli' : agent),
       value: agent === 'opencode' ? 'ses_test' : '12345678-1234-4234-8234-123456789abc',
     } };
-    const targets = options(caller);
-    assert.deepEqual(targets, all.filter(kind => kind !== agent));
-    for (const target of targets) assert.equal(withSession(target, undefined, caller).grant.cross, true);
+    for (const target of all) if (target !== agent) assert.equal(withSession(target, undefined, caller).grant.cross, true);
     assert.throws(() => withSession(agent, undefined, caller), /invalid_authorization/);
   }
 });
@@ -97,6 +92,17 @@ test('same-harness defaults freely; session authorization persists until revoked
   assert.deepEqual(await revokeGrant('claude', parent), { status: 'none', kind: 'claude' });
   assert.throws(() => authorize('claude', undefined, parent), /authorization_required/);
   assert.equal(withSession('claude', undefined).grant.issue, 'session');
+});
+
+test('a replacement Pi session at the same path cannot reuse the previous grant', async () => {
+  const replace = (id: string) => writeFileSync(path, JSON.stringify({ type: 'session', timestamp: 'start', id }) + '\n');
+  try {
+    replace('original');
+    await setSessionGrant('agy', parent, true);
+    assert.ok(authorize('agy', undefined, parent));
+    replace('replacement');
+    assert.throws(() => authorize('agy', undefined, parent), /authorization_required/);
+  } finally { writeFileSync(path, ''); }
 });
 
 test('one dispatch never creates, broadens, cancels or revives a session grant', async () => {
@@ -179,6 +185,12 @@ test('root grants follow the live delegation tree, not a pane, turn, directory o
   const dispatch = () => ({ ...authorize('claude', 'sonnet', resumed), kind: 'claude', task: 'review' });
   const job = dispatch();
   await confirmGrant(job, read, true);
+  await revokeGrant('pi', parent);
+  for (const caller of [parent, child, resumed])
+    assert.throws(() => authorize('pi', undefined, caller), /root_grant_revoked/);
+  assert.ok(authorize('pi', undefined, unrelated));
+  await setSessionGrant('pi', parent, true);
+  assert.ok(authorize('pi', undefined, resumed));
   assert.equal(withSession('claude', undefined, child).grant.issue, undefined);
   assert.equal(job.grant.root?.id, path);
 

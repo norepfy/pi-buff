@@ -34,7 +34,7 @@ scripts/bilibili-download 'VIDEO_URL' --page 2 --quality 64 --output lesson.mp4 
 
 - `--page` overrides the URL's `p` parameter. Without either, the script downloads part 1. `--quality 64` requests 720p (the default); the actual quality may differ.
 - Only **one progressive MP4 stream per part** is supported. For DASH-only video, try a lower quality. For separate tracks or multiple segments, use a tool that can merge them.
-- `--output-dir` defaults to `~/Downloads`. `--output` overrides the directory and generated name. The script checks the size, MP4 structure and a video frame before saving. It won't replace an existing file unless you pass `--force`.
+- `--output-dir` defaults to `~/Downloads`. `--output` overrides the directory and generated name. The script checks the size and MP4 structure, then decodes the full video and any audio before saving. It won't replace an existing file unless you pass `--force`.
 - `--json` prints one line with the result or error. Success includes the path, actual quality, size and elapsed time. A nonzero exit code means failure.
 
 ## Optional account access

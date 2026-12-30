@@ -84,8 +84,9 @@ async function setup(t, script, responses, failure, extra = [], other = {}) {
   await ready;
   await bot.start();
   let n = 0;
+  const message = text => ({ userId, chatId, text, id: "message" + ++n });
   async function input(text) {
-    await bot.receive({ userId, chatId, text, id: "message" + ++n });
+    await bot.receive(message(text));
     await bot.drain();
     await a.session.waitForIdle();
     await delay(15);
@@ -108,9 +109,34 @@ async function setup(t, script, responses, failure, extra = [], other = {}) {
     delete process.env.PI_SESSION_ENTRY;
     return client(undefined, script, [peer], a.session.sessionManager.getSessionFile());
   }
-  return { a, b, peers, input, tick, chat, attempts, event, quit, resume,
+  return { a, b, peers, bot, message, input, tick, chat, attempts, event, quit, resume,
     revoke: () => updateConfig(root, c => { c.allowlist = []; }) };
 }
+
+test("recall while the model is working keeps both neighboring inputs; /help and /thinking reply before recall", async t => {
+  const slow = Promise.withResolvers();
+  const { a, bot, message, chat } = await setup(t, ["ready", () => slow.promise, "done", "done"], []);
+  try {
+    await bot.receive(message("slow task"));
+    await bot.drain(); // The worker has acknowledged the handoff.
+    await until(() => a.calls.length === 2);
+    const middle = message("withdrawn");
+    await bot.receive(middle);
+    await bot.receive(message("next task"));
+    // Give an eager handoff time to reach Pi's follow-up queue before recall.
+    await Promise.race([bot.drain(), delay(200)]);
+    await bot.receive(message("/help"));
+    await bot.receive(message("/thinking"));
+    await until(() => chat.some(text => text.includes("/new")));
+    await until(() => chat.some(text => text.includes(a.session.model.id)));
+    assert.ok(a.session.isStreaming);
+    bot.recall(middle.id, middle.chatId);
+  } finally { slow.resolve(reply("finished")); }
+  await bot.drain();
+  await a.session.waitForIdle();
+  const inputs = a.calls.at(-1).messages.filter(m => m.role === "user").map(m => m.content[0].text.split("\n").at(-1));
+  assert.deepEqual(inputs, ["Please verify", "slow task", "next task"]);
+});
 
 for (const options of [{}, { processReply: false }]) {
   test("forward the peer's own review verbatim: " + JSON.stringify(options), async t => {

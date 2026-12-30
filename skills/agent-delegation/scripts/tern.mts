@@ -7,7 +7,6 @@ import type { PiTerminal } from './pi-task.mts';
 
 const exec = promisify(execFile);
 const env = process.env;
-const cwd = process.cwd();
 type Tab = { id: number; blocks: { id: number; command: string; exited: number | null }[] };
 function check(value: unknown, code: string): asserts value {
   if (!value) throw Error(code);
@@ -58,7 +57,7 @@ export const ternTerminal: PiTerminal = {
     return (await sessions()).some(s => s.tabs.some(t =>
       t.blocks.some(b => b.exited === null && (b.command?.includes(path) || b.command?.includes(id)))));
   },
-  async open(session, title, name, id, socket, envArgs) {
+  async open(session, title, name, id, socket, envArgs, cwd) {
     const { tab, block } = await tern('new', 'tab', session, '--cwd', cwd, '--', 'exec', 'env',
       ...['HOME', 'PATH', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'].flatMap(k => env[k] ? [k + '=' + env[k]] : []),
       ...envArgs);

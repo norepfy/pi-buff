@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { digest, lockGrant, sessionGrants, sessionMarker, workerExited, type RootSession } from './state.mts';
+import { digest, lockGrant, piHeader, sessionGrants, sessionMarker, workerExited, type RootSession } from './state.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 
 // How long a caller blocks before getting `submitted`; never a limit on the work.
@@ -13,14 +13,14 @@ const modelId = /^[\w][\w./:@+-]{0,255}$/;
 
 // Let Pi enforce its own saved decision. If Pi would ask at startup, use
 // the same non-interactive fallback as print mode, never an implicit approval.
-export function piNeedsTrustFallback() {
+export function piNeedsTrustFallback(cwd = process.cwd()) {
   const dir = process.env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent');
   const load = (name: string) => {
     try { return JSON.parse(readFileSync(join(dir, name), 'utf8')); }
     catch { return undefined; }
   };
   const saved = load('trust.json');
-  for (let path = process.cwd(); ; path = dirname(path)) {
+  for (let path = cwd; ; path = dirname(path)) {
     if (typeof saved?.[path] === 'boolean') return false;
     if (path === dirname(path)) break;
   }
@@ -29,9 +29,9 @@ export function piNeedsTrustFallback() {
 }
 
 // Pi accepts fuzzy patterns. Check explicit IDs against the live catalogue once per launch or batch.
-export async function checkPiModel(requested: string) {
+export async function checkPiModel(requested: string, cwd = process.cwd()) {
   const { stdout } = await promisify(execFile)('pi', ['--no-extensions', '--list-models'],
-    { encoding: 'utf8', timeout: 15000, env: { ...process.env, NO_COLOR: '1' } })
+    { cwd, encoding: 'utf8', timeout: 15000, env: { ...process.env, NO_COLOR: '1' } })
     .catch(() => { throw Error('pi_model_list_unavailable'); });
   for (const row of stdout.split('\n')) {
     const [provider, id, context] = row.trim().split(/\s+/);
@@ -51,7 +51,10 @@ function authority(parent: RequestPane) {
   const owner = parent.tokens?.hd_parent;
   const delegated = binding !== undefined || (owner !== undefined &&
     !workerExited(owner, parent.pane_id, parent.terminal_id, id));
-  return { caller: agent, delegated, root: delegated ? binding ?? null : { agent, id } };
+  // Replacing a Pi session file is not a resumption of its grants.
+  const header = !delegated && agent === 'pi' && piHeader(id);
+  const root = delegated ? binding ?? null : { agent, id: header ? digest(JSON.stringify([id, header])) : id };
+  return { caller: agent, delegated, root };
 }
 
 function grantKey({ agent, id }: RootSession, kind: string) {
@@ -93,12 +96,14 @@ export function authorize(kind: string, requested: string | undefined, parent: R
   const owner = digest(JSON.stringify([caller, source, type, value]));
   const grant: Grant = { pane: parent.pane_id, owner, root };
   if (cross) grant.cross = true;
-  // A Claude child of Pi cannot keep launching Claude after the root revokes it.
-  if (cross || (root && root.agent !== kind)) {
-    if (!root) throw Error('delegation_root_unknown');
+  // A revoke also covers same-harness defaults and stale launches.
+  if (cross && !root) throw Error('delegation_root_unknown');
+  if (root) {
     const saved = readGrant(grantKey(root, kind));
     grant.gen = saved.gen;
-    if (!saved.active) {
+    if (!saved.active && !cross && root.agent === kind) {
+      if (saved.gen) throw Error('root_grant_revoked');
+    } else if (!saved.active) {
       if (delegated) throw Error(saved.gen ? 'root_grant_revoked' : 'root_grant_required');
       if (!scope) throw Error('authorization_required');
       grant.issue = scope;
@@ -135,7 +140,7 @@ export function resourceHelp(parent?: RequestPane, tern = false) {
     context?.delegated ? 'Worker:' : 'User chat:',
     `  delegate run${mode} --task "Review changes"`,
     `  delegate batch${mode} "First task" "Second task"`,
-    `  delegate ask${mode} RECEIPT --task "Follow up"  (latest collected receipt)`,
+    `  delegate ask${mode} RECEIPT --task "Follow up"  (latest finished receipt; collection is independent)`,
   ];
   if (!context?.delegated) lines.push(
     '  wake:true → yield for pi-wake. Otherwise run delegate wait RECEIPT... in the host background',
@@ -144,7 +149,7 @@ export function resourceHelp(parent?: RequestPane, tern = false) {
   lines.push(
     'Workers/scripts: omit --async for bounded waits. If submitted, wait again: delegate collect RECEIPT...',
     '  Never yield for pi-wake: replying can close your tab even with wake:true. Collect dependencies or report pending.',
-    tern ? 'ask: kept Pi or auto-closed Pi within 24h.' : 'ask: kept Pi or auto-closed Pi/Claude/agy within 24h.');
+    `ask: same parent, original worker directory, kept or closed ${tern ? 'Pi' : 'Pi/Claude/agy'}.`);
   lines.push("Use separate runs for different harnesses or models. Pass the user's limits to workers and respect them on follow-ups.");
   if (tern) lines.push('Tern: Pi → Pi. For other workflows: tern COMMAND --help.');
   else {

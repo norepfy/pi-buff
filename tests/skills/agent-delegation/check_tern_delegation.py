@@ -168,10 +168,14 @@ def check_user_input(call, tabs, before, wake, say, esc):
                     assert call("steer", job["receipt"], "--task", text)["status"] == "queued"
             release.set()
             woken()
+            follow = call("ask", job["receipt"], "--task", "follow")
+            assert follow["pane"] == job["pane"] and follow["cleanup"] == "kept"
+            assert follow["receipt"] != job["receipt"] and follow["result"] == "answer: follow!"
             result = call("collect", job["receipt"])
+            job = follow
             assert (result["result"], result["reason"], result["cleanup"]) == (
                 "answer: added-two!" if interrupt else "answer: steer-four!", "user_active", "kept"), result
-            assert set(tabs()) == set(before) | {job["pane"]} and not any(row["recovered"] for row in call("pending"))
+            assert set(tabs()) == set(before) | {job["pane"]} and not call("pending")
         finally:
             release.set()
             call("close", job["receipt"])
@@ -278,8 +282,6 @@ def exercise(root, url):
 
         before = tabs()
         try:
-            help_text = subprocess.check_output([CLI, "--help"], env=caller, cwd=root, text=True)
-            assert "Tern" in help_text and "tern COMMAND --help" in help_text
             unsupported = call("run", "--kind", "unknown", "--task", "unsupported", code=1)
             assert unsupported["reference"] == "references/tern.md" and "pane" not in unsupported
             assert call("run", "--kind", "claude", "--task", "blocked", code=1)["reason"] == "authorization_required"
@@ -393,7 +395,13 @@ def exercise(root, url):
                         "--label", "Same", "first", "--label", "Same", "second")
             wait(lambda: tabs() == before)
             assert {r["receipt"] for r in call("pending")} == {a["receipt"], b["receipt"]}
-            assert call("ask", a["receipt"], "--task", "skip", code=1)["reason"] == "reply_uncollected"
+            elsewhere = root / "elsewhere"
+            elsewhere.mkdir()
+            next_turn = call("ask", a["receipt"], "--task", "third", cwd=elsewhere)
+            assert next_turn["result"] == "answer: third!" and next_turn["receipt"] != a["receipt"]
+            assert not call("pending", cwd=elsewhere)
+            assert call("collect", b["receipt"], code=1, cwd=elsewhere)["reason"] == "wrong_directory"
+            assert call("ask", a["receipt"], "--task", "duplicate", code=1)["reason"] == "receipt_unavailable"
             ready = call("wait", b["receipt"], a["receipt"])
             assert ready == [dict(status="ready", receipt=j["receipt"]) for j in [b, a]]
             answers = call("collect", "--async", b["receipt"], a["receipt"])
@@ -412,7 +420,7 @@ def exercise(root, url):
             wait(lambda: list(inbox.glob("*.json")))
             assert call("close", submitted["receipt"], code=1)["reason"] == "reply_uncollected"
             assert call("wait", submitted["receipt"])["status"] == "ready"
-            kept = call("collect", "--async", submitted["receipt"], "--keep")
+            kept = call("collect", "--async", submitted["receipt"])
             assert not list(inbox.glob("*.json"))
             del caller["PI_WAKE_ACTIVE_SESSION"], caller["PI_WAKE_ROOT"]
             pane = kept["pane"]

@@ -62,7 +62,33 @@ test("open leaves existing drafts alone and suppresses duplicate navigations", a
   assert.equal(await chrome.evaluate(front, "document.hidden"), false);
   await assert.rejects(run({op:"read", tab, fresh:false}));
   assert.match(await run({op:"see", tab}), /unsaved/);
-  await assert.rejects(run({op:"close", tab}));
+  await assert.rejects(run({op:"close", tab}), /draft/);
+
+  // Same title, distinct URLs. A name alone is ambiguous; a narrower
+  // filter may identify one inspected tab but must not follow a reload.
+  const route = "/report";
+  const report = await chrome.open(base + route);
+  const inspect = async () => {
+    const [key] = handles(await run({op:"tabs", match:base + route}));
+    await run({op:"see", tab:key});
+    return key;
+  };
+  const original = await inspect();
+  await assert.rejects(run({op:"close", tab:original, match:"Editor"}));
+  await assert.rejects(run({op:"close", tab:original, match:base + "/front"}));
+  await chrome.evaluate(report, "location.reload()").catch(() => {});
+  await until(async () => hits.filter(p => p === route).length === 2 &&
+    await chrome.evaluate(report, 'document.readyState === "complete"'), "same URL reload");
+  await assert.rejects(run({op:"close", tab:original}));
+  const current = await inspect();
+  await chrome.evaluate(report, 'notes.value = "late edit"');
+  await assert.rejects(run({op:"close", tab:current}), /draft/);
+  assert.equal(await chrome.evaluate(report, "notes.value"), "late edit");
+  await chrome.evaluate(report, 'notes.value = ""');
+  const pages = async () => (await chrome.pages()).map(p => p.targetId).sort();
+  const before = await pages();
+  await run({op:"close", tab:current, match:base + route});
+  assert.deepEqual(await pages(), before.filter(id => id !== report));
 
   const created = await open(path, {fresh:true}, "b");
   assert.match(created, /\[r\d+\]/);
@@ -75,7 +101,7 @@ test("open leaves existing drafts alone and suppresses duplicate navigations", a
   assert.ok(keys.includes(tab));
   const peer = keys.find(key => key !== tab);
   await run({op:"see", tab:peer});
-  await assert.rejects(run({op:"close", tab:peer}));
+  await assert.rejects(run({op:"close", tab:peer, match:base + path}));
   await run({op:"close", tab:own}, "b");
   assert.equal(await chrome.evaluate(draft, "notes.value"), "unsaved");
   assert.equal(hits.filter(p => p === "/editor?q=secret").length, 2);
@@ -131,14 +157,10 @@ test("open leaves existing drafts alone and suppresses duplicate navigations", a
   assert.deepEqual(handles(await open("/stream")), []);
   stream.resolve();
   await until(() => chrome.evaluate(page.targetId, 'document.readyState === "complete"'), "stream finished");
-  for (const session of ["b", "a"]) {
-    const [tab] = handles(await open("/stream", {}, session));
-    assert.ok(tab);
-    await run({op:"see", tab}, session);
-    const close = run({op:"close", tab}, session);
-    if (session === "b") await assert.rejects(close);
-    else await close;
-  }
+  // A different session can inspect and close this settled work tab.
+  const [settled] = handles(await open("/stream", {}, "b"));
+  await run({op:"see", tab:settled}, "b");
+  await run({op:"close", tab:settled}, "b");
   assert.equal(hits.filter(p => p === "/stream").length, 1);
   assert.ok(!(await chrome.pages()).some(p => p.targetId === page.targetId));
 

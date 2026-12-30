@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import test from "node:test";
+import { marked } from "marked";
+import { parseHTML } from "linkedom";
 
 // Pi's Git installer clones the repository, not just the npm files.
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -28,7 +30,13 @@ test("English and Chinese READMEs link to each other and use tracked local image
       assert.ok(!files.has(posix.join(dir, "README.zh.md")), path + " must stay English-only");
     } else {
       assert.ok(files.has(posix.join(dir, other)), path + " has no " + other);
-      assert.ok(doc.includes(`href="${other}"`) || doc.includes(`](${other})`), path + " must link to " + other);
+      const { document } = parseHTML(marked.parse(doc));
+      const base = new URL(path, "https://docs.invalid/");
+      const target = new URL(other, base);
+      assert.ok([...document.querySelectorAll("a[href]")].some(anchor => {
+        const link = URL.parse(anchor.getAttribute("href"), base);
+        return link?.origin === target.origin && link.pathname === target.pathname;
+      }), path + " must link to " + other);
     }
     for (const [, src] of doc.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)) {
       if (!src.includes(":")) assert.ok(files.has(posix.join(dir, src)), path + ": missing " + src);

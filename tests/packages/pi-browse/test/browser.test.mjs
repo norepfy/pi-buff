@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createBrowser } from "../../../../packages/pi-browse/chrome/browser.js";
 
-function fixture(debuggerApi) {
+function fixture(debuggerApi, reserved) {
   const events = {};
   const on = name => ({ addListener(fn) { events[name] = fn; } });
   const tab = { id: 41, status: "complete", title: "Inbox", windowId: 2, url: "https://example.org/inbox" };
@@ -27,7 +27,7 @@ function fixture(debuggerApi) {
       },
     },
   };
-  const run = createBrowser(api);
+  const run = createBrowser(api, reserved);
   const call = (op, tab, session = "a") => run({ session, op, tab, ref: "r1", value: "value" });
   const key = async session => (await call("tabs", undefined, session)).split(" ")[0];
   return { api, run, call, calls, key, events, frame };
@@ -46,7 +46,7 @@ test("open creates a background tab unless explicitly asked to activate it", asy
   assert.deepEqual(created, [false, true, false].map(active => ({ url: tab.url, active })));
 });
 
-test("open offers only settled, visible, exact documents without reading or granting close", async () => {
+test("open offers only settled, visible, exact documents without reading or authorizing writes", async () => {
   const { api, frame, calls } = fixture();
   const tab = await api.tabs.get();
   tab.status = "complete";
@@ -61,8 +61,8 @@ test("open offers only settled, visible, exact documents without reading or gran
   assert.ok(key);
   assert.equal(calls.length, 0);
   await assert.rejects(run({ op: "click", session: "a", tab: key, ref: "r1" }));
-  assert.equal(await run({ op: "see", session: "a", tab: key }), "ok");
   await assert.rejects(run({ op: "close", session: "a", tab: key }));
+  await run({ op: "see", session: "a", tab: key });
   await assert.rejects(run({ ...cmd, value: "https://user:pass@example.org/" }), e => !/user|pass/.test(e.message));
   frame.url = "https://example.org/changed";
   await assert.rejects(run(cmd));
@@ -141,11 +141,18 @@ test("open does not duplicate loading, pending or concurrently opening URLs", as
 
 for (const scenario of [
   "direct", "302", "takeover", "takeover then 302", "unexplained URL", "reload",
-  "address bar 302", "route", "missing start", "unreported replacement", "disconnect", "draft",
+  "address bar 302", "route", "missing start", "unreported replacement", "disconnect",
   "slow", "slow reload", "late commit",
 ]) {
-  test("open only owns the original navigation: " + scenario, async t => {
-    const { api, run, call, events, frame } = fixture();
+  test("scroll may wake only the original open: " + scenario, async t => {
+    let woke = false;
+    const { api, run, call, events, frame } = fixture({
+      onDetach: { addListener() {} }, onEvent: { addListener() {} },
+      async attach() {}, async detach() {},
+      async sendCommand(_, method, args) {
+        if (method === "Emulation.setFocusEmulationEnabled" && args.enabled) woke = true;
+      },
+    });
     const live = await api.tabs.get();
     const original = live.url, destination = "https://other.test/done";
     const main = { tabId: live.id, frameId: 0 };
@@ -162,9 +169,7 @@ for (const scenario of [
       if (scenario.startsWith("slow")) commit(original);
       return { ...live, status: "loading", pendingUrl: original };
     };
-    let removed = false;
     api.tabs.get = async () => {
-      if (removed) return null;
       if (live.status === "complete") return live;
       switch (scenario) {
         case "302": commit(destination, "server_redirect"); break;
@@ -181,21 +186,15 @@ for (const scenario of [
       live.status = "complete";
       return live;
     };
-    api.tabs.remove = async id => { assert.equal(id, live.id); removed = true; };
-    const exec = api.scripting.executeScript;
-    api.scripting.executeScript = async options => options.args ? exec(options)
-      : [{ documentId: frame.documentId, result: scenario !== "draft" }];
+    api.scripting.executeScript = async () => [{documentId:frame.documentId, result:{text:"hidden"}}];
     const open = () => run({ session: "a", op: "open", value: original });
     let tab;
     if (scenario.startsWith("slow") || scenario === "late commit") {
       t.mock.method(globalThis, "setTimeout", fn => queueMicrotask(fn));
-      api.tabs.get = async () => removed ? null : live;
+      api.tabs.get = async () => live;
       await assert.rejects(open());
       api.tabs.query = async () => [live];
       if (scenario === "late commit") commit(original);
-      tab = (await call("tabs")).split(" ")[0];
-      await call("see", tab);
-      await assert.rejects(call("close", tab));
       if (scenario === "slow reload") {
         start(original);
         frame.documentId = "doc2";
@@ -208,13 +207,50 @@ for (const scenario of [
       assert.equal(url, live.url);
       tab = key;
     }
-    assert.equal(await call("see", tab), "ok");
-    const closable = scenario === "direct" || scenario === "302" || scenario === "slow";
-    if (closable) assert.equal(await call("close", tab), "Closed.");
-    else await assert.rejects(call("close", tab), scenario === "draft" ? /draft/ : /opened by/);
-    assert.equal(removed, closable);
+    await call("see", tab);
+    await run({ session:"a", op:"scroll", tab, value:"100" });
+    assert.equal(woke, ["direct","302","slow"].includes(scenario));
   });
 }
+
+test("close rechecks the inspected document and reports only confirmed removal", async () => {
+  for (const fault of ["none", "unseen", "reserved", "reload", "pending", "loading", "route", "replaced", "disconnect",
+    "draft", "missing guard", "wrong document", "other submission", "still open", "query failed"]) {
+    let reserved = false;
+    const {api, events, frame, run, key, call} = fixture(undefined, () => reserved);
+    const live = await api.tabs.get();
+    const tab = await key();
+    const removed = [];
+    api.tabs.remove = async id => {
+      removed.push(id);
+      if (fault === "query failed") api.tabs.query = async () => { throw Error("disconnected"); };
+      else if (fault !== "still open") api.tabs.query = async () => [];
+    };
+    if (fault === "other submission") {
+      const other = await key("b");
+      await call("see", other, "b");
+      await call("click", other, "b");
+    }
+    if (fault !== "unseen") await call("see", tab);
+    api.scripting.executeScript = async options => {
+      assert.deepEqual(options.target, {tabId:live.id, documentIds:["doc1"]});
+      if (fault === "reserved") reserved = true;
+      if (fault === "reload") frame.documentId = "doc2";
+      if (fault === "pending") live.pendingUrl = live.url;
+      if (fault === "loading") live.status = "loading";
+      if (fault === "route") events.route({tabId:live.id, frameId:0});
+      if (fault === "replaced") events.replaced(42, live.id);
+      if (fault === "disconnect") run.disconnect();
+      const result = fault === "missing guard" ? {text:""} : {text:"", safeToClose:fault !== "draft"};
+      return [{documentId:fault === "wrong document" ? "doc2" : "doc1", result}];
+    };
+    if (fault === "none") {
+      await assert.rejects(call("close", tab, "b"));
+      await call("close", tab);
+    } else await assert.rejects(call("close", tab), fault);
+    assert.deepEqual(removed, ["none","still open","query failed"].includes(fault) ? [live.id] : [], fault);
+  }
+});
 
 test("handle pressure cannot evict an unverified action",async()=>{
   const {key,call}=fixture();
@@ -463,7 +499,7 @@ test("URL shorthand only reads a unique document; disconnect invalidates all han
   await assert.rejects(call("click",live.url));
   api.tabs.query=async()=>[live,{...live,id:42,url:live.url+"?other"}];
   await assert.rejects(call("see",live.url),/exactly one/);
-  await assert.rejects(call("close",key),/opened by/);
+  await assert.rejects(call("close",live.url));
   run.disconnect();
   await assert.rejects(call("click",key));
   assert.equal(calls.length,1);

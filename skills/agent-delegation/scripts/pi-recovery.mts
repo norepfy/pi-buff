@@ -1,31 +1,30 @@
 // Before submission, register the turn under the original parent. A detached
 // finalizer replaces the pending pointer; store launch options, never the task or reply.
-import { cancelTimeoutMs, digest, guardSession, parentState, retainWorker } from './state.mts';
+import { cancelTimeoutMs, digest, parentState, retainWorker } from './state.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
 import { foregroundMs } from './policy.mts';
-import { amount } from './transcripts.mts';
 import { wakeSession, withdrawWake } from './wake.mts';
 
 export type Target = { name: string; anchor: string; pane: string; model?: string };
 export type Binding = { target: Target; receipt: string; path: string };
 export type PiTab = {
   tab: string | number; id: string; socket: string; pid: number; pane: string; name: string;
-  shell?: number; terminal?: string; unnamed?: boolean;
+  cwd?: string; shell?: number; terminal?: string; unnamed?: boolean;
 };
 type Continuation = { options: string[]; model: string; thinking: string; stamp?: string };
 export type Pointer = Binding & {
   pi: PiTab; ownerPid?: number; workspace?: string; wake?: boolean; cancelled?: boolean;
-  resume?: Continuation; closedAt?: number; pendingChildren?: number;
+  resume?: Continuation; pendingChildren?: number;
   answerHash?: string; reason?: string; delivered?: boolean;
 } & ({ cleanup: 'pending'; end?: number } | { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number });
 let state: ReturnType<typeof parentState>;
 let wake = false;
-export const lifetime = 24 * 60 * 60 * 1000;
+export const spend = (receipt: string) => state.spend(digest(receipt));
 
 export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID, parentIsPi = false, prune = true) {
   state = parentState(pane, session);
-  if (prune) state.prune(Date.now() - lifetime);
+  if (prune) state.prune(Date.now() - cancelTimeoutMs);
   wake = !!wakeSession(process.env, parentIsPi);
 }
 
@@ -40,18 +39,17 @@ export function remember(pointer: Pointer) {
     retainWorker(process.env.HERDR_PANE_ID, pointer.pi, pointer.pi.pid, pointer.path);
   state.write(key, pointer);
   if (pointer.cancelled) state.archive(key);
-  else if (pointer.cleanup === 'closed') archiveDelivered(key);
+  else if (pointer.cleanup !== 'pending') archiveDelivered(key);
 }
 
 // Either side can be last. Check the other fact only after publishing our own.
 export function archiveDelivered(key: string) {
   const saved = state.read(key);
-  if (saved?.delivered && ((saved.cleanup === 'closed' && (saved.pi || saved.closedAt || saved.failure)) ||
-    (!saved.pi && saved.cleanup === 'kept'))) state.archive(key);
+  if (saved?.delivered && (saved.cleanup === 'closed' || saved.cleanup === 'kept')) state.archive(key);
 }
 
-function read(key: string, archived = false) {
-  const data = state.read(key) ?? (archived && state.archived(key));
+function read(key: string, archived = false, resume = false) {
+  const data = resume ? state.previous(key) : state.read(key) ?? (archived && state.archived(key));
   if (!data) throw Error(!archived && state.archived(key)?.delivered ? 'already_collected' : 'receipt_unavailable');
   if (typeof data.receipt !== 'string' || digest(data.receipt) !== key ||
       (data.receipt.split('.')[1] === 'pi' && !data.pi)) throw Error('receipt_damaged');
@@ -102,37 +100,6 @@ export async function cancelReceipt(receipt: string, workspace: string | undefin
   }
 }
 
-// The owner holds this lock while it accepts a reply, so an update either
-// precedes that decision or is refused. It never lands in a finished turn.
-export const turnLock = (receipt: string) => 'turn-' + receipt;
-
-export async function steerNative(receipt: string, workspace: string | undefined, task: string, confirm: () => Promise<void>,
-  send: (pane: string) => Promise<unknown>) {
-  const key = digest(receipt);
-  const deadline = Date.now() + cancelTimeoutMs;
-  for (;;) {
-    const unlock = await guardSession(turnLock(receipt)).catch(() => undefined);
-    try {
-      const saved = running(receipt, workspace);
-      if (saved.cancelled || saved.phase === 'stopped') throw Error('not_running');
-      if (unlock && saved.phase && saved.phase !== 'starting') {
-        await confirm();
-        const unmark = state.markSteer(key, amount(task));
-        try { await send(saved.target.pane); }
-        catch (error) {
-          // Herdr rejects an open dialog before sending any input.
-          if (!(error instanceof Error && error.message === 'agent_blocked')) throw Error('steer_unconfirmed');
-          unmark();
-          throw error;
-        }
-        return { status: 'queued' as const, receipt, pane: saved.target.pane };
-      }
-    } finally { await unlock?.(); }
-    if (Date.now() >= deadline) throw Error('not_ready');
-    await sleep(200);
-  }
-}
-
 // A host's background command may exit or lose its output. Only collect
 // consumes the result; waiting is a read-only observation of the same receipt.
 export async function observeReceipt(receipt: string, wait: boolean) {
@@ -159,7 +126,7 @@ export async function observeReceipt(receipt: string, wait: boolean) {
   }
 }
 
-function takeoverNote(saved: Pointer) {
+function inputNote(saved: Pointer) {
   if (saved.pi && saved.cleanup === 'kept' && saved.reason === 'user_active') {
     return { message: saved.answerHash ? 'The user added input here. The reply follows their latest instructions. Tab kept.'
       : 'The user stopped this task without a later reply. Tab kept.' };
@@ -180,7 +147,7 @@ export function recovered(onDamaged: () => void, view?: { workspace: string; res
       const status = saved.failure ? 'failed' : saved.answerHash || saved.proof ? 'done' :
         cleanup === 'pending' && !lost ? 'running' : 'unconfirmed';
       const resource = !live ? 'gone' : terminal && live.terminal !== terminal ? 'changed' : live.state;
-      return [{ ...row, kind: saved.kind ?? 'pi', status, cleanup, resource, ...takeoverNote(saved),
+      return [{ ...row, kind: saved.kind ?? 'pi', status, cleanup, resource, ...inputNote(saved),
         ...saved.failure, reason: saved.failure?.reason ?? saved.reason ?? saved.error ?? saved.waiting ?? (lost ? 'owner_unavailable' : undefined) }];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') onDamaged();
@@ -189,11 +156,10 @@ export function recovered(onDamaged: () => void, view?: { workspace: string; res
   });
 }
 
-export function pointer(receipt: string, resume = false): Pointer {
-  const saved = read(digest(receipt), resume);
+export function pointer(receipt: string, resume = false, closing = false): Pointer {
+  const saved = read(digest(receipt), resume || closing, resume);
+  if (closing && !state.previous(digest(receipt))) throw Error('receipt_unavailable');
   if (resume && saved.cancelled) throw Error('not_resumable');
-  if (resume && saved.cleanup === 'closed' && (!saved.closedAt || Date.now() - saved.closedAt >= lifetime))
-    throw Error('receipt_expired');
   return saved;
 }
 
@@ -228,7 +194,7 @@ export async function verify(saved: Pointer, direct = false) {
   const cleanup = saved.cleanup === 'closed' ? (direct ? 'closed' : 'recovered') : saved.cleanup;
   if (!answerHash || expectedEnd === undefined) {
     const reason = saved.cleanup === 'pending' ? 'pi_turn_unconfirmed' : (saved.reason ?? 'pi_turn_unconfirmed');
-    return { status: 'unconfirmed', reason, ...takeoverNote(saved), pane: saved.target.pane, receipt, cleanup };
+    return { status: 'unconfirmed', reason, ...inputNote(saved), pane: saved.target.pane, receipt, cleanup };
   }
   const [, , anchor, , id] = receipt.split('.');
   const model = id ? Buffer.from(id, 'base64url').toString() : undefined;

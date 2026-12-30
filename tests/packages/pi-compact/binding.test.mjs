@@ -14,7 +14,8 @@ const send = (sm,...content) => sm.appendMessage({role:"assistant", stopReason:"
 const result = (sm, id, body, toolName="bash") => sm.appendMessage({role:"toolResult",toolCallId:id,
   toolName, isError:false, content:[text(body)]});
 const render = (sm,focus="") => checkpoint(sm.getBranch(), sm.getBranch().length, 11000, focus);
-const record = (summary,id) => summary.split(/\n(?=\[)/).find(s=>s.startsWith("["+id+" ")) ?? "";
+const records = summary => summary.split(/\n(?=\[)/);
+const record = (summary,id) => records(summary).find(s=>s.startsWith("["+id+" ")) ?? "";
 
 async function trace(sm, id, extra = {}) {
   let tool;
@@ -196,10 +197,13 @@ test("partial parallel batch: missing and hidden outcomes remain unknown; overfl
   sm.appendContextEdit(hidden,null);
   const summary=render(sm);
   assert.doesNotMatch(summary,/HIDDEN-30/);
-  assert.match(summary,/call=paid.*ORD-37.*ACK-58/);
-  for(const [id,token] of [["lost","ORD-38"],["hidden","ORD-39"]]){
-    const line=summary.split("\n").find(l=>l.includes("call="+id));
-    assert.ok(line?.includes(token)&&line.includes("status=unknown"),line);
+  for(const [id,target] of [["paid","ORD-37"],["lost","ORD-38"],["hidden","ORD-39"]]){
+    const matches=records(summary).filter(r=>r.includes("call="+id));
+    assert.equal(matches.length,1,id);
+    const [entry]=matches;
+    assert.deepEqual(entry.match(/ORD-\d+/g),[target]);
+    assert.equal(entry.includes("ACK-58"),id==="paid",entry);
+    assert.equal(entry.includes("status=unknown"),id!=="paid",entry);
   }
   assert.match(summary,/processing/);
   const overflow=checkpoint(sm.getBranch(),sm.getBranch().length,220);

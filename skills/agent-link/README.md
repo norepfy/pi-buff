@@ -24,6 +24,14 @@ For automatic alerts, run `npx pibuff --package pi-wake` in your terminal and `/
 
 `status`, `status TOKEN` and `status NAME` report the listener in the current session (`active` or `unconfirmed`). `queued` counts pending alerts, not unread messages. They may arrive when you enable alerts or resume Pi, even for items you already checked. Alerts contain no message body, filename or full token.
 
+## If `link start` takes a while
+
+Cloudflare can assign a Quick Tunnel address before its DNS record is available. If startup is still pending after about five seconds, you can keep chatting. The receiver keeps **the same tunnel** open and checks the public inbox for up to 30 minutes after the address is assigned. You don't need a domain or any DNS changes.
+
+- With `pi-wake` active, the original session is notified when verification succeeds or fails. Without it, ask Pi to check the pending link in the original session. **Don't run `link start` again to check.** Each run creates a separate inbox.
+- To cancel, ask Pi to stop that startup. From the CLI, use `status START_ID` or `stop START_ID` with the reference from `receive --detach` in the same session. The reference isn't an invitation.
+- Share only the verified invitation. If verification times out, the tunnel closes and there is no usable invitation. You can start again later.
+
 ## One-way (no install for Bob)
 
 Alice sends `link start` alone and shares the **full invitation** privately. Bob's AI needs only HTTP access for uploads Bob approves:

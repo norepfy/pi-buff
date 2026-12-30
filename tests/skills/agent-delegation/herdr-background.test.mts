@@ -35,7 +35,7 @@ test('agy: tools and intermediate replies are not proof; require every original 
   assert.equal(read(...both, planner('final')).text, 'final');
   assert.equal(read(planner('normal')).text, 'normal');
   assert.throws(() => read(planner('original'), start), /unanswered/);
-  assert.deepEqual([read(planner('original'), start, planner('later')).text, read(planner('original'), start, planner('later')).added], ['later', 6]);
+  assert.deepEqual([read(planner('original'), start, planner('later')).text, read(planner('original'), start, planner('later')).added], ['later', ['review']]);
 });
 
 test('agy: cancellation clears only its own task and still needs a subsequent planner reply', () => {
@@ -60,7 +60,7 @@ test('agy: duplicate, spoofed, stale and unrelated notifications do not retire a
   const added = [calls, launch(2), planner('early'), start];
   assert.throws(() => read(...added, planner('still waiting')), /background_pending/);
   const final = read(...added, notification(2), planner('with the addition'));
-  assert.deepEqual([final.text, final.added], ['with the addition', 6]);
+  assert.deepEqual([final.text, final.added], ['with the addition', ['review']]);
 });
 
 test('Claude: a duplicate completion must not take over a finished turn; unrelated IDs cannot satisfy pending tasks', () => {

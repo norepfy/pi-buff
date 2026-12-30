@@ -33,7 +33,7 @@ function fixture(t) {
   const prompt = join(cwd, ".pi/prompts/demo.md");
   const env = {
     ...process.env, HOME: home, PI_CODING_AGENT_DIR: global, XDG_STATE_HOME: "", XDG_CACHE_HOME: join(root, "cache"),
-    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "gitconfig"), GIT_ALLOW_PROTOCOL: "file",
   };
   const bin = join(root, "bin");
   installFakeNpx(bin, { sourceRoot: catalog });
@@ -178,112 +178,113 @@ test("interactive updates allow deselecting the last item and preselect explicit
 
 function cachedFixture(t) {
   const ctx = fixture(t);
-  const { catalog, env, ok } = ctx;
-  const root = dirname(catalog);
-  ok("--help"); // Populate the clean cache.
+  const { git, upstream, env } = ctx;
+  ctx.ok("--help");
 
-  env.PROBES = join(root, "probes");
-  writeFileSync(join(root, "bin/git"), `#!/bin/sh
-set -eu
-PATH=\${PATH#*:}
-case " $* " in
-  *" ls-remote file://"*) role=catalog; peer=package ;;
-  *" ls-remote https://"*) role=package; peer=catalog; echo "$*" >> "$PROBES" ;;
-  *) exec git "$@" ;;
+  // Count connections at a local Git server, not commands or requested ref names.
+  const root = dirname(upstream);
+  git(root, "config", "--global", "--rename-section", "url." + upstream, "url.demo:repo");
+  env.GIT_ALLOW_PROTOCOL = "file:ssh";
+  env.GIT_SSH_COMMAND = "demo-ssh";
+  env.GIT_SSH_VARIANT = "simple";
+  env.DEMO_REMOTE = upstream;
+  env.CONTACTS = join(root, "contacts");
+  writeFileSync(join(root, "bin/demo-ssh"), `#!/bin/sh
+printf . >> "$CONTACTS.$1"
+case "$1:$DEMO_MODE" in
+  demo:fail) echo "demo unavailable" >&2; exit 1 ;;
+  demo:hang) exec sleep 8 ;;
 esac
-if [ -n "\${BARRIER:-}" ]; then
-  # Neither command can finish until both have started. No speed threshold.
-  touch "$PROBES.$role"
-  i=0
-  until [ -f "$PROBES.$peer" ]; do
-    i=$((i+1))
-    if [ "$i" -ge 150 ]; then echo timeout >> "$PROBES"; exit 1; fi
-    sleep 0.01
-  done
-fi
-case "$*:\${DEMO_MODE:-}" in
-  *"https://${repo} "*:fail) echo "demo unavailable" >&2; exit 1 ;;
-  *"https://${repo} "*:hang) exec sleep 15 ;;
-esac
-exec git "$@"
+exec git upload-pack "$DEMO_REMOTE"
 `, { mode: 0o755 });
-
-  function probes() {
-    return existsSync(env.PROBES) ? readFileSync(env.PROBES, "utf8").trim().split("\n") : [];
-  }
-  return { ...ctx, probes };
+  const contacts = (host = "demo") => statSync(env.CONTACTS + "." + host, { throwIfNoEntry: false })?.size ?? 0;
+  return { ...ctx, contacts };
 }
 
-test("catalog refresh overlaps a single extension lookup shared by scopes with different HEADs", t => {
-  const { cwd, global, git, ok, env, probes } = cachedFixture(t);
-  cpSync(join(cwd, ".pi"), global, { recursive: true });
-  git(join(global, "git", repo), "pull", "--ff-only", "-q");
-  env.BARRIER = "1";
-  const report = ok("check", "--package", "*");
-  assert.match(report, /Project:\npackages\/demo — update available\nGlobal:\npackages\/demo — current/);
-  assert.equal(probes().length, 1);
-  assert.match(probes()[0], /ls-remote https:\/\/github.com\/example\/demo refs\/heads\/main/);
-});
+function scopeReport(report, scope) {
+  return report.split(/(?=\b(?:Project|Global)\b)/).filter(s => s.startsWith(scope)).join("\n");
+}
 
-test("different tracking refs on the same remote require separate lookups even when the catalog is offline", t => {
-  const { cwd, global, upstream, catalog, git, run, probes } = cachedFixture(t);
-  cpSync(join(cwd, ".pi"), global, { recursive: true });
-  const other = join(global, "git", repo);
-  git(upstream, "branch", "feature/test", "HEAD~1");
-  git(other, "fetch", "origin");
-  git(other, "branch", "--set-upstream-to=origin/feature/test");
-  rmSync(catalog, { recursive: true });
-  const result = run("check", "--package", "demo");
+function checkBoth(ctx, selector, maxContacts, expected) {
+  const installed = () => [snapshot(ctx.cwd), snapshot(ctx.global)];
+  const before = installed();
+  const start = ctx.contacts();
+  const result = ctx.run("check", "--package", selector);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /using cached catalog/);
-  assert.match(result.stdout, /Project:\npackages\/demo — update available\nGlobal:\npackages\/demo — current/);
-  assert.deepEqual(probes().map(line => line.split(" ").at(-1)).sort(), ["refs/heads/feature/test", "refs/heads/main"]);
+  assert.deepEqual(installed(), before);
+  for (const [scope, status] of Object.entries(expected)) {
+    const section = scopeReport(result.stdout, scope);
+    assert.ok(section.includes("packages/demo"), result.stdout);
+    assert.deepEqual(section.match(/\b(?:update available|current)\b/g), [status], result.stdout);
+  }
+  const count = ctx.contacts() - start;
+  assert.ok(count <= maxContacts, `Remote connections: ${count}, budget: ${maxContacts}`);
+  return result;
+}
+
+test("different local HEADs share a remote tip without sharing the update verdict", t => {
+  const ctx = cachedFixture(t);
+  cpSync(join(ctx.cwd, ".pi"), ctx.global, { recursive: true });
+  ctx.git(join(ctx.global, "git", repo), "pull", "--ff-only", "-q");
+  checkBoth(ctx, "*", 1, { Project: "update available", Global: "current" });
 });
 
-test("speculation respects parameters, scope and failures, including non-interactive update", t => {
-  const { env, probes, ok, run } = cachedFixture(t);
+test("offline catalog fallback still checks each scope's live tracking ref", t => {
+  const ctx = cachedFixture(t);
+  const { cwd, global, upstream, catalog, checkout, git } = ctx;
+  cpSync(join(cwd, ".pi"), global, { recursive: true });
+  git(upstream, "branch", "feature/test");
+  git(checkout, "fetch", "-q", "origin");
+  git(checkout, "branch", "--set-upstream-to=origin/feature/test");
+  // Both local tracking tips are stale, in opposite directions.
+  git(upstream, "branch", "-f", "feature/test", "HEAD~1");
+  rmSync(catalog, { recursive: true });
+  const result = checkBoth(ctx, "demo", 2, { Project: "current", Global: "update available" });
+  assert.match(result.stderr, /cached catalog/i);
+
+  git(upstream, "branch", "-f", "feature/test", "main");
+  checkBoth(ctx, "demo", 2, { Project: "update available", Global: "update available" });
+});
+
+test("unselected packages cost no remote calls; a failed check blocks the selected update", t => {
+  const { env, contacts, ok, run } = cachedFixture(t);
   ok("check", "--help");
   ok("check", "-g");
   ok("check", "-p", "--prompt", "*");
   ok("--project", "--package", "demo", "-y");
   assert.equal(run("check", "-p", "-g").status, 1);
   assert.equal(run("update").status, 1);
-  assert.deepEqual(probes(), []);
+  assert.equal(contacts(), 0);
 
   const piCallsBefore = readFileSync(env.PI_LOG, "utf8");
-  env.BARRIER = "1";
   env.DEMO_MODE = "fail";
   const result = run("update", "-p", "-y", "--package", "demo");
   assert.equal(result.status, 1);
   assert.match(result.stderr, /demo unavailable/);
-  assert.equal(probes().length, 1);
+  assert.ok(contacts() <= 1);
   assert.equal(readFileSync(env.PI_LOG, "utf8"), piCallsBefore);
 });
 
-test("refresh replaces a stale extension source and cancels its hanging lookup", t => {
-  const { env, git, settings, checkout, upstream, publish, ok, probes } = cachedFixture(t);
+test("a refreshed source supersedes an unresponsive cached source", t => {
+  const { env, git, settings, checkout, upstream, publish, ok, contacts } = cachedFixture(t);
   const other = "github.com/example/replacement";
-  git(upstream, "config", "--global", "--add", "url." + upstream + ".insteadOf", "https://" + other);
-  cpSync(checkout, join(dirname(checkout), "replacement"), { recursive: true });
+  git(upstream, "config", "--global", "url.replacement:repo.insteadOf", "https://" + other);
+  git(upstream, "clone", "-q", upstream, join(dirname(checkout), "replacement"));
   writeFileSync(settings, JSON.stringify({ packages: [source, "git:" + other] }));
   publish(`[submodule "demo"]\npath = packages/demo\nurl = https://${other}.git\n`);
   env.DEMO_MODE = "hang";
-  env.BARRIER = "1";
-  assert.match(ok("check", "-p", "--package", "demo"), /packages\/demo — update available/);
-  assert.equal(probes().length, 2);
-  assert.match(probes()[0], /example\/demo /);
-  assert.match(probes()[1], /example\/replacement /);
+  assert.match(ok("check", "-p", "--package", "demo"), /packages\/demo.*current/);
+  assert.ok(contacts() <= 1 && contacts("replacement") <= 1);
 });
 
 test("a removed extension's failed lookup cannot override the refreshed catalog", t => {
-  const { env, publish, run, probes } = cachedFixture(t);
+  const { env, publish, run, contacts } = cachedFixture(t);
   env.DEMO_MODE = "fail";
-  env.BARRIER = "1";
   publish("");
   const result = run("check", "--project");
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout + result.stderr, /packages\/demo|demo unavailable/);
-  assert.equal(probes().length, 1);
+  assert.ok(contacts() <= 1);
 });
 
 function snapshot(root) {
@@ -297,18 +298,23 @@ function snapshot(root) {
 test("check is read-only; selective then bulk updates are scoped and idempotent", t => {
   const { cwd, checkout, settings, skill, prompt, ok, global, env } = fixture(t);
   const config = readFileSync(settings, "utf8");
-  const before = snapshot(cwd);
-  const report = ok("check", "--project");
-  for (const kind of ["skills", "prompts", "packages"]) assert.ok(report.includes(kind + "/demo — update available"), report);
-  assert.deepEqual(snapshot(cwd), before);
+  function checkProject(...pending) {
+    const before = snapshot(cwd);
+    const report = ok("check", "--project");
+    assert.deepEqual(snapshot(cwd), before);
+    for (const kind of ["skills", "prompts", "packages"]) {
+      const status = pending.includes(kind) ? "update available" : "current";
+      assert.match(report, new RegExp(kind + "/demo.*" + status));
+    }
+    return before;
+  }
+  checkProject("skills", "prompts", "packages");
   assert.match(ok("check", "--global"), /No installed/);
   assert.ok(!existsSync(global));
   assert.match(ok("update", "--project", "--skill", "*", "-y"), /skills\/demo — updated/);
   assert.equal(readFileSync(skill, "utf8"), "new");
   assert.equal(readFileSync(prompt, "utf8"), "old");
-  const next = ok("check", "--project");
-  assert.match(next, /skills\/demo — current/);
-  assert.equal(next.match(/update available/g).length, 2);
+  checkProject("prompts", "packages");
   const allResult = ok("update", "--project", "--all", "-y");
   assert.match(allResult, /prompts\/demo — skipped: no lockfile \(use update -p --prompt demo -y\)/);
   assert.match(allResult, /packages\/demo — Pi result/);
@@ -322,9 +328,7 @@ test("check is read-only; selective then bulk updates are scoped and idempotent"
   assert.equal(readFileSync(settings, "utf8"), config);
   assert.match(ok("update", "--project", "--prompt", "demo", "--yes"), /prompts\/demo — updated/);
   assert.equal(readFileSync(prompt, "utf8"), "new");
-  const after = snapshot(cwd);
-  assert.equal(ok("check", "--project").match(/— current/g).length, 3);
-  assert.deepEqual(snapshot(cwd), after);
+  const after = checkProject();
   rmSync(env.PI_LOG);
   env.FAKE_NPX_LOG = join(env.HOME, "npx.log");
   const current = ok("update", "--project", "--all", "-y");
@@ -351,7 +355,8 @@ test("check and update without scope cover both project and global scopes", t =>
   const { cwd, checkout, global, ok } = fixture(t);
   cpSync(join(cwd, ".pi"), global, { recursive: true });
   const report = ok("check");
-  assert.match(report, /^Project:\n[\s\S]*skills\/demo — update available[\s\S]*^Global:\n[\s\S]*packages\/demo — update available/m);
+  assert.match(scopeReport(report, "Project"), /skills\/demo.*update available/);
+  assert.match(scopeReport(report, "Global"), /packages\/demo.*update available/);
   const result = ok("update", "-y");
   assert.match(result, /\[Project\] skills\/demo — updated/);
   assert.match(result, /prompts\/demo — skipped: no lockfile \(use update -p --prompt demo -y\)/);

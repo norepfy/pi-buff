@@ -27,19 +27,9 @@ async function fixture(t: TestContext, replies: unknown[] = []) {
   const sent: { chat: string; text: string }[] = [];
   const cards: { chat: string; id: string; card: any }[] = [];
   const updates = new Map<string, string>();
-  const journal = join(stateDir, "deletes");
-  const titleFile = join(stateDir, "title");
+  const journal = join(stateDir, "cli.jsonl");
   await writeFile(journal, "");
-  await writeFile(titleFile, "权限测试文档");
-  const deletes = () => readFile(journal, "utf8");
-  const nextCard = async (index = 0) => {
-    for (let attempt = 0; !cards[index] && attempt < 400; attempt++) await new Promise(r => setTimeout(r, 10));
-    const card = cards[index];
-    assert.ok(card, "expected confirmation card");
-    const buttons = card.card.body.elements.filter((element: any) => element.tag === "button");
-    assert.equal(buttons.length, 2);
-    return { ...card, confirm: buttons[0].behaviors[0].value, cancel: buttons[1].behaviors[0].value };
-  };
+  const invocations = async () => (await readFile(journal, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
   const calls: { url: string; init: RequestInit }[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     calls.push({ url, init });
@@ -86,37 +76,18 @@ async function fixture(t: TestContext, replies: unknown[] = []) {
 const e = process.env;
 const fs = require("node:fs");
 const args = process.argv.slice(2);
-if (args[0] === "drive" && args[1] === "metas" && args[2] === "batch_query") {
-  const doc = JSON.parse(args[args.indexOf("--data") + 1]).request_docs[0];
-  if (doc.doc_token === "wrong") doc.doc_token = "different";
-  console.log(JSON.stringify({ok:true,data:{metas:[{...doc,title:fs.readFileSync(${JSON.stringify(titleFile)}, "utf8")}]}}));
-  process.exit(0);
+fs.appendFileSync(${JSON.stringify(journal)}, JSON.stringify({args,identity:e.LARKSUITE_CLI_STRICT_MODE})+"\\n");
+if (args[0] === "base" && args[1] === "+record-delete" && !args.includes("--yes")) {
+  if (args.includes("partial")) console.log(JSON.stringify({deleted:"rec_1",token:e.LARKSUITE_CLI_TENANT_ACCESS_TOKEN}));
+  console.error(JSON.stringify({error:{type:"confirmation",subtype:"confirmation_required",risk:"high-risk-write",action:"base +record-delete"}}));
+  process.exit(10);
 }
-if (args[0] === "drive" && args[1] === "+delete" && !args.includes("--dry-run")) {
-  fs.appendFileSync(${JSON.stringify(journal)}, JSON.stringify({args,identity:e.LARKSUITE_CLI_STRICT_MODE})+"\\n");
-  const file_token = args[args.indexOf("--file-token")+1];
-  console.log(JSON.stringify({ok:true,data:{deleted:file_token!=="async",file_token,type:args[args.indexOf("--type")+1]}}));
-  process.exit(0);
-}
-if (args[0] === "base" && args[1] === "+record-delete" || args.slice(0,3).join(".")==="calendar.events.delete") {
-  if (args[0] === "base" && !args.includes("--yes")) {
-    console.error(JSON.stringify({error:{type:"confirmation",subtype:"confirmation_required",risk:"high-risk-write",action:"base +record-delete"}}));
-    process.exit(10);
-  }
-  fs.appendFileSync(${JSON.stringify(journal)}, JSON.stringify(args)+"\\n");
-  if (args.includes("uncertain")) process.exit(1);
-  console.log(JSON.stringify({ok:true}));
-  process.exit(0);
-}
+if (args.includes("uncertain")) process.exit(1);
 if (process.argv.includes("api-error")) {
   console.error(JSON.stringify({error:{code:12345,message:"private_token"}}));
   process.exit(1);
 }
 if (process.argv.includes("oversize")) { console.log("x".repeat(100000)); }
-if (process.argv.includes("confirm")) {
-  console.error(JSON.stringify({error:{type:"confirmation_required"}}));
-  process.exit(10);
-}
 if (process.argv.includes("download")) require("node:fs").writeFileSync("report.pdf", "report");
 if (process.argv.includes("expired")) {
   console.error("time zone warning");
@@ -152,7 +123,7 @@ fs.writeFileSync(root + "bin/lark-cli", ${JSON.stringify(cli)}, {mode:0o700});`,
   await controller.drain();
   const run = (key: string, senderId: string, command: { args: string[]; userScopes?: string[] }, signal?: AbortSignal) =>
     controller.handleWorkerRequest(key, { action: "workspace", senderId, ...command }, signal);
-  return { calls, sent, run, save, config, personal, controller, cards, nextCard, updates, deletes, titleFile };
+  return { calls, sent, run, save, config, personal, controller, cards, updates, invocations };
 }
 
 test("entry checks use normal access without prompting and respect cancellation", async t => {
@@ -169,13 +140,11 @@ test("entry checks use normal access without prompting and respect cancellation"
   assert.equal((await run("group:oc_group", admin, "oc_group")).ok, false);
   assert.equal((await run(admin, admin, "switched")).ok, false);
   assert.equal((await run(admin, admin, chat)).ok, true);
-  assert.equal(cards.length, 0);
   const deliver = (chatId: string) => controller.handleWorkerRequest(admin,
     { action: "entry", senderId: admin, chatId, replyText: "delayed result" });
   assert.equal((await deliver("wrong")).ok, false);
   assert.equal((await deliver(chat)).ok, true);
   assert.deepEqual(sent.filter(m => m.text === "delayed result"), [{ chat, text: "delayed result" }]);
-  assert.equal(cards.length, 0);
   assert.equal((await run(admin, admin, chat, AbortSignal.abort())).ok, false);
   assert.equal((await run(admin, admin, chat)).ok, true);
   assert.equal(cards.length, 0);
@@ -240,129 +209,65 @@ test("workspace: bot only in groups, isolated native CLI, no inherited login or 
   assert.doesNotMatch(rejected.text, /private/);
   const partial = await f.run(group, "ou_a", { args: ["task", "partial"] });
   assert.equal(partial.ok, false);
-  assert.match(partial.text, /partial success.*\n.*item1/);
+  assert.match(partial.text, /partial/i);
+  assert.match(partial.text, /item1/);
   assert.doesNotMatch(partial.text, /private|time zone warning/);
 });
 
-const removeDoc = (id = "docxABC") => ({ args: ["drive", "+delete", "--file-token", id, "--type", "docx"] });
-
-test("workspace: Luna's --yes and broad scope cannot skip a sender-bound one-shot personal delete", async t => {
-  const scopes = "space:document:delete drive:drive.metadata:readonly";
-  const f = await fixture(t, [device, { ...token, scope: scopes }, account("ou_a")]);
-  const command = { args: [...removeDoc().args, "--yes", "--format", "json"], userScopes: ["drive:drive"] };
-  const result = f.run("ou_a", "ou_a", command);
-  const card = await f.nextCard();
-  assert.equal((f.calls[0].init.body as URLSearchParams).get("scope"), scopes);
-  assert.equal(card.chat, "dm-ou_a");
-  assert.match(JSON.stringify(card.card), /权限测试文档.*docxABC.*personal account/);
-  assert.doesNotMatch(JSON.stringify(card.card), /private_|drive:drive|--yes/);
-  assert.deepEqual(Object.keys(card.confirm).sort(), ["action", "approval"]);
-  const click = f.controller.handleCardAction.bind(f.controller);
-  await click(card.id, card.chat, "ou_admin", card.confirm);
-  await click(card.id, card.chat, undefined, card.confirm);
-  await click(card.id, "oc_group", "ou_a", card.confirm);
-  await click("other-message", card.chat, "ou_a", card.confirm);
-  await click(card.id, card.chat, "ou_a", { ...card.confirm, approval: "forged" });
-  assert.equal(await f.deletes(), "");
-  command.args[3] = "swapped";
-  const approve = () => click(card.id, card.chat, "ou_a", { ...card.confirm, target: "swapped" });
-  await Promise.all([approve(), approve()]);
-  assert.equal((await result).ok, true);
-  await approve();
-  assert.deepEqual(JSON.parse(await f.deletes()), { args: [...removeDoc().args, "--yes"], identity: "user" });
-  assert.match(f.updates.get(card.id)!, /Deleted/);
-  assert.doesNotMatch(f.updates.get(card.id)!, /button/);
+test("workspace: Drive uses the requested personal grant, not a card or a metadata lookup", { timeout: 6000 }, async t => {
+  const scope = "space:document:delete";
+  const f = await fixture(t, [device, { ...token, scope }, account("ou_a")]);
+  const args = ["drive", "+delete", "--file-token", "docxABC", "--type", "docx", "--yes", "--format", "json"];
+  const command = { args, userScopes: [scope] };
+  assert.equal((await f.run("group:oc_group", "ou_a", command)).ok, false);
+  assert.equal((await f.run("ou_a", "ou_b", command)).ok, false);
+  assert.equal(f.calls.length, 0);
+  const result = await f.run("ou_a", "ou_a", command);
+  assert.ok(result.ok, result.text);
+  assert.equal((f.calls[0].init.body as URLSearchParams).get("scope"), scope);
+  assert.deepEqual(await f.invocations(), [{ args, identity: "user" }]);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(f.cards, []);
 });
 
-test("workspace: two group deletions have distinct approvals; others cannot approve or cancel", async t => {
+test("workspace: calendar deletion, preview and CLI challenges pass through once, without cards", { timeout: 6000 }, async t => {
   const f = await fixture(t);
-  const run = (file: string) => f.run("group:oc_group", "ou_a", removeDoc(file));
-  const first = run("one"), a = await f.nextCard();
-  const second = run("async"), b = await f.nextCard(1);
-  assert.match(JSON.stringify(a.card), /the bot/);
-  const click = f.controller.handleCardAction.bind(f.controller);
-  await click(a.id, a.chat, "ou_b", a.confirm);
-  await click(b.id, b.chat, "ou_admin", b.cancel);
-  await click(a.id, a.chat, "ou_a", b.confirm);
-  await click(a.id, a.chat, "ou_a", a.cancel);
-  assert.match((await first).text, /Cancelled/);
-  await click(a.id, a.chat, "ou_a", a.confirm);
-  assert.equal(await f.deletes(), "");
-  await click(b.id, b.chat, "ou_a", b.confirm);
-  assert.equal((await second).ok, true);
-  assert.match(f.updates.get(b.id)!, /not yet confirmed/);
-  assert.deepEqual(JSON.parse(await f.deletes()), { args: [...removeDoc("async").args, "--yes"], identity: "bot" });
-});
-
-test("workspace: structured CLI challenge and raw calendar delete each require one matching confirmation", async t => {
-  const f = await fixture(t);
-  const args = ["base", "+record-delete", "--base-token", "abc", "--table-id", "table", "--record-id", "rec_1"];
-  const pending = f.run("group:oc_group", "ou_a", { args });
-  const card = await f.nextCard();
-  assert.match(JSON.stringify(card.card), /rec_1/);
-  args[7] = "other";
-  await f.controller.handleCardAction(card.id, card.chat, "ou_b", card.confirm);
-  assert.equal(await f.deletes(), "");
-  await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
-  await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
-  assert.ok((await pending).ok);
-  const first = await f.deletes();
-  assert.deepEqual(JSON.parse(first), [...args.slice(0,7), "rec_1", "--yes"]);
-  const calendar = ["calendar","events","delete","--calendar-id","c","--event-id","ev_1"];
-  for (const invalid of [
-    [...calendar, "--dry-run", "--dry-run=false"],
-    ["calendar", "--params", "{}", "events", "delete"],
-    ["calendar", "events", "delete", "--event-id", "--dry-run"],
-  ]) assert.equal((await f.run("ou_a", "ou_a", { args: invalid })).ok, false);
-  const event = f.run("ou_a","ou_a",{args:calendar});
-  const eventCard = await f.nextCard(1);
-  assert.equal(await f.deletes(), first);
-  await f.controller.handleCardAction(eventCard.id,eventCard.chat,"ou_a",eventCard.confirm);
-  assert.ok((await event).ok);
-  assert.deepEqual(JSON.parse((await f.deletes()).slice(first.length)),calendar);
-  const unknown = f.run("ou_a","ou_a",{args:[...args.slice(0,7),"uncertain"]});
-  const last = await f.nextCard(2);
-  await f.controller.handleCardAction(last.id,last.chat,"ou_a",last.confirm);
-  assert.match((await unknown).text, /exit.*1.*may have run.*do not resubmit/);
-});
-
-test("workspace: no indirect, sensitive, misleading or oversized command in an approval", async t => {
-  const f = await fixture(t);
-  for (const value of ["@data.json", "--data=@data", "private_bot", "private_secret", "a\u202eb", "refresh_token=abc", "a".repeat(3000)]) {
-    const result = await f.run("ou_a","ou_a",{args:["base","+record-delete","--record-id", value]});
-    assert.equal(result.ok, false);
-  }
-  assert.equal(f.cards.length,0);
-  const folder = f.run("ou_a","ou_a",{args:["drive","+delete","--file-token=folder","--type=folder"]});
-  const card = await f.nextCard();
-  assert.match(JSON.stringify(card.card),/entire folder and its contents/);
-  await f.controller.handleCardAction(card.id,card.chat,"ou_a",card.cancel);
-  assert.equal((await folder).ok,false);
-  assert.equal(await f.deletes(),"");
-});
-
-test("workspace: invalid targets and changes after the prompt fail closed", async t => {
-  const f = await fixture(t);
-  for (const args of [
-    removeDoc("wrong").args, removeDoc("@file").args, [...removeDoc().args, "--file-token=hidden"],
-    [...removeDoc().args, "--type=folder"], ["drive", "+delete", "--file-token=shortcut", "--type=shortcut"],
-    [...removeDoc().args, "--jq", "."], ["drive", "files", "delete", "--yes"], ["task", "delete", "--yes"],
-  ]) assert.equal((await f.run("ou_a", "ou_a", { args })).ok, false);
-  assert.equal(f.cards.length, 0);
-  const pending = f.run("ou_a", "ou_a", removeDoc());
-  const card = await f.nextCard();
-  await writeFile(f.titleFile, "different");
-  await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
-  assert.match((await pending).text, /changed/);
-  assert.equal(await f.deletes(), "");
+  const run = (args: string[]) => f.run("group:oc_group", "ou_a", { args });
+  const calendar = ["calendar", "events", "delete", "--calendar-id", "shared", "--event-id", "ev_1"];
+  const preview = [...calendar, "--dry-run"];
+  const base = ["base", "+record-delete", "--base-token", "abc", "--table-id", "table", "--record-id", "rec_1"];
+  assert.ok((await run(preview)).ok);
+  assert.ok((await run(calendar)).ok);
+  const challenge = await run(base);
+  assert.equal(challenge.ok, false);
+  assert.match(challenge.text, /--yes/);
+  const write = [...base, "--yes"];
+  assert.ok((await run(write)).ok);
+  const partial = [...base.slice(0, -1), "partial"];
+  const batch = await run(partial);
+  assert.equal(batch.ok, false);
+  assert.match(batch.text, /rec_1/);
+  assert.doesNotMatch(batch.text, /private|--yes/);
+  const uncertain = [...calendar.slice(0, -1), "uncertain"];
+  const failed = await run(uncertain);
+  assert.equal(failed.ok, false);
+  assert.match(failed.text, /\b1\b/);
+  assert.match(failed.text, /verify|unknown/i);
+  assert.deepEqual(await f.invocations(), [preview, calendar, base, write, partial, uncertain].map(args => ({ args, identity: "bot" })));
+  assert.deepEqual([f.cards, f.sent], [[], []]);
 });
 
 for (const reason of ["timeout", "stop", "new", "revoke", "disconnect", "shutdown"]) {
-  test("workspace: stale delete approval rejected after " + reason, { timeout: 6000 }, async t => {
+  test("optional card cannot return a stale answer after " + reason, async t => {
     const f = await fixture(t);
     const abort = new AbortController();
-    const pending = f.run("ou_a", "ou_a", removeDoc(), abort.signal);
-    const card = await f.nextCard();
+    const chatId = "dm-ou_a", senderId = "ou_a";
+    const pending = f.controller.handleWorkerRequest(senderId, {
+      action: "card", chatId, senderId, card: { title: "Continue?" },
+    }, abort.signal);
+    await t.waitFor(() => assert.ok(f.cards.length));
+    const { id, card } = f.cards[0];
+    const confirm = card.body.elements.find((e: any) => e.behaviors?.[0].value.action === "confirm").behaviors[0].value;
     if (reason === "timeout") {
       const future = Date.now() + 121_000;
       t.mock.method(Date, "now", () => future);
@@ -371,15 +276,13 @@ for (const reason of ["timeout", "stop", "new", "revoke", "disconnect", "shutdow
     } else if (reason === "disconnect") abort.abort();
     else if (reason === "shutdown") await f.controller.stop();
     else {
-      await f.controller.receive({ id: reason, userId: "ou_a", chatId: card.chat, chatType: "p2p", text: "/" + reason });
+      await f.controller.receive({ id: reason, userId: senderId, chatId, chatType: "p2p", text: "/" + reason });
       await f.controller.drain();
     }
-    await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
-    const result = await pending;
-    assert.equal(result.ok, false);
-    if (reason === "timeout") assert.match(result.text, /timed out/);
-    assert.doesNotMatch(f.updates.get(card.id)!, /button/);
-    assert.equal(await f.deletes(), "");
+    await f.controller.handleCardAction(id, chatId, senderId, confirm);
+    assert.equal((await pending).ok, false);
+    assert.doesNotMatch(f.updates.get(id)!, /button/);
+    assert.deepEqual(await f.invocations(), []);
   });
 }
 
@@ -429,13 +332,8 @@ test("workspace: warning before CLI auth error invalidates cached login without 
   assert.equal(f.sent.length, 2);
 });
 
-test("workspace: confirmation and oversized output are distinct from partial writes", async t => {
+test("workspace: oversized output is distinct from a partial write", async t => {
   const f = await fixture(t);
-  for (const args of [["drive", "confirm"], ["drive", "+delete", "--yes"]]) {
-    const result = await f.run("ou_a", "ou_a", { args });
-    assert.equal(result.ok, false);
-    assert.match(result.text, /high-risk/i);
-  }
   const big = await f.run("ou_a", "ou_a", { args: ["schema", "oversize"] });
   assert.equal(big.ok, false);
   assert.match(big.text, /too large/);
@@ -527,4 +425,5 @@ test("workspace: reject, expiry, interruption and access revocation never resume
   await f.save();
   assert.match((await late).text, /permissions|Interrupted/);
   assert.equal((await f.run("ou_a", "ou_a", { args: ["docs","--help"] })).ok, false);
+  assert.deepEqual(await f.invocations(), []);
 });

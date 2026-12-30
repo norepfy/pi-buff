@@ -59,7 +59,7 @@ test('turn delivery and safe cleanup have different acceptance criteria', async 
   const final = { ...stop, content: [{ type: 'text', text: 'updated' }] };
   // Every added message extends the task; only a later complete answer counts.
   const size = turn(user, stop, adjust, { ...assistant, stopReason: 'toolUse' }, second, final);
-  assert.deepEqual(await piReply(path, anchor, 'p/m'), { text: 'updated', inputs: 2, end: size });
+  assert.deepEqual(await piReply(path, anchor, 'p/m'), { text: 'updated', inputs: ['amend', 'second'], end: size });
   assert.equal(await failedTurnEnd(path, anchor, true), size);
   turn(user, { ...assistant, stopReason: 'aborted' }, adjust, final);
   assert.equal(await reply(), 'updated');

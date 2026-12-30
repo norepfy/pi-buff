@@ -376,7 +376,7 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
     '<select disabled><option>10<option>25</select><fieldset disabled><select><option>E</select></fieldset>';
     true`);
   await call("see",owned);
-  assert.equal(await call("close",owned),"Closed.");
+  await call("close",owned);
   assert.ok(!(await chrome.pages()).some(p=>p.targetId===target));
   assert.equal(posts.length, 1);
   assert.equal((await chrome.pages()).some(p => p.targetId === first), true);

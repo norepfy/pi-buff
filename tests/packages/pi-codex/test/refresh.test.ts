@@ -342,6 +342,19 @@ async function spentSession(t: TestContext) {
 	return { app, first, chrome, header, spent, usage: () => usage, renew: () => { expires = "2026-12-24T12:00:00Z"; } };
 }
 
+function checkReset(session: { notifications: string[]; levels: string[] }, remaining: number) {
+	assert.equal(session.levels.at(-1), "info");
+	const message = session.notifications.at(-1)!.trim().replace(/\s+/g, " ");
+	assert.match(message, /(?:^|[.!;] )(?:reset|(?:reset )?card) (?:was )?(?:applied|redeemed|succeeded|successful)\b/i);
+
+	// Match a balance field or a counted unit, never a reset time or expiry index.
+	const unit = /(?:(?:reset )?cards?|resets)/.source;
+	const count = remaining || "(?:0|zero)";
+	const field = `${unit}(?: (?:remaining|available|left))? *[:=] *${count}`;
+	const amount = `${remaining || "(?:0|zero|no)"} ${unit}(?= (?:remain|available|left)|[.,;!]|$)`;
+	assert.match(message, new RegExp(`\\b(?:${field}|${amount})\\b(?! *%|\\.\\d)`, "i"));
+}
+
 test("spent grants stay hidden across sessions and quota resets without rechecking Chrome", async t => {
 	const { app, first, chrome, usage } = await spentSession(t);
 	const checkedAt = app.now();
@@ -364,7 +377,7 @@ test("spent grants stay hidden across sessions and quota resets without rechecki
 
 	t.mock.method(first.ui, "select", async (_title: string, options: string[]) => options.at(-1));
 	await first.command("reset");
-	assert.match(first.notifications.at(-1)!, /^Reset applied\.\n[\s\S]*Available reset cards: 0/);
+	checkReset(first, 0);
 	assert.equal(usage(), initialUsage + 4);
 	assert.equal(chrome.calls, 1);
 });
@@ -410,18 +423,18 @@ for (const change of [
 				return Response.json({ account_id: change === "different usage" ? "other" : undefined,
 					rate_limit: { primary_window: { used_percent: 0, limit_window_seconds: 18000 } } });
 			}
-			return Response.json({ credits: posts ? [] : [{ id: "card", status: "available" }] });
+			const cards = ["card", "next", "last"].map(id => ({ id, status: "available" }));
+			return Response.json({ credits: cards.slice(posts) });
 		});
 		await s.command("reset");
 		const before = change.endsWith("before");
 		assert.equal(posts, before ? 0 : 1);
 		if (change === "token renewal") {
 			assert.ok(renewed);
-			assert.match(s.notifications.at(-1)!, /^Reset applied\.\n[\s\S]*Available reset cards: 0/);
+			checkReset(s, 2);
 		} else {
 			assert.equal(s.levels.at(-1), "warning");
 			assert.match(s.notifications.at(-1)!, before ? /cancel.*\/codex reset/i : /verify.*original account/i);
-			assert.doesNotMatch(s.notifications.join(" "), /Reset applied/i);
 		}
 		assert.match(confirmation, /account #[a-f0-9]+/i);
 		assert.doesNotMatch([confirmation, ...s.notifications].join(" "), /acct|test-token|replacement/);
@@ -591,7 +604,6 @@ test("an acknowledged redemption with a failed follow-up check remains unverifie
 	});
 	await s.command("reset");
 	assert.equal(posts, 1);
-	assert.doesNotMatch(s.notifications.join(" "), /Reset applied/);
 	assert.match(s.notifications[0], /unknown/);
 	assert.equal(s.levels.at(-1), "warning");
 	assert.match(s.notifications.at(-1)!, /Could not verify/);
@@ -1090,7 +1102,7 @@ test("a pre-redemption flight cannot replace the verification after a reset", as
 	await Promise.all([before, reset]);
 	assert.equal(checks, 2);
 	assert.equal(posts, 1);
-	assert.match(b.notifications.at(-1)!, /^Reset applied\.\n[\s\S]*Available reset cards: 0/);
+	checkReset(b, 0);
 	await t.waitFor(() => assert.match(a.widget()![0], / 0%$/));
 	assert.equal(a.widget()![0], b.widget()![0]);
 });

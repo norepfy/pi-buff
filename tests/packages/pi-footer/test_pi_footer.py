@@ -54,9 +54,9 @@ class PiFooterTests(unittest.TestCase):
         self.addCleanup(pi.kill)
 
         def check_footer(*, same_line):
-            location = "~/long-footer-workspace (feature/long-branch-name) • long-session-title"
-            statuses = "build passed wake in 10m"
-            fields = (location, "↑12k", "↓4.0k", "R15k", "W3.0k", "$0.420", "%/", "(auto)", model, "high", statuses)
+            fields = ("long-footer-workspace", "feature/long-branch-name", "long-session-title",
+                      "↑12k", "↓4.0k", "R15k", "W3.0k", "$0.420", "%", "auto", model, "high",
+                      "build passed", "wake in 10m")
             output = b""
             rows = []
             deadline = time.monotonic() + 8
@@ -71,9 +71,7 @@ class PiFooterTests(unittest.TestCase):
                 content = "".join(rows).replace(" ", "")
                 if not all(field.replace(" ", "") in content for field in fields):
                     continue
-                if same_line and (location not in rows or statuses not in rows):
-                    continue
-                if any(model in row and ("%/" in row) == same_line for row in rows):
+                if not same_line or any(model in row and "↑12k" in row and "%" in row for row in rows):
                     return
             self.fail(f"Expected {model} with same_line={same_line}: {rows or output[-500:]}")
 

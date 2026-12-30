@@ -12,7 +12,7 @@ const use = args => reply(call("peer", args), { stopReason: "toolUse" });
 const ask = (name, text) => () => use({ op: "ask", name, text });
 const rows = client => client.session.messages
   .filter(m => m.role === "custom" && m.customType === "peer")
-  .flatMap(m => m.content.split("\n").slice(1).map(line => JSON.parse(line)));
+  .flatMap(m => (typeof m.content === "string" ? m.content : m.content[0].text).split("\n").slice(1).map(line => JSON.parse(line)));
 const errors = client => client.session.messages.filter(m => m.role === "toolResult").map(m => m.isError);
 
 test("Pi: a nested result resumes the request, not a new task or a reply loop", async t => {
@@ -37,6 +37,29 @@ test("Pi: a nested result resumes the request, not a new task or a reply loop", 
   assert.deepEqual([a.calls.length, b.calls.length, c.calls.length], [3, 3, 1]);
 });
 
+
+for (const linked of [true, false]) test("local correction, two contributors, one original reply; linked=" + linked, async t => {
+  const client = await lab(t);
+  const a = await client("client", [ask("main", "verify"), "sent", "noted"]);
+  const c = await client("lab", ["one"]), d = await client("check", ["two"]);
+  const link = name => () => use({ op: "ask", name, text: "evidence", ...(linked && { id: rows(b)[0].replyTo }) });
+  const finish = () => use({ op: "reply", id: rows(b)[0].replyTo, text: "verified: " + rows(b).slice(1).map(r => r.text).join() });
+  const b = await client("main", [
+    async () => {
+      await b.session.steer("Use both sources.");
+      return reply(call("write", { path: "step", content: "checked" }), { stopReason: "toolUse" });
+    },
+    link("lab"), link("check"), "Local only", finish, finish, "Private notes",
+  ]);
+  await a.send("Ask main");
+  await b.receive(); await a.receive();
+  assert.deepEqual(rows(a), []);
+  await d.receive(); await c.receive();
+  await b.receive(); await a.receive(); await a.receive();
+  assert.deepEqual(rows(a).map(r => [r.id, r.text]), [[rows(b)[0].id, "verified: two,one"]]);
+  assert.deepEqual(errors(b), [false, false, false, false, true]);
+  assert.deepEqual(b.warnings, []);
+});
 
 for (const inbound of [false, true]) test("local reservation for a first contact on wake; relayed=" + inbound, async t => {
   const client = await lab(t);

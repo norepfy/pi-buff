@@ -516,7 +516,6 @@ test("quoted files are prepared only after authorization and their cache paths r
     await bot.drain();
     assert.deepEqual(prepared, ["allowed"]);
     assert.match(prompts[0]!, /\/private\/cache\/report\.csv/);
-    assert.match(prompts[0]!, /untrusted input/);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 

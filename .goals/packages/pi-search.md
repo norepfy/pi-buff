@@ -1,6 +1,6 @@
 # pi-search
 
-让 Agent 用更少的 token 和步骤找到可核验的公开信息。优先提升首次检索质量、精准提取正文、复用缓存，减少无关上下文和重复请求。
+让 Agent 找到准确、可核验的公开信息，效果相当时用更少的 token。优先提升首次检索质量，减少无关上下文、重复请求和不必要的模型往返。
 
 ## 期望
 
@@ -12,6 +12,7 @@
 
 ## 验证
 
-- 与 [pi-web-search-lite](https://github.com/setwhite/pi-extensions/tree/main/packages/pi-web-search-lite) 和 [pi-web-access](https://github.com/nicobailon/pi-web-access) 在同模型、同任务、同预算下对比：答案正确且来源可核验的前提下，成功率不降、单次成功的平均 token 更少（含重试），同时观察模型往返和外部请求数。
+- 与 [pi-web-search-lite](https://github.com/setwhite/pi-extensions/tree/main/packages/pi-web-search-lite) 和 [pi-web-access](https://github.com/nicobailon/pi-web-access) 在同模型、同任务、同预算、可比搜索源下分别重复对照。以答案正确且来源可核验为成功。报告成功率、每次成功的平均 token（全部尝试的工具定义和输入输出总量，含失败和重试，除以成功次数）、模型往返、外部请求数和耗时。零成功不算低成本，不只选各方都答对的样本。
+- 优先看可核验的答案正确率和总成本。正确率明显提高时，可接受 token 或模型往返次数略增，说明多答对了哪些问题及新增成本。效果相当时优先选更省 token 的方案。不能为节省成本牺牲正确率或放宽来源核验、权限与保密要求。
 - 用不同页面上的正文、指定回复和同名或相邻干扰项核验结果与归属；仅命中路由参数、标题、导航或其他回复不算成功。对照正常短文与链接页，检查额外请求、上下文开销和敏感信息流向。
 - 验证并行请求确有重叠，限流或超时时按序回退且不越权调用禁用源。

@@ -8,13 +8,14 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Grant } from './policy.mts';
 import { digest, guardSession, pendingChildren, sessionMarker } from './state.mts';
-import { forget, pointer, remember, replay, verify, type Pointer, type PiTab } from './pi-recovery.mts';
+import { forget, pointer, remember, replay, spend, verify, type Pointer, type PiTab } from './pi-recovery.mts';
 import { failedTurnEnd, piAnchor, piReply, PiReplyError, piSize } from './pi-reply.mts';
+import { steerMark, updates } from './transcripts.mts';
 import { wakeIfPending, wakeSession } from './wake.mts';
 
 export type PiTerminal = {
   inUse(path: string, id: string): Promise<boolean>;
-  open(session: string, title: string, name: string, id: string, socket: string, envArgs: string[]): Promise<PiTab>;
+  open(session: string, title: string, name: string, id: string, socket: string, envArgs: string[], cwd: string): Promise<PiTab>;
   label?(target: PiTab, title: string): Promise<void>;
   inspect(target: PiTab, path?: string): Promise<number | 'exited' | 'gone'>;
   close(pane: string): Promise<void>;
@@ -148,35 +149,25 @@ async function launch(host: PiTerminal, job: Submission, session: string, prior?
   const envArgs = ['PI_SESSION_ENTRY=managed', 'pi', ...location, '-e', join(import.meta.dirname, 'pi-bridge.ts'),
     '--delegation-socket', socket, ...job.native];
   try {
-    return await host.open(session, title, job.name, id, socket, envArgs);
+    const cwd = prior?.pi.cwd ?? process.cwd();
+    return { ...await host.open(session, title, job.name, id, socket, envArgs, cwd), cwd };
   } catch (error) {
     removeSocket(socket);
     throw error;
   }
 }
 
-export async function collect(host: PiTerminal, receipt: string, keep = false, closing = false, direct = false) {
-  const answer = await replay(receipt, direct);
-  if (!closing && (answer.status === 'unconfirmed' || ('reason' in answer && answer.reason === 'user_active'))) return answer;
-  if (answer.cleanup !== 'kept') {
-    check(!closing, 'not_kept');
-    return answer;
-  }
-  const saved = pointer(receipt);
-  check(saved.pi && saved.cleanup === 'kept', 'not_kept');
-  if (!keep) {
-    const release = await guardSession(saved.path);
-    try {
-      const current = pointer(receipt);
-      check(current.cleanup === 'kept', 'not_kept');
-      check(!closing || !current.answerHash || current.delivered, 'reply_uncollected');
-      await close(host, saved.pi, saved.end);
-      if (closing) return { status: 'closed', pane: saved.target.pane, receipt };
-      remember({ ...current, cleanup: 'closed', closedAt: Date.now() });
-    } finally { await release(); }
-    answer.cleanup = 'closed';
-  }
-  return answer;
+export async function collect(host: PiTerminal, receipt: string, closing = false, direct = false) {
+  // Reading a result never changes the lifetime of a retained window.
+  if (!closing) return replay(receipt, direct);
+  const release = await guardSession(pointer(receipt, false, true).path);
+  try {
+    const saved = pointer(receipt, false, true);
+    check(saved.cleanup === 'kept', 'not_kept');
+    check(!saved.answerHash || saved.delivered, 'reply_uncollected');
+    await close(host, saved.pi, saved.end);
+    return { status: 'closed', pane: saved.target.pane, receipt };
+  } finally { await release(); }
 }
 
 export async function submit(host: PiTerminal, job: Submission, session: string, grant: Grant, confirm: () => Promise<void>) {
@@ -196,7 +187,7 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
       const current = pointer(prior.receipt, true);
       check(current.cleanup === prior.cleanup && (restore || prior.cleanup === 'kept') &&
         prior.answerHash && prior.pi, 'not_resumable');
-      check(current.delivered, 'reply_uncollected');
+      check(restore || current.workspace === session, 'wrong_parent');
       check(prior.resume?.stamp && stamp(prior.path) === prior.resume.stamp, 'session_changed');
       await verify(prior);
       if (restore) check(!await host.inUse(prior.path, prior.pi.id), 'session_in_use');
@@ -220,17 +211,19 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     remember(pending);
     await confirm();
     check(piSize(path) === size && (!prior || stamp(path) === prior.resume?.stamp), 'session_changed');
+    const undo = prior && spend(prior.receipt);
     attempted = true;
     client.write(JSON.stringify({ receipt, task, model: model ?? resume.model, thinking: resume.thinking, size }) + '\n');
     const ack = await next();
     if (ack === 'not_ready') {
+      undo?.();
       attempted = false;
       throw Error('not_ready');
     }
     check(ack === 'started', 'submission_unconfirmed');
     submitted = true;
     client.setTimeout(0);
-    void finish(host, pending, connection, !!job.keep, wake);
+    void finish(host, pending, connection, !!job.keep || prior?.cleanup === 'kept', wake);
     return { status: 'submitted', receipt, pane, wake: !!wake };
   } catch (error) {
     if (!attempted || !pending) {
@@ -242,9 +235,6 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     remember({ ...pending, cleanup: 'unconfirmed', end: 0, reason: 'submission_unconfirmed' });
     return { status: 'unconfirmed', reason: 'submission_unconfirmed', receipt: pending.receipt, pane: pending.target.pane };
   } finally {
-    // The prior receipt stays locked until the bridge responds. A definite
-    // rejection leaves it usable; a lost acknowledgement must retire it.
-    if (prior && attempted) forget(prior.receipt);
     await release?.();
     if (!submitted) connection?.client.destroy();
     if (!attempted) {
@@ -260,7 +250,8 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
   const { path, pi: target, target: { anchor, model } } = bound;
   let end = 0, answerHash: string | undefined;
   let reason: string | undefined;
-  let aborted = false, input = false, steers = 0;
+  let aborted = false, input = false;
+  const steers: ReturnType<typeof steerMark>[] = [];
   let cleanup: 'unconfirmed' | 'kept' | 'closed' = 'unconfirmed';
   try {
     // A retried provider request can emit several low-level agent starts.
@@ -272,8 +263,8 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
         input = true;
         continue;
       }
-      if (event !== 'steer') break;
-      steers++;
+      if (!event?.startsWith('steer ')) break;
+      steers.push(steerMark(JSON.parse(event.slice(6))));
     }
     if (event === 'user_active') {
       reason = 'user_active';
@@ -284,7 +275,7 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     check(aborted || event === 'settled', 'pi_turn_unconfirmed');
     try {
       const reply = await piReply(path, anchor, model);
-      check(reply.inputs >= steers, 'steer_unconfirmed');
+      if (updates(reply.inputs, steers)) input = true;
       end = reply.end;
       answerHash = digest(reply.text);
     } catch (error) {
@@ -329,7 +320,7 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
       remember({ ...bound, end, cleanup, cancelled: true });
       return;
     }
-    remember({ ...bound, end, answerHash, cleanup, reason, ...(cleanup === 'closed' && { closedAt: Date.now() }) });
+    remember({ ...bound, end, answerHash, cleanup, reason });
     if (wake) {
       await sleep(5000);
       wakeIfPending(bound.receipt, answerHash ? 'result' : 'unconfirmed', wake, () => pointer(bound.receipt));

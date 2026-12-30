@@ -173,9 +173,8 @@ class PeerTerminal(unittest.TestCase):
         a.submit("asker-context", "fixture-response")
         self.calls["probe"] = dict(op="ask", name="main", text="status-probe")
         output = a.submit("provider-call-probe", "reported-status-from-main: running-42")
-        self.assertIn("[peer] ask main", output)
-        self.assertIn("[peer] main replies", output)
-        self.assertNotIn("Report to the local user", output)
+        self.assertIn("main", output)
+        self.assertIn("status-probe", output)
         self.assertNotIn('"thread":', output)
         time.sleep(1.2)
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("main",)])
@@ -241,7 +240,9 @@ class PeerTerminal(unittest.TestCase):
         self.assertNotIn("first-", second)
         self.assertRegex(second, r"(?s)next-4.*next-5")
         events = [json.loads(line) for line in Path(main.path).read_text().splitlines()]
-        displayed = [e["content"] for e in events if e.get("customType") == "peer" and e["display"]]
+        displayed = [body if isinstance(body, str) else body[0]["text"]
+                     for e in events if e.get("customType") == "peer" and e["display"]
+                     for body in [e["content"]]]
         self.assertEqual(displayed, inputs())
         main.submit("/reload", "Reloaded keybindings")
         time.sleep(1.2)

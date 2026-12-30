@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ApprovalCards } from "../../../../packages/pi-lark/src/approval.ts";
+import { InteractionCards } from "../../../../packages/pi-lark/src/cards.ts";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { DeliveryError } from "../../../../packages/pi-lark/src/types.ts";
 import { runFlow } from "../../../../packages/pi-lark/src/flow.ts";
@@ -13,7 +13,7 @@ const message = { userId: "ou_test", chatId: "dm", chatType: "p2p" };
 const fail = async () => { throw Error("private-token"); };
 const events = handler => ({ emit(_, { offer }) { offer(handler, { model: true }); } });
 const run = (handler, { check = async () => {}, model = fail, transport = {}, locale = "en" } = {}) =>
-  runFlow(events(handler), "test.job", undefined, transport, message, new ApprovalCards(), locale,
+  runFlow(events(handler), "test.job", undefined, transport, message, new InteractionCards(), locale,
     new AbortController().signal, check, () => {}, model);
 
 test("uncommitted card failures differ from unknown provider execution and failed checks", async () => {

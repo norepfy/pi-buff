@@ -1,6 +1,6 @@
 // Private, parent-scoped files. A project cannot select the directory.
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, openSync, readSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, truncateSync, closeSync, openSync, readSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -107,8 +107,8 @@ export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) 
   const header = session?.endsWith('.jsonl') && resolve(session) === session ? piHeader(session) : undefined;
   const owner = typeof header?.timestamp === 'string' && header.timestamp ? header : pane;
   const socket = process.env.HERDR_SOCKET_PATH || process.env.TERN_PANE_SOCKET;
-  const scope = digest(JSON.stringify([socket, owner, process.cwd(), session]));
-  return storage(join(root, scope));
+  const scope = digest(JSON.stringify([socket, owner, session]));
+  return storage(join(root, scope), digest(process.cwd()) + '.');
 }
 
 // A retained terminal can outlive its worker. Index only confirmed launches
@@ -176,7 +176,29 @@ function storage(directory: string, prefix = '') {
   const unlink = (path: string) => {
     try { unlinkSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
   };
+  function previousPath(key: string) {
+    if (!ready()) return;
+    const match = readdirSync(directory).find(n => n.endsWith('.' + key) || n.endsWith('.' + key + '.resume'));
+    return match && join(directory, match.replace(/\.resume$/, ''));
+  }
   return {
+    // Only a known receipt can locate a continuation outside the caller's
+    // directory. Listing, reading results and ACKs stay in their partition.
+    previous(key: string) {
+      const path = previousPath(key);
+      if (!path) return;
+      const saved = readFile(path);
+      const prior = saved ?? readFile(path + '.resume');
+      if (!prior || lstatSync(path + '.spent', { throwIfNoEntry: false })) return;
+      if (!saved || lstatSync(path + '.ack', { throwIfNoEntry: false })) prior.delivered = true;
+      return prior;
+    },
+    spend(key: string) {
+      const path = previousPath(key);
+      if (!path) throw Error('receipt_unavailable');
+      writeFileSync(path + '.spent', '', { flag: 'wx', mode: 0o600 });
+      return () => unlink(path + '.spent');
+    },
     receipts(archives = false) {
       const keys = names().map(k => archives ? k.replace(/\.resume$/, '') : k);
       return [...new Set(keys.filter(k => /^[a-f0-9]{64}$/.test(k)))];
@@ -213,15 +235,20 @@ function storage(directory: string, prefix = '') {
         },
       };
     },
-    // One marker per update sent to the worker. It holds only the amount of
-    // text, to compare with what the native log shows.
-    markSteer(key: string, amount: number) {
-      const path = file(directory, key) + '.steer.' + randomUUID();
-      writeFileSync(path, String(amount), { flag: 'wx', mode: 0o600 });
-      return () => unlink(path);
+    // The turn lock serializes submissions. Never persist message text.
+    markSteer(key: string, mark: ReturnType<typeof import('./transcripts.mts').steerMark>) {
+      const path = file(directory, key) + '.steer';
+      const offset = this.steerSize(key);
+      appendFileSync(path, JSON.stringify(mark) + '\n', { mode: 0o600 });
+      return () => truncateSync(path, offset);
     },
-    steers: (key: string) => names().filter(n => n.startsWith(key + '.steer.'))
-      .reduce((sum, n) => sum + Number(readFileSync(join(directory, prefix + n), 'utf8')), 0),
+    steerSize(key: string) {
+      return lstatSync(file(directory, key) + '.steer', { throwIfNoEntry: false })?.size ?? 0;
+    },
+    steers(key: string) {
+      if (!this.steerSize(key)) return [];
+      return readFileSync(file(directory, key) + '.steer', 'utf8').trimEnd().split('\n').map(row => JSON.parse(row));
+    },
     // ACK and lifecycle have different writers. The ACK is monotonic; a
     // collector must never overwrite a finalizer's newer proof or cleanup.
     acknowledge(key: string) {
@@ -236,6 +263,7 @@ function storage(directory: string, prefix = '') {
       try { renameSync(path, path + '.resume'); }
       catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
       unlink(path + '.ack');
+      unlink(path + '.steer');
     },
     archived(key: string) {
       if (!ready()) return;
@@ -244,7 +272,7 @@ function storage(directory: string, prefix = '') {
     },
     prune(cutoff: number) {
       for (const name of names()) {
-        if (!/^[a-f0-9]{64}\.(?:resume|(?:cancel|steer)\.[a-f0-9-]+)$/.test(name)) continue;
+        if (!/^[a-f0-9]{64}\.cancel\.[a-f0-9-]+$/.test(name)) continue;
         const path = join(directory, prefix + name);
         try {
           if (lstatSync(path).mtimeMs < cutoff) unlinkSync(path);
@@ -272,6 +300,8 @@ function storage(directory: string, prefix = '') {
       const path = file(directory, key);
       unlink(path);
       unlink(path + '.resume');
+      unlink(path + '.steer');
+      unlink(path + '.spent');
       unlink(path + '.ack');
     },
   };

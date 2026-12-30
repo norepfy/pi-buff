@@ -1,10 +1,30 @@
 // Messages added to a running task: shapes observed from real clients.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agy, claudeTurn, codex, opencode, type Turn } from '../../../skills/agent-delegation/scripts/transcripts.mts';
+import { agy, claudeTurn, codex, opencode, steerMark, updates, type Turn } from '../../../skills/agent-delegation/scripts/transcripts.mts';
 
 const id = 'bda37f0b-461e-4319-a291-cfb1245fb201', cwd = process.cwd();
 const lines = (rows: object[]) => rows.map(r => JSON.stringify(r) + '\n').join('');
+
+test('verify the actual messages, even if merged or replaced by equally long user input', () => {
+  const sent = ['first', 'other'].map(steerMark);
+  assert.equal(updates(['first\nother'], sent), false);
+  assert.equal(updates(['user\nfirst\nother'], sent), true);
+  assert.equal(updates(['first', 'user', 'other'], sent), true);
+  for (const log of [['first', 'equal'], ['other', 'first'], ['first']])
+    assert.throws(() => updates(log, sent), /steer_unconfirmed/);
+});
+
+test('steering tolerates client whitespace conversions, not missing or different messages', () => {
+  const sent = [steerMark('review  x  \r\n\tcase\t2')];
+  for (const width of [1, 2, 4, 8]) {
+    const logged = 'review  x\n' + ' '.repeat(width) + 'case  2';
+    assert.equal(updates([logged], sent), false);
+    assert.equal(updates(['user\n' + logged], sent), true);
+  }
+  for (const log of [[], ['review  x\n    case  3'], ['review x\n    case  2'], ['review  x\n    case  2 instead']])
+    assert.throws(() => updates(log, sent), /steer_unconfirmed/);
+});
 
 // One contract for every client: a message extends the task, an answer counts
 // only when nothing came after it, and Esc leaves the task open.
@@ -15,13 +35,13 @@ function contract(name: string, read: (...rows: object[]) => Turn, rows: {
   const got = (...groups: object[][]) => { const t = read(...groups.flat()); return [t.text, t.added]; };
   test(name + ': added messages extend the task until the last one is answered', () => {
     assert.throws(() => got(), /unanswered/);
-    assert.deepEqual(got(final), ['final', 0]);
+    assert.deepEqual(got(final), ['final', []]);
     assert.throws(() => got(more), /unanswered/);
-    assert.deepEqual(got(more, final), ['final', 4]);
+    assert.deepEqual(got(more, final), ['final', ['more']]);
     assert.throws(() => got(interim, more), /unanswered/);
-    assert.deepEqual(got(interim, more, final), ['final', 4]);
+    assert.deepEqual(got(interim, more, final), ['final', ['more']]);
     assert.throws(() => got(stop), /unanswered/);
-    assert.deepEqual(got(stop, more, final), ['final', 4]);
+    assert.deepEqual(got(stop, more, final), ['final', ['more']]);
   });
 }
 
@@ -38,10 +58,10 @@ test('Claude: a quote of an interruption marker is still input, even without ori
   for (const marker of ['[Request interrupted by user]', '[Request interrupted by user for tool use]']) {
     const block = { type: 'text', text: marker };
     const message = (content: unknown) => ({ type: 'user', message: { content } });
-    assert.equal(readClaude(say('interim'), message([block]), say('last')).added, 0);
+    assert.equal(readClaude(say('interim'), message([block]), say('last')).added.length, 0);
     for (const row of [human(marker), message('Explain ' + marker), message([block, {type:'text',text:'why?'}])]) {
       assert.throws(() => readClaude(say('interim'), row), /unanswered/);
-      assert.ok(readClaude(say('interim'), row, say('last')).added > 0);
+      assert.ok(readClaude(say('interim'), row, say('last')).added.length > 0);
     }
   }
 });
@@ -51,15 +71,15 @@ test('Claude: injected context is never the request, before or after the task', 
   const meta = { type: 'user', isMeta: true, message: { content: 'context' } };
   const read = (...rows: object[]) => claudeTurn(lines(rows.map((r, i) => (
     { sessionId: id, cwd, uuid: String(i), parentUuid: i ? String(i - 1) : null, ...r }))), id, 'task');
-  assert.equal(read(meta, human('task'), meta, say('final')).added, 0);
+  assert.equal(read(meta, human('task'), meta, say('final')).added.length, 0);
   assert.throws(() => read(meta, human('other'), say('final')), /session_unconfirmed/);
 });
 test('Claude: a message from another agent is not user input', () => {
   // It can still set Claude working again after an answer.
   const peer = { type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { content: 'fyi' } };
   assert.throws(() => readClaude(say('interim'), peer, say('part', 'tool_use')), /unanswered/);
-  assert.deepEqual([readClaude(say('interim'), peer, say('final')).text, readClaude(say('interim'), peer, say('final')).added], ['final', 0]);
-  assert.equal(readClaude(absorbed('peer'), say('final')).added, 0);
+  assert.deepEqual([readClaude(say('interim'), peer, say('final')).text, readClaude(say('interim'), peer, say('final')).added], ['final', []]);
+  assert.equal(readClaude(absorbed('peer'), say('final')).added.length, 0);
 });
 
 const event = (payload: object) => ({ type: 'event_msg', payload });
@@ -76,7 +96,7 @@ test('Codex: steering stays in the turn; a queued or later message opens another
   assert.throws(() => readCodex(user('a', 'more')), /unanswered/);
   assert.equal(readCodex(answer('a', 'interim')[0], user('a', 'more'), ...answer('a', 'final')).text, 'final');
   assert.throws(() => readCodex(...answer('a', 'interim'), ...next), /unanswered/);
-  assert.deepEqual(readCodex(...answer('a', 'interim'), ...next, ...answer('b', 'final')), { text: 'final', added: 4 });
+  assert.deepEqual(readCodex(...answer('a', 'interim'), ...next, ...answer('b', 'final')), { text: 'final', added: ['more'] });
   assert.throws(() => readCodex(aborted), /unanswered/);
   assert.equal(readCodex(aborted, ...next, ...answer('b', 'final')).text, 'final');
 });
@@ -91,7 +111,7 @@ test('OpenCode: only an answer to the latest message counts; a recorded boundary
   const interim = say('a', 'u', 'interim'), more = user('v', 'more');
   assert.throws(() => read([interim, more]), /unanswered/);
   assert.throws(() => read([more, interim]), /unanswered/); // answers the earlier message
-  assert.deepEqual(read([interim, more, say('b', 'v', 'final')]), { text: 'final', added: 4, end: 4 });
+  assert.deepEqual(read([interim, more, say('b', 'v', 'final')]), { text: 'final', added: ['more'], end: 4 });
   assert.equal(read([interim, more, say('b', 'v', 'final')], 2).text, 'interim');
   const aborted = say('a', 'u', '', { name: 'MessageAbortedError', data: {} });
   assert.throws(() => read([aborted]), /unanswered/);

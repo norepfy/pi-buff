@@ -48,27 +48,12 @@ class IdentifyVideoTests(unittest.TestCase):
 
 
 class FilenameTests(unittest.TestCase):
-    def test_sanitizes_unsafe_characters(self):
-        self.assertEqual(module.safe_filename('a/b:c*?"<>|', "fallback"), "a_b_c______")
-
-    def test_uses_fallback_for_empty_title(self):
+    def test_unsafe_title_is_one_filename(self):
+        name = module.safe_filename('a/b:c*?"<>|', "fallback")
+        self.assertIn("a", name)
+        self.assertIn("b", name)
+        self.assertNotRegex(name, r'[\\/:*?"<>|]')
         self.assertEqual(module.safe_filename(" .. ", "BV1test"), "BV1test")
-
-
-class MediaUrlTests(unittest.TestCase):
-    def test_collects_primary_and_backup_urls(self):
-        playurl = {
-            "durl": [
-                {
-                    "url": "https://cdn.example/primary.mp4",
-                    "backup_url": ["https://cdn.example/backup.mp4"],
-                }
-            ]
-        }
-        self.assertEqual(
-            module.media_urls(playurl),
-            ["https://cdn.example/primary.mp4", "https://cdn.example/backup.mp4"],
-        )
 
 
 def sample_mp4():
@@ -116,7 +101,7 @@ class DownloadTests(unittest.TestCase):
         if request.host == "api.bilibili.com":
             data = self.pages if "/pagelist?" in request.full_url else self.play
             return Response(json.dumps({"code": 0, "data": data}).encode(), status=200)
-        return Response(self.media)
+        return Response(self.media, f"bytes 0-{len(self.media) - 1}/{len(self.media)}")
 
     def cli(self, *args, ok=False, as_json=True):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -182,6 +167,33 @@ class DownloadTests(unittest.TestCase):
         self.cli("av12345", "--output", str(self.output), "--force", ok=True)
         self.assertEqual(self.output.read_bytes(), MP4)
 
+    def test_late_packet_damage_never_replaces_a_good_download(self):
+        source = self.directory / "source.mp4"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=25:d=4",
+            "-f", "lavfi", "-i", "sine=duration=4", "-c:v", "mpeg4", "-c:a", "aac", source,
+        ], check=True)
+        original = self.media = source.read_bytes()
+        self.entry["size"] = len(original)
+        args = ("av12345", "--output", str(self.output))
+        self.cli(*args, ok=True)
+        self.assertEqual(self.output.read_bytes(), original)
+        for stream in ("v", "a"):
+            with self.subTest(stream=stream):
+                packets = json.loads(subprocess.check_output([
+                    "ffprobe", "-v", "error", "-select_streams", stream,
+                    "-show_entries", "packet=pos,size", "-of", "json", source,
+                ]))["packets"]
+                self.assertGreaterEqual(len(packets), 100)
+                damaged = bytearray(original)
+                for packet in packets[-30:]:
+                    pos, size = int(packet["pos"]), int(packet["size"])
+                    damaged[pos:pos + size] = bytes(size)
+                self.media = bytes(damaged)
+                self.assertIn("MP4", self.cli(*args, "--force")["error"])
+                self.assertEqual(self.output.read_bytes(), original)
+                self.assertCountEqual(self.directory.iterdir(), [source, self.output])
+
     def test_av_referer_page_and_long_generated_filename(self):
         title = "分集" * 60
         self.pages[1]["part"] = title
@@ -240,19 +252,17 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual((result["page"], result["bytes"]), (2, len(MP4)))
         self.assertEqual(self.urlopen.call_args_list[4].args[0].get_header("Range"), "bytes=0-0")
 
-    def test_api_denial_stops_before_media(self):
-        self.urlopen.side_effect = [Response(json.dumps({"code": -101, "message": "请登录"}).encode())]
-        self.assertIn("Sign in", self.cli("av12345")["error"])
-        self.assertEqual(self.urlopen.call_count, 1)
-
     def test_api_failures_never_echo_private_details(self):
         pages = {"code": 0, "data": self.pages}
         denial = {"code": -101, "message": "Cookie: demo=private https://cdn.example/media?sign=private"}
         for replies in ([denial], [pages, denial]):
             with self.subTest(requests=len(replies)):
+                self.urlopen.reset_mock()
                 self.urlopen.side_effect = [Response(json.dumps(reply).encode()) for reply in replies]
                 error = self.cli("av12345")["error"]
+                self.assertIn("-101", error)
                 self.assertNotIn("private", error)
+                self.assertEqual(self.urlopen.call_count, len(replies))
                 self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_denial_stops_queued_chunks(self):

@@ -79,7 +79,7 @@ const uiContext = {
   setFooter() { row.footers++; },
 };
 
-// Use the actual pi-lark consumer with a local fake approval surface. The tap
+// Use the actual pi-lark consumer with simulated card responses. The tap
 // counts offers and calls without selecting, suppressing or adding providers.
 async function commands(lark) {
   const { createJiti } = createRequire(sdk)("jiti");
@@ -96,9 +96,9 @@ async function commands(lark) {
         } });
       },
     };
-    const approvals = { async run(_transport, _card, _signal, accept) { record.prompts++; await accept(0); } };
+    const cards = { async ask() { record.prompts++; return 0; } };
     record.reply = await runFlow(tap, action, undefined, {}, { chatId: "local", userId: "fixture" },
-      approvals, "en", new AbortController().signal, async () => {}, () => {}, async () => undefined);
+      cards, "en", new AbortController().signal, async () => {}, () => {}, async () => undefined);
   }
   row.otherOffers = {};
   for (const name of ["example.source", "codex.credits", "codex.fast", "codex.reset"]) {

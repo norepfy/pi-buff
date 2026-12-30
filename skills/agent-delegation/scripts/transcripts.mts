@@ -46,20 +46,54 @@ function text(parts: { type: string; text?: string }[]) {
 type Task = string | { hash: string; length: number };
 
 // One delivery is the task plus every message added in the same session.
-// `text` answers all of them. `added` is their amount of text, see `amount`.
-export type Turn = { text: string; added: number; model?: string; after?: string | number | null };
-// The log is sound, but the latest message has no complete answer yet.
+export type Turn = { text: string; added: string[]; model?: string; after?: string | number | null };
 const unanswered = () => Error('unanswered');
 
-// Clients can merge queued messages into one record, so compare how much was
-// typed, not how many records there are. Whitespace varies between clients.
-export const amount = (input: string) => input.replace(/\s/g, '').length;
-// Zero for tool results and other records without typed text.
-function typed(content: unknown): number {
-  if (typeof content === 'string') return amount(content);
-  if (!Array.isArray(content) || content.some(p => p.type === 'tool_result')) return 0;
-  return amount(content.filter(p => p.type === 'text').map(p => p.text).join(''));
+function typed(content: unknown) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content) || content.some(p => p.type === 'tool_result')) return '';
+  return content.filter(p => p.type === 'text').map(p => p.text).join('');
 }
+
+// Normalize only steering evidence, never the request sent or the reply.
+// Clients strip line endings and expand tabs to different widths. Only a
+// whitespace run that contained a tab in the request may change width.
+const steerLines = (s: string) => s.trim().split('\n').map(line => line.trimEnd());
+
+export function steerMark(task: string) {
+  const lines = steerLines(task);
+  const parts = lines.join('\n').split(/([ \t]+)/);
+  const tabs = parts.flatMap((part, i) => part.includes('\t') ? [i] : []);
+  return { lines: lines.length, tabs, hash: steerHash(parts, tabs) };
+}
+
+function steerHash(parts: string[], tabs: number[]) {
+  for (const i of tabs) if (parts[i]) parts[i] = '\t';
+  return digest(parts.join(''));
+}
+
+// Queued messages can share a record. Require complete lines in dispatch order.
+export function updates(added: string[], sent: ReturnType<typeof steerMark>[]) {
+  let next = 0, user = false;
+  for (const message of added) {
+    const lines = steerLines(message);
+    for (let i = 0; i < lines.length;) {
+      const mark = sent[next];
+      if (mark && i + mark.lines <= lines.length) {
+        const text = lines.slice(i, i + mark.lines).join('\n').trimStart();
+        if (steerHash(text.split(/([ \t]+)/), mark.tabs) === mark.hash) {
+          next++;
+          i += mark.lines;
+          continue;
+        }
+      }
+      if (lines[i++]) user = true;
+    }
+  }
+  if (next !== sent.length) throw Error('steer_unconfirmed');
+  return user;
+}
+
 function matches(input: string, expected: Task) {
   return typeof expected === 'string' ? input === expected :
     typeof input === 'string' && input.length === expected.length && digest(input) === expected.hash;
@@ -111,7 +145,7 @@ export function turnSuffix(raw: string, cursor: Cursor) {
 }
 
 export type ClaudeTurnResult = Turn & { hasTurnDuration: boolean; backgroundPending: boolean };
-export type ClaudeTurnOptions = { previous?: string; requireTurnDuration?: boolean; allowBackgroundPending?: boolean };
+export type ClaudeTurnOptions = { cwd?: string; previous?: string; requireTurnDuration?: boolean; allowBackgroundPending?: boolean };
 
 function taskNotificationId(content: unknown): string | undefined {
   const raw = typeof content === 'string' ? content :
@@ -156,7 +190,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
   const pendingTaskStopIds = new Map<string, string>();
   const bgTaskIds = new Set<string>();
   let resumed = false;
-  let added = 0;
+  const added: string[] = [];
   // More work follows, so any answer so far was interim.
   function reopen() {
     parts.length = 0;
@@ -175,7 +209,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
     if (!r.uuid && r.type !== 'user' && r.type !== 'assistant') continue;
     // Claude records the shell's current directory after each tool call.
     // Bind the first request to the exact project and allow later cd within it.
-    const root = process.cwd();
+    const root = options.cwd ?? process.cwd();
     requireData(r.sessionId === id && !r.isSidechain && (r.cwd === root ||
       started && typeof r.cwd === 'string' && resolve(r.cwd) === r.cwd && r.cwd.startsWith(root + sep)));
     links.append(r);
@@ -209,7 +243,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
     }
     // Claude can hand a queued message to the model in the middle of a step.
     if (started && r.attachment?.type === 'queued_command' && r.attachment.origin?.kind === 'human') {
-      added += typed(r.attachment.prompt);
+      added.push(typed(r.attachment.prompt));
       reopen();
     }
     if (r.type === 'attachment' || automatic) continue;
@@ -224,7 +258,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
         // Esc leaves a marker without an origin. It asks for nothing.
         if (!r.origin && Array.isArray(body) && body.length === 1 && body[0]?.type === 'text' &&
             (body[0].text === '[Request interrupted by user]' || body[0].text === '[Request interrupted by user for tool use]')) continue;
-        added += typed(body);
+        added.push(typed(body));
         reopen();
         continue;
       }
@@ -298,7 +332,8 @@ export function claude(raw: string, id: string, task: Task) {
 export function codex(raw: string, id: string, task: Task, model?: string): Turn {
   const [meta, ...rows] = records(raw);
   requireData(meta.type === 'session_meta' && meta.payload.id === id && meta.payload.cwd === process.cwd());
-  let turn = '', context = false, result = '', answer = '', started = false, added = 0;
+  let turn = '', context = false, result = '', answer = '', started = false;
+  const added: string[] = [];
   for (const { type, payload: p } of rows) {
     if (type === 'turn_context') {
       requireData(turn && p.turn_id === turn && p.cwd === process.cwd() && (!model || p.model === model));
@@ -319,7 +354,7 @@ export function codex(raw: string, id: string, task: Task, model?: string): Turn
       requireData(turn && p.thread_id === id && p.turn_id === turn);
       if (p.item.type === 'UserMessage') {
         const body = text(p.item.content);
-        if (started) added += amount(body);
+        if (started) added.push(body);
         else requireData(p.item.content.length === 1 && matches(body, task));
         started = true;
         result = answer = '';
@@ -351,7 +386,8 @@ export function opencode(raw: string, id: string, task: Task, model?: string, en
   const messages = all.slice(0, end);
   requireData(info.id === id && info.directory === process.cwd() && messages.length);
   const users = new Set<string>();
-  let latest = '', answer = '', added = 0;
+  let latest = '', answer = '';
+  const added: string[] = [];
   for (const [index, { info: m, parts }] of messages.entries()) {
     requireData(m.sessionID === id && m.id &&
       Array.isArray(parts) && parts.every(p => p.sessionID === id && p.messageID === m.id));
@@ -361,7 +397,7 @@ export function opencode(raw: string, id: string, task: Task, model?: string, en
       if (!index) {
         requireData(parts.length === 1 && matches(text(parts), task));
         if (model && m.model) requireData(m.model.providerID + '/' + m.model.modelID === model);
-      } else added += typed(parts.filter(p => !p.synthetic));
+      } else added.push(typed(parts.filter(p => !p.synthetic)));
       users.add(latest = m.id);
       continue;
     }
@@ -406,9 +442,10 @@ export function agy(raw: string, task: Task, model: string | undefined, session:
   // Agy leaves RUNNING steps in the append-only log. Even a DONE planner
   // response may be interim. Only the matching system sender can finish a task.
   const pending = new Set<string>();
-  let resumed = false, added = 0;
+  let resumed = false;
+  const added: string[] = [];
   for (const step of all.slice(first + 1)) {
-    if (step.type === 'USER_INPUT') added += amount(agyRequest(step));
+    if (step.type === 'USER_INPUT') added.push(agyRequest(step));
     else if (step.status === 'RUNNING') {
       const id = session + '/task-' + step.step_index;
       if (step.source !== 'MODEL' || step.type !== 'GENERIC' ||

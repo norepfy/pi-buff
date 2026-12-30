@@ -96,8 +96,6 @@ requires_openai_auth = false
 hooks = true
 [hooks.state."{codex}/hooks.json:session_start:0:0"]
 trusted_hash = "{trusted["trusted_hash"]}"
-[projects."{project}"]
-trust_level = "trusted"
 ''')
         local = dict(npm="@ai-sdk/openai-compatible", name="test", options=dict(baseURL=url, apiKey="local"),
                      models=dict(local=dict(name="local")))

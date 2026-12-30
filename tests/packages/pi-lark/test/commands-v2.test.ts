@@ -100,7 +100,12 @@ test("only a standalone /new resets history", async () => {
     await bot.drain();
     assert.deepEqual(workers.resets, []);
     assert.deepEqual(workers.calls, []);
-    assert.equal(transport.sends.filter(s => s.text.includes("Usage: /new")).length, 4);
+    assert.deepEqual(transport.sends.map(s => s.replyTo).sort(), ["args", "lines", "post", "quote"]);
+    for (const { chatId, text } of transport.sends) {
+      assert.equal(chatId, "chat_alice");
+      assert.match(text, /\/new(?![\w-])/i);
+      assert.ok(text.replace(/\/new/gi, "").match(/\p{L}/u), "missing guidance for /new");
+    }
     await bot.receive(msg("only", " /NEW "));
     await bot.drain();
     assert.deepEqual(workers.resets, ["ou_alice"]);

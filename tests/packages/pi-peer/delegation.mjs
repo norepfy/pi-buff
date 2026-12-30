@@ -54,9 +54,9 @@ try {
     const pending = await submit(host, job, "workspace", { pane: "test", owner: "parent", cross: true }, async () => {});
     assert.equal(pending.status, "submitted");
     receipt = pending.receipt;
-    const reply = await collect(host, receipt, false, false, true);
+    const reply = await collect(host, receipt);
     assert.equal(reply.status, "result_candidate", JSON.stringify(reply));
-    assert.equal(reply.cleanup, "closed");
+    assert.equal(terminal, undefined, "the delegated Pi terminal is still open");
     assert.equal(reply.result, "fixture-response");
     assert.equal(probe().peer, false);
     assert.equal(pointer(receipt).pi.id, runs[0]);

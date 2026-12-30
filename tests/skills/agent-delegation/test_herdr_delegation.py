@@ -176,7 +176,7 @@ fi
         ))
         receipts = [job["receipt"] for job in jobs]
         try:
-            results = self.call("collect", "--keep", *receipts)
+            results = self.call("collect", *receipts)
             self.assertEqual([job["status"] for job in jobs], ["submitted"] * 3)
             self.assertEqual(len(set(receipts)), 3)
             self.assertEqual([result["receipt"] for result in results], receipts)

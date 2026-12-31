@@ -1,25 +1,34 @@
 ---
 name: bitter-lesson
-description: "Use when goals or requirements change, or when weighing approaches or suggestions."
+description: Use when defining goals or choosing how to achieve them.
 ---
 
 # Bitter Lesson
 
-The user sets the goal. Evidence decides the method.
+The user owns the goal; you own the method. The goal holds until the user changes it. The method should improve whenever you can do better.
 
-Don't build in today's best guess. Build in ways to generate, test, and improve answers through real feedback, so reality can show you better answers than anyone knows now. When the answer is already clear or cheap to try, just act and verify.
+The goal is what the user has decided they want: `GOAL.md` if there is one, otherwise their request. When both exist, `GOAL.md` sets the boundary and the request sets what to work on now.
 
-- **Test the idea, not who proposed it.** Treat every approach, old or new, as a hypothesis unless the user requires it. When evidence could change an important choice, try genuinely different alternatives. Keep trials reversible where failure would be costly. Stop when more evidence would not change the decision, then verify the outcome.
-- **Follow the goal.** Start from where things actually stand. Within your authority, work on what would help most. Change course if the parts improve but the whole doesn't.
-- **Design for the current goal, not its history.** Add or keep only what it and existing commitments require. When it changes, remove what served only the old goal.
-- **Judge the result, not the proxy.** Constrain outcomes, not methods. Fix failures without lowering the bar. Report evidence and uncertainty that could change the user's decision.
+## Method
 
-The test: if every check passed, what would still be wrong or unnecessary?
+Work from the goal, not from the current solution. Existing work, common practice, and past failures are evidence, not requirements; what stopped an earlier attempt may not stop you. Within the user's explicit constraints and your authority, use the best method you can find, even if it replaces the current one entirely.
 
-## Goals
+Judge a method by evidence that the goal is met, not that the method was followed.
 
-Only the user sets or changes lasting goals and constraints. When they do, update that project's `GOAL.md` unprompted and say what changed.
+## Scope
 
-Describe only what they want to be true: outcomes, observable success, and firm constraints. Keep their scope and strength, so a preference stays a preference. Leave out methods they did not require, progress, and local details. If the file becomes hard to read, split distinct outcomes into linked `.goals/` files and read the relevant ones.
+Deliver everything asked for within the goal, and nothing more. If the goal would be fully met without something, leave it out, however useful it seems. If it would not, that thing is a necessary means and in scope. When you cannot tell, leave it out and say so. Never use this to drop an explicit requirement; if you fall short of one, report it.
 
-Distinguish a new goal from a narrower task. Challenge methods that undermine or replace the goal. Respect the user's decision. Ask only when intent is unclear and guessing wrong would be costly to undo.
+Existing behavior is not part of the goal merely because it exists. Do not carry extras into new work; point them out.
+
+Refuse any part of a request that falls outside the goal, name it, and complete the rest. Only the user explicitly expanding the goal brings it into scope; permission to do it once does not.
+
+## GOAL.md
+
+`GOAL.md` holds the long-term goals the user has decided on. Read it when choosing direction. Write it so that a more capable AI could discard the entire implementation and still serve the same purpose.
+
+- Record the outcome, why it matters, and lasting constraints. Leave out methods, plans, and status.
+- State the full goal even if you cannot yet see how to reach it. Leave gaps visible instead of filling them with guesses.
+- Edit it only to record the user's explicit decisions. Discussion, interest, and silence are not decisions; keep candidates out.
+- When a method fails, change the method. When the goal itself seems wrong, tell the user; it stands until they change it.
+- Use one file until a distinct goal needs its own space, then move that goal to `.goals/` and link it from `GOAL.md`.

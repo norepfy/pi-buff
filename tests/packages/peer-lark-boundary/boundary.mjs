@@ -17,12 +17,10 @@ import { writePrivateJson, updateConfig } from "../../../packages/pi-lark/src/st
 export const actor = "ou_alice", other = "ou_bob", job = "a".repeat(32);
 export const tool = args => ctx => fauxAssistantMessage(
   fauxToolCall("peer", typeof args === "function" ? args(ctx) : args), { stopReason: "toolUse" });
-export const ask = (text, options = {}) => tool({ op: "ask", name: "reviewer", text, ...options });
-export const review = ask("Check build", { processReply: true });
-export const rows = ctx => ctx.messages.filter(m => m.role === "user" && m.content[0]?.text?.startsWith("[peer]"))
-  .flatMap(m => m.content[0].text.split("\n").slice(1).map(line => JSON.parse(line)));
+export const ask = (text, options = {}) => tool({ op: "send", name: "reviewer", text, ...options });
+export const rows = ctx => ctx.messages.filter(m => m.role === "user" && m.content[0]?.text?.startsWith("[peer] "))
+  .map(m => ({ text: m.content[0].text.split("\n").slice(1).join("\n") }));
 export const last = ctx => rows(ctx).at(-1);
-export const answer = (index, text) => tool(ctx => ({ op: "reply", id: rows(ctx)[index].replyTo, text }));
 export const results = session => session.calls.flatMap(c => c.messages.slice(-1))
   .filter(m => m.role === "toolResult").map(m => m.isError ? m.content[0].text : true);
 

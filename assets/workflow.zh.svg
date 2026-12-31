@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="642" viewBox="0 0 1040 642" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
   <title id="title">pi-buff 典型工作流</title>
-  <desc id="desc">用 bitter-lesson 设定 GOAL.md，需求有变就更新。用 pi-peer 将主会话命名为 super。它通过 agent-delegation 并行派发任务，收到 pi-wake 的完成通知后查收并核验结果。管理员可通过 pi-lark 私聊要求定时汇报。pi-wake 每小时唤醒 super，进展经 pi-peer 传回飞书会话，再由 pi-lark 发到原私聊。pi-compact 支持长会话压缩与回查，pi-search 检索网页和 PDF，pi-browse 操作已登录的 Chrome，agent-link 让不同机器上的 Agent 互传消息和文件。</desc>
+  <desc id="desc">用 bitter-lesson 设定 GOAL.md，需求有变就更新。用 pi-peer 将主会话命名为 super。它通过 agent-delegation 并行派发任务，收到 pi-wake 的完成通知后查收并核验结果。管理员可在飞书私聊中通过 pi-peer 给 super 发消息。pi-compact 支持长会话压缩与回查，pi-search 检索网页和 PDF，pi-browse 操作已登录的 Chrome，agent-link 让不同机器上的 Agent 互传消息和文件。</desc>
   <defs>
     <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="10" cy="10" r="1.2" class="dot"/>
@@ -141,15 +141,10 @@
   <!-- The timer belongs to super, not the Lark session. -->
   <line x1="672" y1="190" x2="672" y2="241" class="link-violet" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#arrow-violet)"/>
 
-  <!-- Hourly report loop: Lark DM -> super (via pi-peer) -->
+  <!-- Status request: Lark DM -> super (via pi-peer) -->
   <line x1="364" y1="190" x2="364" y2="241" class="link-violet" stroke-width="2.4" marker-end="url(#arrow-violet)"/>
   <rect x="303" y="205" width="122" height="20" rx="10" class="pill-violet" stroke-width="1.4"/>
   <text x="364" y="219" text-anchor="middle" class="arr-violet">pi-peer 转达指令</text>
-
-  <!-- Hourly report loop: super -> Lark DM (reply in original DM) -->
-  <line x1="506" y1="245" x2="506" y2="195" class="link-violet" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#arrow-violet)"/>
-  <rect x="441" y="205" width="130" height="20" rx="10" class="pill-violet" stroke-width="1.4"/>
-  <text x="506" y="219" text-anchor="middle" class="arr-violet">汇报到原私聊</text>
 
   <!-- Hourly reminder -->
   <rect x="606" y="205" width="132" height="20" rx="10" class="pill-violet" stroke-width="1.4"/>
@@ -214,8 +209,8 @@
     <text x="87" y="33" class="title">飞书管理员私聊</text>
     <text x="87" y="49" class="mono">pi-lark</text>
     <rect x="14" y="61" width="240" height="44" rx="8" class="quote-box" stroke-width="1.4"/>
-    <text x="134" y="79" text-anchor="middle" class="quote">「让 super 每小时把进展</text>
-    <text x="134" y="96" text-anchor="middle" class="quote">发到这里，直到任务完成。」</text>
+    <text x="134" y="79" text-anchor="middle" class="quote">「告诉 super 先完成测试，</text>
+    <text x="134" y="96" text-anchor="middle" class="quote">不要发布。」</text>
   </g>
 
   <!-- CARD: pi-wake (Hourly tick) -->
@@ -328,5 +323,5 @@
   <text x="348" y="612" class="leg-text">子任务完成通知</text>
 
   <line x1="564" y1="608" x2="594" y2="608" class="link-violet" stroke-width="2.4" stroke-dasharray="5 3" marker-end="url(#arrow-violet)"/>
-  <text x="602" y="612" class="leg-text">每小时汇报：pi-wake → super → pi-peer → pi-lark</text>
+  <text x="602" y="612" class="leg-text">传话：pi-lark → pi-peer → super</text>
 </svg>

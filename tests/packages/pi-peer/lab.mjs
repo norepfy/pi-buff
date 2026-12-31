@@ -1,4 +1,4 @@
-// Real Pi sessions and SQLite mailboxes. Only model responses and the poll clock are scripted.
+// Real Pi sessions with direct local socket delivery. Only model responses are scripted.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -25,8 +25,8 @@ export async function lab(t, tools = ["peer", "write"]) {
     const dir = mkdtempSync(join(root, "client-"));
     const manager = file ? SessionManager.open(file) : SessionManager.create(dir, dir);
     const fake = createFauxCore({});
-    let poll, notice, alias;
-    const polls = [];
+    let notice, alias;
+    const editor = { text: "" };
     const calls = [], warnings = [];
     fake.setResponses(script.map(step => ctx => {
       calls.push({ messages: ctx.messages });
@@ -48,19 +48,23 @@ export async function lab(t, tools = ["peer", "write"]) {
     });
     sessions.push(session);
     const send = async text => { await session.prompt(text); await session.waitForIdle(); };
-    const clock = t.mock.method(globalThis, "setInterval", fn => { polls.push(fn); poll = fn; return { unref() {} }; });
+    const polls = [];
+    const clock = t.mock.method(globalThis, "setInterval", fn => { polls.push(fn); return { unref() {} }; });
     try {
       await session.bindExtensions({ mode: "tui",
         uiContext: {
-          getEditorText: () => "", notify(v, level) { notice = v; if (level === "warning") warnings.push(v); },
+          getEditorText: () => editor.text, notify(v, level) { notice = v; if (level === "warning") warnings.push(v); },
           setStatus(k, v) { if (k === "pi-peer") alias = v; },
         },
       });
       if (name) await send("/peer name " + name);
       else if (extensions.length > 1 && process.env.PI_SESSION_ENTRY === "managed") await send("/peer");
     } finally { clock.mock.restore(); }
-    assert.ok(poll, "peer listener started");
-    return { session, send, calls, dir, warnings, alias: () => alias, notice: () => notice,
-      polls, poll, receive: async () => { poll(); await session.waitForIdle(); } };
+    const receive = async () => {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      await session.waitForIdle();
+    };
+    return { session, send, calls, dir, warnings, editor, alias: () => alias, notice: () => notice,
+      polls, poll: () => {}, receive };
   };
 }

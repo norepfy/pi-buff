@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="assets/workflow.svg"><img src="assets/workflow.svg" alt="Use bitter-lesson to maintain GOAL.md. The main Pi session, super, delegates work, collects results and verifies delivery. Request hourly updates in a Lark DM: pi-wake wakes super and pi-peer relays progress back to the Lark session. Long context, web and browser tools, and cross-device messaging support the work." width="100%"></a>
+  <a href="assets/workflow.svg"><img src="assets/workflow.svg" alt="Use bitter-lesson to maintain GOAL.md. The main Pi session, super, delegates work, collects results and verifies delivery. Send super a message from a Lark DM via pi-peer. Long context, web and browser tools, and cross-device messaging support the work." width="100%"></a>
 </p>
 
 **At your desk**, use [bitter-lesson](skills/bitter-lesson/SKILL.md) to write `GOAL.md` and update it as requirements change. Run `/peer name super` in your main Pi session, then ask:
 
 > Read `GOAL.md`. Have Claude implement the changes while agy writes the tests. Check both results against each requirement, fix any gaps, and retest.
 
-**On your phone**, DM the Lark bot or @mention it in a group where you have access: “Have super send progress here every hour until the work is done.”
+**On your phone**, DM the Lark bot or @mention it in a group where you have access: “Tell super to finish testing but not publish.”
 
 ## Quick start
 
@@ -115,11 +115,9 @@ For natural-language **redemption only**, set `"accountBindings":{"codex.reset":
 
 In the owner's DM use `/help`, `/codex help`, `/codex` or `/codex credits`. `/codex reset` lists available cards soonest first. Choose one and verify its expiry, masked account and limits. **Confirm consumes one card**; cancel or wait two minutes to do nothing. No local prompt or model is involved. If the result is unknown, check the account before doing anything else. This protects the chat workflow, not against programs or people with access to the host OS and its credentials.
 
-## How updates reach Lark
+## Sending from Lark
 
-In the example above, you ask for hourly updates. The bot passes that request to `super` through `pi-peer`. With a timer set and Pi running, `pi-wake` can wake `super` to report progress on the original thread. The bot can then send the update to the original chat with `lark_reply`. Progress does not close the request. If you ask for only the final result, no periodic report is required.
-
-A notification is not proof of success or permission to send. To contact someone after a job, reserve that contact while the request is live. Each reservation is single-use and requires the original access to remain valid. Catching up on missed events does not restore old permissions.
+The bot uses `pi-peer` to send this message to `super`. Send another message if you change your mind. Peer does not forward assistant output, manage tasks or schedule reports.
 
 <a name="session-entry"></a>
 <details>
@@ -130,11 +128,6 @@ A notification is not proof of success or permission to send. To contact someone
 - **Bind.** The host sets `PI_SESSION_ENTRY=managed` before launching Pi. On each `session_start`, the provider calls `pi.events.emit("pi:session-entry", { ctx, current })`. Match by `ctx.sessionManager` in either load order. Without a matching event, managed sessions (including delegated Pi sessions) have no peer access. They never fall back to local privileges.
 - **Optional actions.** `await current().command(name, input?, signal?)` invokes a tool through the current session, independently of slash commands. A provider opts in with `offer(handler, { model: true })`. It validates `input` and returns the result. The caller supplies no identity, binding, approval or executable. No local fallback in managed sessions.
 - **Check access.** Call `current()` before any asynchronous work. It throws outside a live request. The returned object exposes a cancellation `signal`. Call `await authorize(signal?)` on it to recheck access without prompting. Do not act after rejection, cancellation or a request change.
-- **Reply.** Optional `receipt(text)` reports progress in the live turn. Call `const reply = defer()` while it is live, then `await reply(text, signal)` once for the matching final result. Before processing a result locally, `await reply.check(signal)` verifies the route without sending. `await reply.interrupted(signal)` reports a missing answer; pass `true` as its second argument to close a terminal route. The provider rechecks access for each delivery and sends only to the original chat. A live review can transfer that return to further requests after rechecking its original grant. It does not open a new entrance.
-- **Revise a pending return.** To support changes, implement `await current().verify(reply, signal?)` to reject unless the old return and new input belong to the same live sender and chat and both grants still apply. Optional `reply.discard()` retires the old route without sending anything. This does not recall deliveries or cancel remote work.
-- **One review per input.** The provider can return an opaque `reviewKey` object from `current()`, stable for just that input and never reused. Peer shares one deferred return for requests selected for review with this exact key; direct answers and other inputs are independent. Without the key, each request stands alone.
-- **Background correlation.** During a single incoming local request, Wake offers `pi:background-launch` with `{ ctx }`. If a consumer sets `register(id, launch, pending?)`, Wake gives the Bash call a private `PI_WAKE_LAUNCH` directory. A trusted producer registers each new one-shot event by creating an empty file named for its ID there and including the directory basename as `launch` in the event. An optional `pending()` lets the consumer release cancelled returns. No stdout parsing. This correlates same-account tools, not a sandbox against malicious shell code. Before queuing a notification, emit `pi:background-events` with `{ ctx, details, ids, launch }`: the live session, exact message details object and job IDs. To separate private returns, first emit `pi:background-batch` with `{ ctx, ids, isolate: new Set() }` and queue IDs added to that set individually. Notifications confer no authority. Never infer a task from event text or restore a grant from history.
-- **Independent reports.** A direct return with registered jobs can use optional `await reply.report(text, signal)` for each delivery. Consume the current grant and bind its successor to the same actor and chat. Recheck access every time. Close with `reply.discard()` after the last registered notification settles. Never use this path for a private review.
 
 </details>
 

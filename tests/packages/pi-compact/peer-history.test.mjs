@@ -1,67 +1,30 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
 import compact from "../../../packages/pi-compact/extensions/index.ts";
 import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
-import { Mailbox } from "../../../packages/pi-peer/extensions/mailbox.ts";
-import { Turns } from "../../../packages/pi-peer/extensions/turns.ts";
-
 const correction = "Correction: no release. Only report the findings for R42.";
 const finding = "R42_REJECT_LOST_WRITES";
 const user = (sm, content) => sm.appendMessage({ role: "user", content, timestamp: 0 });
 
 function transcript(answer, updates) {
-  const dir = mkdtempSync(join(tmpdir(), "compact-peer-"));
-  const [main, review, docs] = ["main", "review", "docs"].map(name => new Mailbox(dir, name, name));
-  try {
-    const sm = SessionManager.inMemory();
-    user(sm, "Review the patch and docs, then release R42.");
-    const job = main.send({ name: "review" }, "ask", "Review the patch", "patch").id;
-    const other = main.send({ name: "docs" }, "ask", "Check the docs", "docs").id;
-    review.take();
-    docs.take();
-    const correctionId = user(sm, correction);
-
-    const ctx = { ui: { notify() {} } };
-    let id;
-    const turns = new Turns({ sendMessage(m) {
-      id = sm.appendCustomMessageEntry(m.customType, m.content, m.display, m.details);
-      turns.start({ role: "custom", ...m }, main, ctx);
-    } });
-    function receive() {
-      id = undefined;
-      turns.poll(ctx, main);
-      turns.settle(main, ctx, false);
-      assert.ok(id);
-      return id;
-    }
-    if (answer) review.respond(job, answer);
-    else review.interrupt();
-    const entry = receive();
-    for (let i = 0; i < updates; i++) {
-      docs.send({ thread: other }, "tell", "Reading section " + i, "section-" + i);
-      receive();
-    }
-    // Reopen only the persisted session, without the peer extension or its database.
-    const entries = JSON.parse(JSON.stringify([sm.getHeader(), ...sm.getEntries()]));
-    return { sm: SessionManager.inMemory(undefined, undefined, entries), entry, job, correctionId,
-      state: main.get(job).state };
-  } finally {
-    for (const box of [main, review, docs]) box.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const sm = SessionManager.inMemory();
+  user(sm, "Review the patch and docs, then release R42.");
+  const correctionId = user(sm, correction);
+  const job = "review #12345678";
+  const entry = user(sm, "[peer] " + job + "\n" + answer);
+  for (let i = 0; i < updates; i++) user(sm, "[peer] docs #87654321\nReading section " + i);
+  const entries = JSON.parse(JSON.stringify([sm.getHeader(), ...sm.getEntries()]));
+  return { sm: SessionManager.inMemory(undefined, undefined, entries), entry, job, correctionId };
 }
 
-for (const [answer, updates] of [[finding, 8], [finding, 32], [null, 8]]) {
-  const outcome = answer ? "review verdict" : "interruption";
+for (const [answer, updates] of [[finding, 8], [finding, 32]]) {
+  const outcome = "review verdict";
   test(`${outcome} survives ${updates} unrelated peer updates and restart`, () => {
-    const { sm, job, entry, state } = transcript(answer, updates);
+    const { sm, job, entry } = transcript(answer, updates);
     const branch = sm.getBranch();
-    const evidence = [answer ?? state, job];
-    for (const value of evidence) assert.ok(sm.getEntry(entry).content.includes(value));
+    const evidence = [answer, job];
+    for (const value of evidence) assert.ok(sm.getEntry(entry).message.content.includes(value));
     const summary = checkpoint(branch, branch.length, 11000);
     assert.ok(summary.length <= 11000);
     assert.deepEqual([...evidence, entry].filter(value => !summary.includes(value)), [], "Missing peer evidence");
@@ -111,4 +74,36 @@ test("editing or hiding an archived review changes both dispatched context and r
   await check(null);
   sm.branch(edit);
   await check(revised);
+});
+
+for (const busy of [true, false]) test("real peer correction survives compaction and resume, busy=" + busy, async t => {
+  const { lab } = await import("../pi-peer/lab.mjs");
+  const { default: peer } = await import("../../../packages/pi-peer/extensions/index.ts");
+  const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai");
+  const client = await lab(t);
+  const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+  const a = await client("sender", [() => call("peer", { op: "send", name: "main", text: correction }), "Sent"]);
+  const b = await client("main", [...busy ? [async () => {
+    await a.send("Cancel release");
+    return call("write", { path: "step", content: "checked" });
+  }] : ["Ready"], "Noted", "OK", "Done"], [peer, compact]);
+  await b.send("Release R42 after checks.");
+  if (!busy) { await a.send("Cancel release"); await b.receive(); }
+  const sm = b.session.sessionManager;
+  const entry = sm.getBranch().find(e => (e.customType === "peer" || e.message?.role === "user") && JSON.stringify(e).includes(correction));
+  assert.ok(entry);
+  for (const letter of "ABCDE") sm.appendCustomMessageEntry("progress", letter.repeat(320), false, {});
+  sm.appendMessage({role:"assistant", content:[{type:"text", text:"prior notes ".repeat(8000)}],
+    stopReason:"stop", timestamp:Date.now()});
+  await b.send("Recent ".repeat(16000));
+  await b.session.compact();
+  const check = async c => {
+    await c.send("Continue");
+    const messages = JSON.stringify(c.calls.at(-1).messages);
+    assert.ok(messages.includes(entry.id) && messages.includes(correction));
+    assert.ok(messages.includes("[peer] sender"));
+  };
+  await check(b);
+  await b.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  await check(await client(undefined, ["Done"], [peer, compact], sm.getSessionFile()));
 });

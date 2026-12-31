@@ -1,11 +1,11 @@
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DatabaseSync } from "node:sqlite";
 import { Mailbox } from "../../../packages/pi-peer/extensions/mailbox.ts";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
 
@@ -18,73 +18,49 @@ function setup(t) {
     for (const box of boxes) box.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  function open(owner, name, reload) {
-    const box = new Mailbox(dir, owner, name, reload);
+  function open(owner, name) {
+    const inbox = [];
+    const box = new Mailbox(dir, owner, name, m => inbox.push(m));
+    box.take = () => inbox.splice(0);
     boxes.push(box);
     return box;
   }
   const a = open("a"), b = open("b");
   a.name("Alice");
   b.name("Bob");
-  let n = 0;
-  const ask = (text = "status?") => a.send({ name: "Bob" }, "ask", text, "msg" + n++).id;
-  return { a, b, dir, ask, open };
+  const ask = (text = "status?") => a.send("Bob", text);
+  const hasMessageTable = () => {
+    const db = new DatabaseSync(join(dir, "mail.db"), { readOnly: true });
+    try { return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='peer_messages'").get()); }
+    finally { db.close(); }
+  };
+  return { a, b, dir, ask, open, hasMessageTable };
 }
 
-test("an optional report channel never replaces an ordinary answer or leaks to its neighbour", t => {
-  const { a, b, ask, dir } = setup(t);
-  const ids = [ask("first"), ask("second")];
-  b.take();
-  b.respond(ids[0], "ready");
-  b.respond(ids[1], "waiting", true);
-  const db = new DatabaseSync(join(dir, "mail.db"), { readOnly: true });
-  try {
-    assert.deepEqual(db.prepare("SELECT id FROM chat_events WHERE event='answered' ORDER BY seq").all().map(r => r.id), ids);
-  } finally { db.close(); }
-  const isolate = id => id === ids[1];
-  assert.deepEqual(a.take(isolate).map(r => [r.mail.answer, r.channel]), [["ready", undefined]]);
-  assert.deepEqual(a.take(isolate).map(r => [r.mail.answer, r.channel]), [["waiting", "open"]]);
-});
-
-test("online only: accepted mail and answers stay pinned through restart, conflict and reuse", t => {
-  const { a, b, open } = setup(t);
-  const bob = { name: "bOb" };
+test("send delivers directly to the online owner without persisting messages", async t => {
+  const { a, b, open, hasMessageTable } = setup(t);
   assert.throws(() => a.name("ＢＯＢ"), /taken/);
   assert.throws(() => open("b"), /already open/);
-  const id = a.send(bob, "ask", "test", "first").id;
+  assert.equal(await a.send("bOb", "test"), "Bob");
+  assert.deepEqual(b.take().map(r => r.body), ["test"]);
+  assert.equal(hasMessageTable(), false);
   b.close();
   assert.deepEqual(a.contacts().map(c => c.name), ["Alice"]);
-  assert.throws(() => a.send(bob, "ask", "new", "another"), /offline/);
-  assert.throws(() => a.send({ thread: id }, "ask", "follow up", "follow"), /offline/);
-  assert.equal(a.send(bob, "ask", "test", "first").id, id);
-  assert.throws(() => a.send(bob, "ask", "different", "first"), /Conflicting/);
-  a.close();
+  await assert.rejects(() => a.send("Bob", "new"), /offline/);
   const c = open("fork");
   assert.equal(c.self(), undefined);
   c.name("Bob");
   const resumed = open("b");
   assert.match(resumed.notice, /Bob/);
   assert.equal(resumed.self(), undefined);
-  assert.deepEqual(c.take(), []);
-  assert.throws(() => c.get(id), /Unknown/);
-  assert.throws(() => c.respond(id, "spoof"), /open request/);
-  assert.deepEqual(resumed.take().map(r => r.mail.id), [id]);
-  resumed.respond(id, "real");
-  assert.throws(() => resumed.respond(id, "duplicate"), /open request/);
-  c.name("Alice");
-  const sender = open("a");
-  assert.match(sender.notice, /Alice/);
-  assert.equal(sender.self(), undefined);
-  assert.deepEqual(c.take(), []);
-  assert.deepEqual(sender.take().map(r => r.mail.answer), ["real"]);
-  assert.equal(sender.get(id).toName, "Bob");
-  assert.deepEqual(sender.take(), []);
-  assert.equal(resumed.self(), undefined); // Bob was freed, not handed over.
+  assert.equal(await a.send("Bob", "new"), "Bob");
+  assert.deepEqual(c.take().map(r => r.body), ["new"]);
+  assert.deepEqual(resumed.take(), []);
+  c.close();
+  assert.equal(resumed.self(), undefined);
   resumed.close();
   assert.equal(open("b").self().name, "Bob");
-  sender.leave();
-  sender.close();
-  c.close();
+  a.leave(); a.close();
   assert.equal(open("a").self(), undefined);
 });
 
@@ -108,15 +84,12 @@ test("explicit launch names never steal a live name or fall back to a former one
   assert.equal(open("b").self().name, "New");
 });
 
-test("busy shutdown after reload releases Alice without reviving a stale contact", t => {
+test("busy shutdown releases Alice without reviving a stale contact", async t => {
   const { a, b, open, dir } = setup(t);
-  const manager = {};
-  a.close(manager);
-  const live = open("a", undefined, manager);
   const db = new DatabaseSync(join(dir, "mail.db"));
   db.exec("BEGIN IMMEDIATE");
-  try { live.close(); } finally { db.close(); }
-  assert.throws(() => b.send({ name: "Alice" }, "ask", "test", "offline"), /offline/);
+  try { a.close(); } finally { db.close(); }
+  await assert.rejects(() => b.send("Alice", "test"), /offline/);
   const former = open("a");
   assert.equal(former.self().name, "Alice");
   assert.equal(former.notice, undefined);
@@ -126,25 +99,24 @@ test("busy shutdown after reload releases Alice without reviving a stale contact
   assert.equal(holder(former, "Alice"), "b");
 });
 
-test("reload reserves the name until the handoff completes or expires", t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("reload releases the name; reopening reclaims it if free or warns if taken", async t => {
   const { a, b, open, dir } = setup(t);
   const db = new DatabaseSync(join(dir, "mail.db"));
   db.exec("BEGIN IMMEDIATE");
-  const manager = {};
-  try { b.close(manager); } finally { db.close(); }
-  assert.throws(() => a.send({ name: "Bob" }, "ask", "test", "offline"), /offline/);
-  assert.throws(() => a.name("bob"), /taken/);
-  assert.throws(() => open("b"), /already open/);
-  assert.throws(() => open("b", undefined, {}), /already open/);
-  const resumed = open("b", undefined, manager);
-  assert.equal(resumed.self().name, "Bob");
-  const sent = a.send({ name: "Bob" }, "ask", "after reload", "new");
-  assert.equal(resumed.take()[0].mail.id, sent.id);
-  resumed.close(manager);
-  t.mock.timers.tick(31_000);
-  a.name("Bob"); // Extension disabled rather than reloaded.
-  assert.equal(open("b", undefined, manager).self(), undefined);
+  try { b.close(); } finally { db.close(); }
+  await assert.rejects(() => a.send("Bob", "test"), /offline/);
+  a.name("bob");
+  const conflicted = open("b");
+  assert.equal(conflicted.self(), undefined);
+  assert.match(conflicted.notice, /bob/i);
+  assert.equal(holder(a, "bob"), "a");
+  conflicted.close();
+  a.leave();
+  const reclaimed = open("b");
+  assert.equal(reclaimed.self().name, "Bob");
+  assert.equal(reclaimed.notice, undefined);
+  await a.send("Bob", "after reload");
+  assert.equal(reclaimed.take()[0].body, "after reload");
 });
 
 test("crash during reload frees the name but keeps the preference without stealing it back", async t => {
@@ -155,7 +127,6 @@ test("crash during reload frees the name but keeps the preference without steali
     import {Mailbox} from ${JSON.stringify(url)};
     const box = new Mailbox(process.argv[1], "b");
     box.name("Bob");
-    box.close({});
     process.kill(process.pid, "SIGKILL");
   `, dir], { stdio: "inherit" });
   assert.equal((await once(child, "exit"))[1], "SIGKILL");
@@ -208,223 +179,116 @@ test("a resume racing a new registration in another process has exactly one winn
   assert.equal(holder(a, "Bob"), owners[results.indexOf("won")]);
 });
 
-test("pending events survive restart and arrive once in commit order", t => {
-  const { a, b, open, ask } = setup(t);
-  const root = ask();
-  a.close();
-  b.close();
-  const bob = open("b"), alice = open("a");
-  assert.deepEqual(bob.take().map(e => e.mail.id), [root]);
-  const progress = bob.send({ thread: root }, "tell", "looking", "progress").id;
-  const follow = bob.send({ thread: root }, "ask", "which version?", "follow").id;
-  const events = alice.take();
-  assert.deepEqual(events.map(e => e.mail.id), [progress, follow]);
-  alice.respond(follow, "v2");
-  bob.respond(root, "cents");
-  assert.deepEqual(alice.take().map(e => [e.mail.id, e.event]), [[root, "answered"]]);
-  alice.close();
-  assert.deepEqual(open("a").take(), []);
+test("cross-process direct delivery works in order without a message table", async t => {
+  const { b, dir, hasMessageTable } = setup(t);
+  const url = new URL("../../../packages/pi-peer/extensions/mailbox.ts", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { Mailbox } from ${JSON.stringify(url)};
+    const box = new Mailbox(process.argv[1], "sender-proc");
+    try {
+      await box.send("Bob", "first");
+      await box.send("Bob", "second");
+      await box.send("Bob", "third");
+    } finally { box.close(); }
+  `, dir], { stdio: "inherit" });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0);
+  assert.deepEqual(b.take().map(m => m.body), ["first", "second", "third"]);
+  assert.equal(hasMessageTable(), false);
 });
 
-test("answers and interruptions stop at the first incoming request, even across reopen", t => {
-  const { a, b, ask, open } = setup(t);
-  const first = ask(), second = ask();
-  b.take();
-  b.respond(first, "done");
-  b.interrupt();
-  const incoming = b.send({ name: "Alice" }, "ask", "unrelated?", "incoming").id;
-  const last = ask();
-  b.take();
-  b.respond(last, "later");
-
-  assert.deepEqual(a.take().map(e => [e.mail.id, e.event]), [
-    [first, "answered"], [second, "interrupted"],
-  ]);
-  assert.equal(b.get(incoming).state, "delivered");
-  a.close();
-  const resumed = open("a");
-  assert.deepEqual(resumed.take().map(e => e.target.id), [incoming]);
-  assert.deepEqual(resumed.take().map(e => e.mail.id), [last]);
-  assert.deepEqual(resumed.take(), []);
-});
-
-test("progress, private answers and new requests keep their own reply routes", t => {
-  const { a, b, ask, open } = setup(t);
-  const other = ask(), id = ask();
-  b.take();
-  const progress = b.send({ thread: id }, "tell", "checking", "progress").id;
-  b.respond(other, "unrelated");
-  b.respond(id, "done");
-  const next = b.send({ name: "Alice" }, "ask", "next?", "next").id;
-
-  assert.deepEqual(a.take().map(e => e.mail.id), [progress, other, id]);
-  a.close();
-  const resumed = open("a");
-  assert.deepEqual(resumed.take().map(e => e.mail.id), [next]);
-  assert.deepEqual(resumed.take(), []);
-});
-
-test("a failed onward send cannot strand a task; a deliberate hold is not replayed or broadcast", t => {
-  const { a, b, open, ask } = setup(t);
-  const id = ask();
-  b.take();
-  assert.throws(() => b.send({ name: "absent" }, "ask", "test", "missing", undefined, false, id));
-  assert.throws(() => a.hold(id));
-  assert.equal(a.get(id).state, "started");
-  b.hold(id);
-  b.close();
-  const resumed = open("b");
-  assert.deepEqual(resumed.take(), []);
-  assert.deepEqual(a.take(), []);
-  assert.equal(a.result(id).state, "held");
-  resumed.respond(id, "late");
-  assert.throws(() => resumed.respond(id, "second"));
-  assert.throws(() => resumed.hold(id));
-  assert.deepEqual(a.take().map(e => [e.mail.id, e.mail.answer]), [[id, "late"]]);
-  assert.deepEqual(a.take(), []);
-});
-
-test("a superseded interruption cannot consume a late answer beyond the prefix", t => {
-  const { a, b, ask } = setup(t);
-  const id = ask();
-  b.take();
-  b.interrupt();
-  const incoming = b.send({ name: "Alice" }, "ask", "unrelated?", "incoming").id;
-  b.respond(id, "late");
-
-  assert.deepEqual(a.take(), []);
-  assert.deepEqual(a.take().map(e => e.mail.id), [incoming]);
-  assert.deepEqual(a.take().map(e => [e.mail.id, e.event, e.mail.answer]), [[id, "answered", "late"]]);
-  assert.deepEqual(a.take(), []);
-});
-
-test("a request between two private answers stays separate in arrival order", t => {
-  const { a, b, ask } = setup(t);
-  const answered = ask(), interrupted = ask();
-  b.take();
-  b.respond(answered, "done");
-  const incoming = b.send({ name: "Alice" }, "ask", "next?", "next").id;
-  b.interrupt();
-  for (const id of [answered, incoming, interrupted]) assert.deepEqual(a.take().map(e => e.mail.id), [id]);
-  assert.deepEqual(a.take(), []);
-});
-
-test("reopening preserves outstanding clarifications without reviving offline contacts", t => {
-  const { open, a, b, ask } = setup(t);
-  const id = ask();
-  b.take();
-  const q = b.send({ thread: id }, "ask", "units?", "q", id).id;
-  a.close();
-  b.close();
-  const sender = open("a");
-  assert.deepEqual(sender.contacts().map(c => c.name), ["Alice"]);
-  assert.equal(sender.take()[0].clarification, true);
-  sender.respond(q, "cents");
-  const receiver = open("b");
-  assert.deepEqual(receiver.take().map(r => r.target.id), [id]);
-  receiver.respond(id, "42");
-  assert.deepEqual(sender.take().map(r => r.mail.answer), ["42"]);
-  sender.close();
-  assert.deepEqual(open("a").take(), []);
-});
-
-test("upgrade a pending clarification, then ignore stale results and survive interruption", t => {
-  const { a, b, ask, open, dir } = setup(t);
-  const thread = ask();
-  b.take();
-  const first = b.send({ thread }, "ask", "version?", "one", thread).id;
-  b.close();
-  a.close();
-  const db = new DatabaseSync(join(dir, "mail.db"));
-  t.after(() => db.close());
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS clarification ON mail(parent) WHERE parent IS NOT NULL");
-
-  const alice = open("a"), bob = open("b");
-  assert.deepEqual(alice.take().map(r => r.target.id), [first]);
-  alice.respond(first, "v2");
-  const clarify = () => bob.send({ thread }, "ask", "region?", "two", thread);
-  assert.throws(clarify); // The answer has not been consumed yet.
-  assert.deepEqual(bob.take().map(r => r.target.id), [thread]);
-  const second = clarify().id;
-  assert.deepEqual(clarify(), { id: second, created: false });
-  assert.throws(() => bob.send({ thread }, "ask", "region?", "two"), /Conflicting/);
-  assert.deepEqual(alice.take().map(r => r.target.id), [second]);
-  alice.close();
-  const resumed = open("a");
-  assert.deepEqual(resumed.take(), []);
-  assert.deepEqual(bob.take().map(r => [r.event, r.target]), [["interrupted", undefined]]);
-  assert.equal(bob.get(thread).state, "waiting");
-  assert.throws(() => bob.send({ thread }, "ask", "skip?", "skip", thread));
-
-  // An old notification arriving before the current answer cannot win the wake-up.
-  db.prepare("INSERT INTO chat_events(owner,id,event) VALUES('b',?,'answered')").run(first);
-  resumed.respond(second, "US");
-  assert.deepEqual(bob.take().map(r => [r.mail.id, r.target.id]), [[second, thread]]);
-  bob.respond(thread, "done");
-  assert.throws(() => bob.send({ thread }, "ask", "expired?", "late", thread));
-  assert.deepEqual(resumed.take().map(r => r.mail.answer), ["done"]);
-  assert.deepEqual(bob.take(), []);
-  assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
-});
-
-test("threads keep both participants and their original names through leave, reuse and later naming", t => {
-  const { a, b, open, ask } = setup(t);
-  a.leave();
-  const id = ask();
-  a.name("AliceAgain");
-  b.leave();
-  const third = open("c");
-  third.name("Bob");
-  assert.throws(() => third.send({ thread: id }, "tell", "wrong", "spoof"), /Unknown/);
-  const clarification = b.send({ thread: id }, "ask", "units?", "clarify").id;
-  assert.equal(a.get(clarification).toName, "(unnamed)");
-  assert.equal(a.get(clarification).thread, id);
-  assert.throws(() => a.send({ thread: clarification }, "tell", "wrong", "nested"), /original/);
-  const note = a.send({ thread: id }, "tell", "checking", "note").id;
-  assert.equal(b.get(note).fromName, "(unnamed)");
-  assert.equal(third.take().length, 0);
-  assert.throws(() => a.send({ name: "Bob" }, "tell", "checking", "note"), /Conflicting/);
-  assert.equal(a.send({ thread: id }, "tell", "checking", "note").id, note);
-});
-
-test("inert data, private store, no unannounced alias takeover", t => {
+test("inert data, private store, no unannounced alias takeover", async t => {
   const { a, b, ask, dir } = setup(t);
   for (const bad of ["Bad Name", "a/../b", "ali\x1bce", "a".repeat(33)]) assert.throws(() => a.name(bad));
-  for (const bad of ["", "a\x1b]52;...\x07", "ab\u202eXYZ", "x".repeat(4001)]) assert.throws(() => ask(bad));
-  const id = ask("two\nlines");
-  assert.equal(b.take()[0].mail.body, "two\nlines");
+  for (const bad of ["", "a\x1b]52;...\x07", "ab\u202eXYZ", "x".repeat(4001)]) await assert.rejects(() => ask(bad));
+  await ask("two\nlines");
+  assert.equal(b.take()[0].body, "two\nlines");
   b.leave();
-  assert.throws(() => ask(), /offline/);
-  assert.equal(b.get(id).body, "two\nlines");
+  await assert.rejects(() => ask(), /offline/);
   if (process.platform !== "win32") {
     symlinkSync(dir, join(dir, "link"));
     assert.throws(() => new Mailbox(join(dir, "link"), "third"), /private/);
   }
 });
 
-test("SIGKILL after durable start releases owner lock, not permission to replay", async t => {
-  const { a, b, ask, open, dir } = setup(t);
-  const id = ask();
+test("SIGKILL releases owner lock and leaves no offline mailbox", async t => {
+  const { a, b, ask, open, dir, hasMessageTable } = setup(t);
   b.close();
   const url = new URL("../../../packages/pi-peer/extensions/mailbox.ts", import.meta.url).href;
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import {Mailbox} from ${JSON.stringify(url)};
     const box = new Mailbox(process.argv[1], "b");
     box.name("Bob");
-    box.take();
     process.kill(process.pid,"SIGKILL");
   `, dir], { stdio: "inherit" });
   const [code, signal] = await once(child, "exit");
   assert.equal(signal, "SIGKILL", String(code));
-  assert.equal(a.get(id).state, "started");
   assert.deepEqual(a.contacts().map(c => c.name), ["Alice"]);
-  assert.throws(() => ask(), /offline/);
+  await assert.rejects(() => ask(), /offline/);
   const resumed = open("b");
   assert.equal(resumed.self().name, "Bob");
   assert.equal(resumed.notice, undefined);
   assert.equal(holder(a, "Bob"), "b");
-  assert.equal(a.get(id).state, "interrupted");
   assert.deepEqual(resumed.take(), []);
+  assert.equal(hasMessageTable(), false);
+});
+
+test("anonymous sessions open no receiving socket and leave removes it", async t => {
+  const { a, open, dir } = setup(t);
+  const sockets = () => readdirSync(dir).filter(f => f.endsWith(".sock")).length;
+  const before = sockets();
+  const anon = open("anon");
+  assert.equal(sockets(), before);
+  anon.name("Temp");
+  assert.equal(sockets(), before + 1);
+  await a.send("Temp", "first");
+  assert.deepEqual(anon.take().map(m => m.body), ["first"]);
+  anon.leave();
+  assert.equal(sockets(), before);
+  await assert.rejects(() => a.send("Temp", "gone"), /offline/);
+  anon.name("Temp");
+  assert.equal(sockets(), before + 1);
+  await a.send("Temp", "again");
+  assert.deepEqual(anon.take().map(m => m.body), ["again"]);
+  const db = new DatabaseSync(join(dir, "mail.db"), { readOnly: true });
+  try {
+    const cols = db.prepare("PRAGMA table_info(contacts)").all().map(c => c.name);
+    assert.deepEqual(cols, ["owner", "name", "key"]);
+  } finally { db.close(); }
+});
+
+test("upgrades a 0.12.0 contacts table with revision while preserving preferences", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "peer-upgrade-"));
+  const boxes = [];
+  t.after(() => {
+    for (const box of boxes) box.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const legacy = new DatabaseSync(join(dir, "mail.db"));
+  legacy.exec(`
+    CREATE TABLE preferences(owner TEXT PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE contacts(owner TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, revision TEXT NOT NULL);
+    INSERT INTO preferences(owner, name) VALUES ('a', 'Alice'), ('b', 'Bob');
+    INSERT INTO contacts(owner, name, key, revision) VALUES ('a', 'Alice', 'alice', 'old-rev');
+  `);
+  legacy.close();
+  const inbox = [];
+  const a = new Mailbox(dir, "a", undefined, m => inbox.push(m));
+  boxes.push(a);
+  assert.equal(a.self().name, "Alice");
+  assert.equal(a.notice, undefined);
+  a.name("Renamed");
+  assert.equal(a.self().name, "Renamed");
+  const b = new Mailbox(dir, "b");
+  boxes.push(b);
+  assert.equal(b.self().name, "Bob");
+  assert.deepEqual(b.contacts().map(c => c.name).sort(), ["Bob", "Renamed"]);
+  await b.send("Renamed", "upgraded");
+  assert.deepEqual(inbox.map(m => m.body), ["upgraded"]);
+  const db = new DatabaseSync(join(dir, "mail.db"), { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("PRAGMA table_info(contacts)").all().map(c => c.name), ["owner", "name", "key"]);
+  } finally { db.close(); }
 });
 
 test("RPC/print/untrusted sessions get no peer tool", () => {

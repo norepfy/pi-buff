@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="642" viewBox="0 0 1040 642" role="img" aria-labelledby="title desc" xml:lang="en">
   <title id="title">Typical pi-buff Workflow</title>
-  <desc id="desc">Set GOAL.md with bitter-lesson and update it as requirements change. Name the main Pi session super with pi-peer. It dispatches parallel work via agent-delegation, then collects and checks results when pi-wake signals completion. A Lark admin can request hourly updates. Each hour pi-wake wakes super, which sends progress through pi-peer to the Lark session for delivery to the original DM via pi-lark. pi-compact supports long sessions with compaction and recall. pi-search reads the web and PDFs, pi-browse interacts with signed-in Chrome, and agent-link exchanges messages and files across machines.</desc>
+  <desc id="desc">Set GOAL.md with bitter-lesson and update it as requirements change. Name the main Pi session super with pi-peer. It dispatches parallel work via agent-delegation, then collects and checks results when pi-wake signals completion. A Lark admin can send super a message via pi-peer. pi-compact supports long sessions with compaction and recall. pi-search reads the web and PDFs, pi-browse interacts with signed-in Chrome, and agent-link exchanges messages and files across machines.</desc>
   <defs>
     <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="10" cy="10" r="1.2" class="dot"/>
@@ -141,15 +141,10 @@
   <!-- The timer belongs to super, not the Lark session. -->
   <line x1="672" y1="190" x2="672" y2="241" class="link-violet" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#arrow-violet)"/>
 
-  <!-- Hourly report loop: Lark DM -> super (via pi-peer) -->
+  <!-- Status request: Lark DM -> super (via pi-peer) -->
   <line x1="364" y1="190" x2="364" y2="241" class="link-violet" stroke-width="2.4" marker-end="url(#arrow-violet)"/>
   <rect x="303" y="205" width="122" height="20" rx="10" class="pill-violet" stroke-width="1.4"/>
   <text x="364" y="219" text-anchor="middle" class="arr-violet">Ask via pi-peer</text>
-
-  <!-- Hourly report loop: super -> Lark DM (reply in original DM) -->
-  <line x1="506" y1="245" x2="506" y2="195" class="link-violet" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#arrow-violet)"/>
-  <rect x="441" y="205" width="130" height="20" rx="10" class="pill-violet" stroke-width="1.4"/>
-  <text x="506" y="219" text-anchor="middle" class="arr-violet">Report to this DM</text>
 
   <!-- Hourly reminder -->
   <rect x="606" y="205" width="132" height="20" rx="10" class="pill-violet" stroke-width="1.4"/>
@@ -214,8 +209,8 @@
     <text x="87" y="33" class="title">Lark admin DM</text>
     <text x="87" y="49" class="mono">pi-lark</text>
     <rect x="14" y="61" width="240" height="44" rx="8" class="quote-box" stroke-width="1.4"/>
-    <text x="134" y="79" text-anchor="middle" class="quote">“Have super send updates here</text>
-    <text x="134" y="96" text-anchor="middle" class="quote">every hour until the work is done.”</text>
+    <text x="134" y="79" text-anchor="middle" class="quote">“Tell super to finish testing</text>
+    <text x="134" y="96" text-anchor="middle" class="quote">but not publish.”</text>
   </g>
 
   <!-- CARD: pi-wake (Hourly tick) -->
@@ -328,5 +323,5 @@
   <text x="348" y="612" class="leg-text">Task completion notice</text>
 
   <line x1="604" y1="608" x2="634" y2="608" class="link-violet" stroke-width="2.4" stroke-dasharray="5 3" marker-end="url(#arrow-violet)"/>
-  <text x="642" y="612" class="leg-text">Hourly updates: pi-wake → super → pi-peer → pi-lark</text>
+  <text x="642" y="612" class="leg-text">Message: pi-lark → pi-peer → super</text>
 </svg>

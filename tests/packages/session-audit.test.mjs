@@ -120,3 +120,19 @@ test("broken branches are counted, not silently dropped or printed", t => {
   assert.equal(r.all.sessions, 1);
   assert.equal(r.excluded.failed, 1);
 });
+
+test("peer custom messages are audited for visibility and intact rendered body", t => {
+  const { session, write, run } = fixture(t);
+  const rows = session("peer-audit", "01", "task", 1, "a");
+  const append = entry => rows.push({ id: "peer" + rows.length, parentId: rows.at(-1).id,
+    timestamp: rows[0].timestamp, ...entry });
+  append({ type: "custom_message", customType: "peer", display: true, content: "[peer] Alice\nPlease hold off." });
+  append({ type: "custom_message", customType: "peer", display: true,
+    content: [{ type: "text", text: "[peer] (unnamed) #a1b2c3d4\nChecking status." }] });
+  append({ type: "custom_message", customType: "peer", display: false, content: "[peer] Alice\nHidden." });
+  append({ type: "custom_message", customType: "peer", display: true, content: "[peer] Alice\nBad\u202eText" });
+  write("peers", rows);
+  const r = run(0);
+  assert.equal(r.all.totals.incoming, 4);
+  assert.equal(r.all.totals.peerIntact, 2);
+});

@@ -47,20 +47,14 @@ class Provider(BaseHTTPRequestHandler):
                 text = f"tool-finished-{len(self.server.requests)}"
         elif "[peer]" in str(last):
             raw = last if isinstance(last, str) else last[-1]["text"]
-            rows = [json.loads(line) for line in raw.splitlines() if line.startswith("{")]
-            if len(rows) > 1:
-                if any(r["text"] == "first-1" for r in rows):
-                    self.server.batch.set()
-                    self.server.finish_batch.wait(timeout=12)
-                for i, row in enumerate(rows):
-                    if row.get("replyTo"):
-                        tool("peer", dict(op="reply", id=row["replyTo"], text="for-" + row["text"]), str(i))
-            elif rows[0]["kind"] == "reply":
-                text = "reported-" + rows[0]["text"]
-            elif rows[0]["text"] == "status-probe":
+            body = raw.split("\n", 1)[1]
+            if body == "first-1":
+                self.server.batch.set()
+                self.server.finish_batch.wait(timeout=12)
+            if body == "status-probe":
                 tool("read", dict(path="status.txt"), "status")
             else:
-                text = "reply-" + rows[0]["text"]
+                text = "received-" + body
         elif match:
             tool("peer", self.server.calls[match[1]], match[1])
         delta = {"role": "assistant", "tool_calls": calls} if calls else {"role": "assistant", "content": text}
@@ -112,9 +106,9 @@ class Terminal:
         os.write(self.master, (command + "\r").encode())
         return self.wait(expected)
 
-    def send(self, case, name, text, op="ask"):
+    def send(self, case, name, text):
         key = "send" + str(len(case.calls))
-        case.calls[key] = dict(op=op, name=name, text=text)
+        case.calls[key] = dict(op="send", name=name, text=text)
         self.submit("provider-call-" + key, "finished-call-" + key)
 
     def start(self, name):
@@ -147,6 +141,7 @@ class PeerTerminal(unittest.TestCase):
         agent.mkdir(parents=True)
         provider = dict(baseUrl=f"http://127.0.0.1:{model.server_port}/v1", api="openai-completions",
                         apiKey="test", models=[dict(id="test")])
+        (agent / "settings.json").write_text(json.dumps({"steeringMode": "one-at-a-time"}))
         (agent / "models.json").write_text(json.dumps({"providers": {"mock": provider}}))
         (self.home / "observe.ts").write_text("""
             import { writeFileSync } from "node:fs";
@@ -165,30 +160,25 @@ class PeerTerminal(unittest.TestCase):
             };
         """)
 
-    def test_automatic_anonymous_round_trip_uses_real_main_tools(self):
+    def test_anonymous_message_uses_real_main_tools_without_auto_return(self):
         a = Terminal(self, "origin")
         b = Terminal(self, "service", "--peer-name", "main")
         (self.home / "service/status.txt").write_text("running-42")
         b.submit("receiver-context", "fixture-response")
         a.submit("asker-context", "fixture-response")
-        self.calls["probe"] = dict(op="ask", name="main", text="status-probe")
-        output = a.submit("provider-call-probe", "reported-status-from-main: running-42")
-        self.assertIn("main", output)
-        self.assertIn("status-probe", output)
-        self.assertNotIn('"thread":', output)
-        time.sleep(1.2)
+        self.calls["probe"] = dict(op="send", name="main", text="status-probe")
+        a.submit("provider-call-probe", "tool-finished-")
+        b.wait("status-from-main: running-42")
+        time.sleep(0.5)
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("main",)])
-        self.assertEqual(self.rows("SELECT fromName,state,answer FROM mail"),
-                         [("(unnamed)", "answered", "status-from-main: running-42")])
-        self.assertEqual(len(self.requests), 7)
-        for request in self.requests:
-            self.assertTrue(request.get("tools"))
-        self.assertIn("receiver-context", str(self.requests[4]))
-        self.assertNotIn("asker-context", str(self.requests[4]))
-        self.assertIn("asker-context", str(self.requests[-1]))
-        self.assertNotIn("receiver-context", str(self.requests[-1]))
-        self.assertIn("running-42", str(self.requests[5]["messages"][-1]))
-        self.assertEqual(self.requests[5]["messages"][-1]["role"], "tool")
+        self.assert_no_message_table()
+        self.assertEqual(len(self.requests), 6)
+        probe_req = next(r for r in self.requests if "(unnamed) #" in str(r["messages"][-1]))
+        status_req = next(r for r in self.requests if r["messages"][-1].get("tool_call_id") == "call-status")
+        self.assertIn("receiver-context", str(probe_req))
+        self.assertNotIn("asker-context", str(probe_req))
+        self.assertRegex(str(probe_req), r"\(unnamed\) #[0-9a-f]{8}")
+        self.assertIn("running-42", str(status_req["messages"][-1]))
 
     def test_replay_uses_recorded_recipient_without_resending(self):
         a = Terminal(self, "origin")
@@ -196,57 +186,55 @@ class PeerTerminal(unittest.TestCase):
         os.write(b.master, b"draft")
         b.wait("draft")
         a.send(self, "main", "recorded-message")
+        b.wait("received-recorded-message")
         a.stop()
         b.stop()
+        before = len(self.requests)
         resumed = Terminal(self, "origin", "--session", a.path)
         screen = resumed.ready
-        if "[peer] ask main" not in screen:
-            screen += resumed.wait("[peer] ask main")
+        if "[peer] Sent to main" not in screen:
+            screen += resumed.wait("[peer] Sent to main")
         self.assertIn("recorded-message", screen)
         self.assertNotIn("delivered · thread", screen)
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), before)
 
-    def test_batches_are_single_real_inputs_and_separate_replies(self):
+    def test_native_steering_without_auto_return(self):
         a, b = Terminal(self, "one"), Terminal(self, "two")
         main = Terminal(self, "service", "--peer-name", "main")
         os.write(main.master, b"hold-busy\r")
         self.assertTrue(self.started.wait(5))
-        a.send(self, "main", "first-1", "ask")
-        b.send(self, "main", "first-2", "tell")
-        a.send(self, "main", "first-3", "ask")
+        a.send(self, "main", "first-1")
+        b.send(self, "main", "first-2")
+        a.send(self, "main", "first-3")
         time.sleep(1.2)
         self.assertEqual(len(self.requests), 7)
         self.resume.set()
         main.wait("fixture-response")  # Drain the busy terminal before waiting for its next request.
         self.assertTrue(self.batch.wait(6))
-        a.send(self, "main", "next-4", "ask")
-        b.send(self, "main", "next-5", "ask")
+        a.send(self, "main", "next-4")
+        b.send(self, "main", "next-5")
         self.finish_batch.set()
         main.wait("next-5")
-        for _ in range(100):
-            if self.rows("SELECT count(*) FROM mail WHERE state='answered'") == [(5,)]:
-                break
-            time.sleep(.05)
-        self.assertEqual(self.rows("SELECT body,answer FROM mail ORDER BY seq"),
-                         [(s, "for-" + s) for s in ("first-1", "first-2", "first-3", "next-4", "next-5")])
+        self.assert_no_message_table()
         time.sleep(1.5)
         def inputs():
             return [r["messages"][-1]["content"][0]["text"] for r in self.requests
                     if "hold-busy" in str(r) and r["messages"][-1]["role"] == "user"
                     and "[peer]" in str(r["messages"][-1])]
-        self.assertEqual(len(inputs()), 2)
-        first, second = inputs()
-        self.assertRegex(first, r"(?s)first-1.*first-2.*first-3")
-        self.assertNotIn("first-", second)
-        self.assertRegex(second, r"(?s)next-4.*next-5")
+        self.assertEqual([item.splitlines()[1] for item in inputs()],
+                         ["first-1", "first-2", "first-3", "next-4", "next-5"])
         events = [json.loads(line) for line in Path(main.path).read_text().splitlines()]
         displayed = [body if isinstance(body, str) else body[0]["text"]
                      for e in events if e.get("customType") == "peer" and e["display"]
                      for body in [e["content"]]]
         self.assertEqual(displayed, inputs())
+        keys = [item["key"] for e in events if e.get("customType") == "peer"
+                for item in e.get("details", {}).get("history", {}).get("items", [])]
+        self.assertEqual(len(keys), 5)
+        self.assertEqual(len(set(keys)), 5)
         main.submit("/reload", "Reloaded keybindings")
         time.sleep(1.2)
-        self.assertEqual(len(inputs()), 2)
+        self.assertEqual(len(inputs()), 5)
 
     def test_deferred_turn_while_another_settlement_listener_is_running(self):
         plugin = self.home / "listener.ts"
@@ -273,31 +261,30 @@ class PeerTerminal(unittest.TestCase):
                 break
             time.sleep(.02)
         self.assertTrue((self.home / "receiver/delaying").exists())
-        a.send(self, "main", "deferred", "ask")
-        a.wait("reported-reply-deferred")
-        self.assertEqual(len(self.requests), 5)
-        self.assertEqual(self.rows("SELECT state FROM mail"), [("answered",)])
+        a.send(self, "main", "deferred")
+        b.wait("received-deferred")
+        self.assertEqual(len(self.requests), 4)
+        self.assert_no_message_table()
 
     def test_offline_and_draft(self):
         a, b = Terminal(self, "one"), Terminal(self, "two")
         b.start("Bob")
         b.stop()
         a.submit("/peer", "No online peers")
-        _, error = self.call(a, "offline", op="ask", name="Bob", text="not sent")
+        _, error = self.call(a, "offline", op="send", name="Bob", text="not sent")
         self.assertIn("offline", error)
-        self.assertEqual(self.rows("SELECT * FROM mail"), [])
+        self.assert_no_message_table()
         b = Terminal(self, "two", "--session", b.path)
         a.submit("/peer", "Bob")
         os.write(b.master, b"pending-draft")
         b.wait("pending-draft")
         a.send(self, "Bob", "delayed")
-        time.sleep(1.3)
-        self.assertEqual(len(self.requests), 5)
+        b.wait("received-delayed")
+        self.assertNotIn("pending-draft", str(self.requests))
         b.submit("-end", "fixture-response")
-        a.wait("reported-reply-delayed")
-        self.assertIn("pending-draft-end", str(self.requests[5]))
-        self.assertNotIn("delayed", str(self.requests[5]["messages"][-1]))
-        self.assertEqual(len(self.requests), 8)
+        self.assertIn("pending-draft-end", str(self.requests[-1]["messages"][-1]))
+        self.assertNotIn("delayed", str(self.requests[-1]["messages"][-1]))
+        self.assertEqual(len(self.requests), 7)
 
     def test_peer_name_conflict_reload_and_resume(self):
         first = Terminal(self, "one", "--peer-name", "Blue")
@@ -307,8 +294,8 @@ class PeerTerminal(unittest.TestCase):
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Blue",)])
         first.submit("/peer name Alice", "😎 Alice")
         first.submit("/reload", "Reloaded keybindings")
-        second.send(self, "Alice", "same-session", "tell")
-        second.wait("reported-reply-same-session")
+        second.send(self, "Alice", "same-session")
+        first.wait("received-same-session")
         os.write(first.master, b"/quit\r")
         self.assertEqual(first.pi.wait(timeout=5), 0)
 
@@ -318,6 +305,7 @@ class PeerTerminal(unittest.TestCase):
         self.assertEqual(original.path, first.path)
         listing = original.submit("/peer", "Alice")
         self.assertNotIn("Alice#", listing)
+        self.assertNotIn("Alice #", listing)
         self.assertRegex(original.ready + listing, r"(?i)Alice[^\n]*(?:unnamed|anonymous)")
         self.assertNotIn("(you)", listing)
         second.submit("/peer", "(you)")
@@ -325,8 +313,8 @@ class PeerTerminal(unittest.TestCase):
 
         second.submit("/peer leave", "released")
         original = Terminal(self, "one", "--session", first.path)
-        original.submit("/peer", "Alice (you)")
-        self.assertEqual(len(self.requests), 4)
+        original.submit("/peer", "(you)")
+        self.assertEqual(len(self.requests), 3)
 
     def test_peer_name_on_explicit_resume_and_invalid_alias(self):
         original = Terminal(self, "work")
@@ -343,7 +331,7 @@ class PeerTerminal(unittest.TestCase):
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Changed",)])
         self.assertEqual(len(self.requests), 1)
 
-    def test_reload_reserves_an_unsaved_alias(self):
+    def test_reload_releases_alias_and_warns_if_taken(self):
         delay = self.home / "delay.ts"
         delay.write_text("""
             import { writeFileSync } from "node:fs";
@@ -361,18 +349,17 @@ class PeerTerminal(unittest.TestCase):
                 break
             time.sleep(.01)
         self.assertTrue((self.home / "one/reloading").exists())
-        b.submit("/peer name Blue", "already taken")
-        a.wait("Reloaded keybindings")
-        b.send(self, "Blue", "after-reload", "tell")
-        a.wait("after-reload")
+        b.submit("/peer name Blue", "😎 Blue")
+        screen = a.wait("Reloaded keybindings")
+        if "already taken" not in screen:
+            a.wait("already taken")
+        a.send(self, "Blue", "after-reload")
+        b.wait("after-reload")
 
-    def test_startup_busy_retries_name_and_accepted_messages(self):
+    def test_startup_busy_retries_name(self):
         a = Terminal(self, "one", "--peer-name", "Blue")
         b = Terminal(self, "two")
         b.start("Before")
-        os.write(b.master, b"draft")
-        b.wait("draft")
-        a.send(self, "Before", "offline-locked", "tell")
         b.stop()
         db = sqlite3.connect(self.home / ".pi/agent/pi-peer/mail.db")
         db.execute("BEGIN IMMEDIATE")
@@ -380,10 +367,11 @@ class PeerTerminal(unittest.TestCase):
             c = Terminal(self, "two", "--session", b.path, "--peer-name", "After")
         finally:
             db.close()
-        c.wait("offline-locked")
+        c.wait("😎 After")
         self.assertEqual(self.rows("SELECT name FROM contacts ORDER BY name"), [("After",), ("Blue",)])
+        self.assert_no_message_table()
 
-    def test_tab_and_unnamed_round_trip(self):
+    def test_tab_and_unnamed_send(self):
         sender, recipient = Terminal(self, "left"), Terminal(self, "right")
         sender.submit("hello", "fixture-response")
         recipient.submit("hello", "fixture-response")
@@ -393,14 +381,16 @@ class PeerTerminal(unittest.TestCase):
         recipient.wait("/peer name ")
         self.assertFalse((self.home / ".pi/agent/pi-peer/mail.db").exists())
         recipient.submit("Alice", "😎 Alice")
-        self.assertNotIn("Alice#", sender.submit("/peer", "Alice"))
+        listing = sender.submit("/peer", "Alice")
+        self.assertNotIn("Alice#", listing)
+        self.assertNotIn("Alice #", listing)
         sender.submit("/peer ask Alice outdated", "List online peers")
-        self.assertEqual(self.rows("SELECT * FROM mail"), [])
+        self.assert_no_message_table()
         sender.send(self, "Alice", "any news?")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Alice",)])
-        self.assertEqual(self.rows("SELECT body FROM mail"), [("any news?",)])
-        sender.wait("reported-reply-any news?")
-        self.assertEqual(len(self.requests), 6)
+        recipient.wait("received-any news?")
+        self.assert_no_message_table()
+        self.assertEqual(len(self.requests), 5)
 
     def test_herdr_sidebar_follows_only_published_names_in_the_calling_pane(self):
         herdr = self.home / "herdr"
@@ -472,6 +462,9 @@ else:
         finally:
             database.close()
 
+    def assert_no_message_table(self):
+        self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE type='table' AND name='peer_messages'"), [])
+
     def test_lark_worker_peer_access_matches_entry_support(self):
         # Use Pi's trust pass (not --approve) and two physical installs of the same package.
         # The worker resumes a saved session: an eager listener can seize its mailbox at startup.
@@ -532,7 +525,6 @@ else:
 
         def begin(key, request, allow=True, user="guest", chat="group"):
             self.calls[key] = request
-            done = f"tool-finished-{len(self.requests) + 2}"
             send(type="prompt", id=key, text="provider-call-" + key,
                  sender=dict(userId=user, chatId="room" if chat == "group" else "dm", chatType=chat))
             receive("accepted")
@@ -540,59 +532,46 @@ else:
             self.assertEqual((auth["action"], auth["deliveryId"]), ("entry", key))
             self.assertEqual(set(auth), {"type", "id", "action", "deliveryId"})
             send(type="response", id=auth["id"], ok=allow, text="cancelled")
+            done = receive("done")["text"]
+            self.assertTrue(done.startswith("tool-finished-"), done)
+            receive("release")
             return done
 
         for chat, user in [("group", "member"), ("group", "admin")]:
             remote.wait(begin("list_" + user, dict(op="list"), user=user, chat=chat))
-            receive("done")
-            receive("release")
             self.assertIn("Alice", str(self.requests[-1]["messages"][-1]["content"]))
 
         def name(key, alias, allow=True):
             remote.wait(begin(key, dict(op="name", name=alias), allow=allow))
-            receive("done")
-            receive("release")
             return str(self.requests[-1]["messages"][-1]["content"])
 
         self.assertIn("cancelled", name("deny", "example", False))
         name("publish", "bridge")
         self.assertIn(("bridge",), self.rows("SELECT name FROM contacts"))
         local.submit("/peer name B", "😎 B")
-        remote.wait(begin("revoked", dict(op="tell", name="B", text="private"), allow=False))
-        receive("done")
-        receive("release")
-        self.assertEqual(self.rows("SELECT * FROM mail"), [])
+        remote.wait(begin("revoked", dict(op="send", name="B", text="private"), allow=False))
+        self.assert_no_message_table()
 
         def ask(key, text, **target):
-            done = begin(key, dict(op="ask", text=text, **target))
-            deferred = receive("defer")
-            self.assertEqual(deferred["deliveryId"], key)
+            done = begin(key, dict(op="send", text=text, **target))
             remote.wait(done)
             # Only the model's answer goes to chat. The delivery receipt
             # (including the resolved contact) belongs in its tool result.
-            self.assertEqual(receive("done")["text"], done)
             receipts = [r["messages"][-1]["content"] for r in self.requests
                         if r["messages"][-1].get("tool_call_id") == "call-" + key]
             self.assertEqual(len(receipts), 1)
-            self.assertIn("→ B · ask", str(receipts[0]))
-            receive("release")
-            result = receive("request")
-            self.assertEqual((result["action"], result["token"], result["text"]),
-                             ("resume", deferred["id"], "reply-" + text))
-            send(type="response", id=result["id"], ok=True, text="")
+            self.assertIn("Sent to B", str(receipts[0]))
+            local.wait("received-" + text)
 
         ask("direct", "status", name="B")
-        thread, = self.rows("SELECT id FROM mail")[0]
-        ask("followup", "remaining work", thread=thread)
-        remote.submit("provider-call-direct", "reported-reply-status")
+        ask("followup", "remaining work", name="B")
         self.assertFalse(select.select([sock], [], [], 0.3)[0])
         remote.stop()
         remote, sock, stream = worker()
         receive("ready")
-        remote.wait(begin("guestdm", dict(op="tell", name="B", text="from guest"), chat="p2p"))
-        receive("done")
-        receive("release")
-        self.assertIn(("from guest",), self.rows("SELECT body FROM mail"))
+        remote.wait(begin("guestdm", dict(op="send", name="B", text="from guest"), chat="p2p"))
+        local.wait("received-from guest")
+        self.assert_no_message_table()
 
     def test_unrelated_worker_variable_and_extension_flag_do_not_hide_peer(self):
         self.env["PI_UNRELATED_WORKER"] = "1"
@@ -603,7 +582,7 @@ else:
         flag.write_text('export default pi => pi.registerFlag("delegation-socket", { type: "string" });')
         b = Terminal(self, "right", "-e", str(flag), "--delegation-socket", "unused")
         b.send(self, "Alice", "local")
-        b.wait("reported-reply-local")
+        a.wait("received-local")
 
     def test_managed_without_entry_cannot_claim_an_alias_or_send(self):
         a = Terminal(self, "left")
@@ -614,11 +593,11 @@ else:
         self.env["PI_SESSION_ENTRY"] = "managed"
         child = Terminal(self, "right", "--session", saved.path)
         self.assertEqual(child.commands(), [])
-        self.call(child, "blocked", op="tell", name="Alice", text="child-payload")
+        self.call(child, "blocked", op="send", name="Alice", text="child-payload")
         for request in self.requests[-2:]:
             self.assertNotIn("peer", [t["function"]["name"] for t in request.get("tools", [])])
         a.submit("/peer name Bob", "😎 Bob")
-        self.assertEqual(self.rows("SELECT * FROM mail"), [])
+        self.assert_no_message_table()
 
     @unittest.skipUnless(shutil.which("script") and Path("/proc/self").exists(), "Linux script PTY")
     def test_delegation_continues_by_receipt_without_peer_registration(self):
@@ -628,7 +607,9 @@ else:
         os.write(b.master, b"draft")
         b.wait("draft")
         a.send(self, "Bob", "private-mail")
+        b.wait("received-private-mail")
         b.stop()
+        before = len(self.requests)
         for mode in ["baseline", "enabled"]:
             subprocess.run(["node", str(Path(__file__).with_name("delegation.mjs")), mode],
                            cwd=self.home, env=self.env, check=True, timeout=40)
@@ -637,5 +618,5 @@ else:
                 self.assertFalse(any(t["function"]["name"] == "peer" for t in request.get("tools", [])))
             self.assertIn("first-step", str(self.requests[-1]["messages"]))
             self.assertIn("continue-step", str(self.requests[-1]["messages"]))
-        self.assertEqual(len(self.requests), 8)
-        self.assertEqual(self.rows("SELECT body,state FROM mail"), [("private-mail", "delivered")])
+        self.assertEqual(len(self.requests), before + 4)
+        self.assert_no_message_table()

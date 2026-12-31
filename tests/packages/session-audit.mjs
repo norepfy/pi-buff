@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { stripVTControlCharacters as plain } from "node:util";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import browse from "../../packages/pi-browse/src/index.ts";
 import { operations, validate } from "../../packages/pi-browse/chrome/protocol.js";
@@ -14,7 +14,7 @@ import { serviceTier } from "../../packages/pi-codex/src/speed.ts";
 import { checkpoint, MAX_CHARS } from "../../packages/pi-compact/extensions/checkpoint.ts";
 import { registerRecall } from "../../packages/pi-compact/extensions/recall.ts";
 import footer from "../../packages/pi-footer/extensions/index.ts";
-import { incoming } from "../../packages/pi-peer/extensions/copy.ts";
+import { visible } from "../../packages/pi-peer/extensions/copy.ts";
 import web from "../../packages/pi-search/index.ts";
 import { anonymousSources, search } from "../../packages/pi-search/src/search.mjs";
 
@@ -203,9 +203,10 @@ async function recallProbes(sessionManager, branch, edits, last, row) {
 }
 
 function renderPeer(entry, row) {
-  const theme = { fg: (_, s) => s, bold: s => s };
-  const view = incoming(entry, { expanded: true, outputPad: 0 }, theme);
-  if (compact(view.render(132).join("")) === compact(body(entry.content))) add(row, "peerIntact");
+  if (entry.display !== true) return;
+  const raw = body(entry.content);
+  const view = new Text(visible(raw), 0, 0);
+  if (compact(view.render(132).join("")) === compact(raw)) add(row, "peerIntact");
 }
 
 async function inspect(entries) {

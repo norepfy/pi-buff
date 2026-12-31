@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="assets/workflow.zh.svg"><img src="assets/workflow.zh.svg" alt="用 bitter-lesson 维护 GOAL.md，让主会话 super 分派任务、查收结果和核验交付。通过飞书私聊要求每小时汇报，pi-wake 定时唤醒 super，pi-peer 把进展传回飞书会话。支持长上下文、网页和浏览器操作，以及跨机器收发消息和文件。" width="100%"></a>
+  <a href="assets/workflow.zh.svg"><img src="assets/workflow.zh.svg" alt="用 bitter-lesson 维护 GOAL.md，让主会话 super 分派任务、查收结果和核验交付。通过飞书私聊向 super 发送消息。支持长上下文、网页和浏览器操作，以及跨机器收发消息和文件。" width="100%"></a>
 </p>
 
 **在电脑上**，用 [bitter-lesson](skills/bitter-lesson/SKILL.md) 写好 `GOAL.md`，需求变化时随时更新。在主 Pi 会话里运行 `/peer name super`，再直接交代任务：
 
 > 读 `GOAL.md`，让 Claude 实现功能，同时请 agy 编写测试。查收结果后逐项核验，补齐遗漏并复验。
 
-**在手机上**，在有权限的私聊里发给飞书机器人，或在群里 @ 它：「让 super 每小时把进展发到这里，直到任务完成。」
+**在手机上**，在有权限的私聊里发给飞书机器人，或在群里 @ 它：「告诉 super 先完成测试，不要发布。」
 
 ## 快速开始
 
@@ -115,11 +115,9 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 本人私聊发送 `/help`、`/codex help`、`/codex` 或 `/codex credits`。发送 `/codex reset`，从最近到期的卡开始列出，选择一张，核对脱敏账号、额度和到期时间。**确认将消耗所选的一张卡**，取消或等待两分钟不操作则不消耗。不需要本机二次确认，也不需要模型。结果不明时先查账户，不要重复兑换。此限制保护聊天流程，不能防御已有本机系统权限、可直接使用凭据的程序或人员。
 
-## 进展如何回到飞书
+## 从飞书发消息
 
-上例中，你要求每小时汇报。机器人通过 `pi-peer` 把请求交给 `super`。设置定时器后，Pi 运行期间，`pi-wake` 可以按时唤醒 `super`，让它在原话题报告进展。机器人可以再用 `lark_reply` 发回原聊天。进度不结束原请求；如果你只要最终结果，就不必定时汇报。
-
-通知不能证明任务成功，也不授予发送权限。若要等任务结束再联系人，需在处理请求时提前预留。每次预留只能联系一次，且原授权仍须有效。补收离线期间的事件不会恢复旧权限。
+机器人用 `pi-peer` 把这条消息发给 `super`。要改口就再发一条。Peer 不转发助手输出，也不管理任务或定时汇报。
 
 <a name="session-entry"></a>
 <details>
@@ -130,11 +128,6 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 - **绑定。** 宿主启动 Pi 前设置 `PI_SESSION_ENTRY=managed`。提供方在每次 `session_start` 时调用 `pi.events.emit("pi:session-entry", { ctx, current })`。使用方按 `ctx.sessionManager` 匹配，不要求加载顺序。受管会话（包括受委派的 Pi 子会话）没有匹配入口时不能使用 Peer，不回退到本机权限。
 - **可选动作。** `await current().command(name, input?, signal?)` 在当前会话中调用扩展工具，不依赖斜杠命令。提供方用 `offer(handler, { model: true })` 明确接入，校验 `input` 并返回实际结果；调用方不提供身份、绑定、审批或可执行文件。受管会话无本机回退。
 - **核验权限。** 异步操作前调用 `current()`，没有当前请求时抛错。返回对象提供取消信号 `signal`。在该对象上调用 `await authorize(signal?)` 复核权限，不弹确认框。拒绝、取消或请求变化后不得执行。
-- **回信。** 可选的 `receipt(text)` 报告本轮进展。需要稍后回信时，本轮内调用 `const reply = defer()`，在对应结果就绪后调用一次 `await reply(text, signal)`。本地处理回信前用 `await reply.check(signal)` 核验入口，不发送。`await reply.interrupted(signal)` 报告缺少最终答复；第二个参数传 `true` 时结束回信通道。提供方每次复核权限，只回原聊天。复核中可在重新核验原授权后，把唯一回信通道转给后续请求，不开放新入口。
-- **更改待投递的回信。** 通过 `await current().verify(reply, signal?)` 核实新输入和原回信属于同一真实发送者、同一聊天，且两份授权都仍有效；否则拒绝。可选的 `reply.discard()` 释放旧通道，不发消息，不撤回已经发出的内容，也不中止对方工作。
-- **按输入复核。** 提供方可让 `current()` 返回一个仅本次输入共用、绝不复用的 `reviewKey` 对象。Peer 只为选中复核且持有同一对象的请求共用一个回信通道；直返、其他输入以及没有该对象的请求各自独立。
-- **后台关联。** 本机处理单一来源的来信时，Wake 通过 `pi:background-launch` 提供 `{ ctx }`。若接收方设置 `register(id, launch, pending?)`，Wake 为本次 Bash 调用提供私有目录 `PI_WAKE_LAUNCH`。可信启动程序在其中以新的一次性事件 ID 创建空文件，并把目录末段作为 `launch` 写入事件。可用 `pending()` 释放已取消的回信。不解析标准输出。这是同账号工具的关联方式，不能隔离恶意 Shell 代码。通知入队前发布 `pi:background-events`，参数为 `{ ctx, details, ids, launch }`，其中 `details` 必须为消息原始对象。为隔离不同回信，可先发布 `pi:background-batch`，参数为 `{ ctx, ids, isolate: new Set() }`，将被加入集合的任务逐条入队。通知本身不赋予权限。不得从事件正文推断任务或从历史恢复授权。
-- **后续汇报。** 已关联后台任务且允许直返时，每次投递可用可选接口 `await reply.report(text, signal)`，消耗当前授权并将下一次回信限定为同一发起人、同一聊天。每次都复核权限，最后一条登记的通知处理完后调用 `reply.discard()` 关闭。不得用此通道直发待复核原文。
 
 </details>
 

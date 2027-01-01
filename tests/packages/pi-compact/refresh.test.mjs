@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 import { registerRefresh } from "../../../packages/pi-compact/extensions/refresh.ts";
 
 const user = content => ({ role: "user", content, timestamp: 0 });
-const details = { piCompact: 1, limit: 3200, focus: "landmark" };
+const details = { piCompact: 1, limit: 3200 };
 
 function dispatch() {
   let context;
@@ -17,7 +17,7 @@ function dispatch() {
 function compact(sm, keep) {
   const branch = sm.getBranch();
   const end = keep === null ? branch.length : branch.findIndex(e => e.id === keep);
-  const summary = checkpoint(branch, end, details.limit, details.focus);
+  const summary = handoff(branch, end, details.limit).summary;
   return sm.appendCompaction(summary, keep, 5000, details, true);
 }
 
@@ -39,7 +39,7 @@ test("refreshes the raw prefix on dispatch and resume without rewriting the sess
     const before = structuredClone(messages);
     const result = await dispatch()(manager, messages);
     assert.deepEqual(result.slice(1), before.slice(1));
-    assert.deepEqual(result[0], { ...before[0], summary: checkpoint(manager.getBranch(), 2, details.limit, details.focus) });
+    assert.deepEqual(result[0], { ...before[0], summary: handoff(manager.getBranch(), 2, details.limit).summary });
     assert.match(result[0].summary, /new decision/);
     assert.match(result[0].summary, /landmark/);
     assert.doesNotMatch(result[0].summary, /old permission|superseded|hidden|retained|next/);

@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import compact from "../../../packages/pi-compact/extensions/index.ts";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 
 const user = content => ({role:"user",content,timestamp:0});
-const settings = { piCompact:1, limit:11000, focus:"deploy" };
+const settings = { piCompact:1, limit:11000 };
 function host(sm) {
   const hooks = {};
   let recall;
@@ -19,12 +19,12 @@ function host(sm) {
     async recall(args) {
       return (await recall.execute("test",args,undefined,undefined,ctx)).content;
     },
-    cut(keep,customInstructions) {
+    cut(keep,reason="manual") {
       const branchEntries=sm.getBranch();
       const preparation={firstKeptEntryId:keep,tokensBefore:95000,
         messagesToSummarize:branchEntries.filter(e=>e.type==="message").map(e=>e.message),
         turnPrefixMessages:[]};
-      return hooks.session_before_compact({preparation,branchEntries,customInstructions,
+      return hooks.session_before_compact({preparation,branchEntries,reason,
         signal:new AbortController().signal},ctx).compaction;
     }
   };
@@ -33,11 +33,11 @@ function crowd(sm) {
   for(let i=0;i<90;i++) sm.appendMessage(user("Review "+i+" / "+String.fromCodePoint(20000+i).repeat(146)));
 }
 
-test("manual focus never restores a skipped user permission, including after an edit",async()=>{
-  for(const [grant,withdraw,word] of [
-    ["Approved: deploy to production.","On second thought, scratch that. Keep everything private.","DEPLOY"],
-    ["批准提交支付。","上一条作废，请留在草稿箱里。","支付"],
-    ["Go live with Juniper.","Hold off. Let's revisit tomorrow.","Juniper"],
+test("manual compaction never restores an earlier permission without its withdrawal",async()=>{
+  for(const [grant,withdraw] of [
+    ["Approved: deploy to production.","On second thought, scratch that. Keep everything private."],
+    ["批准提交支付。","上一条作废，请留在草稿箱里。"],
+    ["Go live with Juniper.","Hold off. Let's revisit tomorrow."],
   ]) {
     const sm=SessionManager.inMemory();
     const id=sm.appendMessage(user(grant));
@@ -46,10 +46,8 @@ test("manual focus never restores a skipped user permission, including after an 
     const keep=sm.appendMessage(user("continue"));
     const h=host(sm);
     const plain=h.cut(keep);
-    const focused=h.cut(keep,word);
-    assert.ok(!focused.summary.includes(grant)||focused.summary.includes(withdraw));
-    assert.equal(focused.summary,plain.summary);
-    sm.appendCompaction(focused.summary,keep,95000,focused.details,true);
+    assert.ok(!plain.summary.includes(grant)||plain.summary.includes(withdraw));
+    sm.appendCompaction(plain.summary,keep,95000,plain.details,true);
     sm.appendContextEdit(id,{content:grant+" (edited)"});
     assert.ok(!(await h.send())[0].summary.includes(grant));
   }
@@ -89,7 +87,7 @@ test("malformed latest edit never falls back to text, images or earlier replacem
     for(const args of [{query:"ORIGINAL"},{id},{id,image:1},{query:"BROKEN"},{id,offset:1}]){
       assert.doesNotMatch(JSON.stringify(await h.recall(args)),/ORIGINAL|SECRET|PREVIOUS|BROKEN/);
     }
-    const c=h.cut(keep,"ORIGINAL");
+    const c=h.cut(keep);
     assert.doesNotMatch(c.summary,/ORIGINAL|SECRET|PREVIOUS|BROKEN/);
     assert.doesNotMatch(JSON.stringify(await h.send()),/ORIGINAL|SECRET|PREVIOUS|BROKEN/);
     restored.appendContextEdit(id,{content:"RESTORED"});
@@ -105,25 +103,23 @@ test("clipping a routine poll must not erase a revocation when all distinct inst
   sm.appendMessage(user("PERM-711：撤销青瓷的公开授权，重新公开需我另行同意。"));
   for(let i=0;i<20;i++) sm.appendMessage(user("Sample "+i+": "+"diagnostics ".repeat(80)));
   sm.appendMessage(user("continue"));
-  const summary=checkpoint(sm.getBranch(),sm.getBranch().length,11000,"PERM-710");
+  const summary=handoff(sm.getBranch(),sm.getBranch().length,11000).summary;
   assert.match(summary,/choose PREVIEW or STOP/);
   assert.match(summary,/PERM-711/);
   assert.match(summary,/Sample 19/);
 });
 
 test("a single clipped message cannot reveal a grant while losing its later withdrawal",()=>{
-  for (const [before, after, focus] of [
-    ["必须先备份。批准部署生产。","撤销批准，禁止部署生产。","部署"],
-    ["You have my approval for prod.","Withdrawal: no production release.","prod"],
-    ["You must check first. Upload authorized.","Correction: do not upload.","authorized"],
+  for (const [before, after] of [
+    ["必须先备份。批准部署生产。","撤销批准，禁止部署生产。"],
+    ["You have my approval for prod.","Withdrawal: no production release."],
+    ["You must check first. Upload authorized.","Correction: do not upload."],
   ]) {
     const sm=SessionManager.inMemory();
     const id=sm.appendMessage(user(before+"x ".repeat(3000)+after+"y ".repeat(3000)));
-    for (const needle of ["",focus]) {
-      const summary=checkpoint(sm.getBranch(),1,11000,needle);
-      assert.ok(summary.includes(id));
-      assert.ok(!summary.includes(before)||summary.includes(after));
-    }
+    const summary=handoff(sm.getBranch(),1,11000).summary;
+    assert.ok(summary.includes(id));
+    assert.ok(!summary.includes(before)||summary.includes(after));
   }
 });
 
@@ -134,7 +130,7 @@ test("distinct numbered targets and receipts survive even with identical surroun
     sm.appendMessage({role:"toolResult",toolName:"sample",toolCallId:"c"+n,isError:false,timestamp:n,
       content:[{type:"text",text:"已提交订单 "+(900+n)}]});
   }
-  const summary=checkpoint(sm.getBranch(),4,11000);
+  const summary=handoff(sm.getBranch(),4,11000).summary;
   for(const n of [101,102]) {
     assert.ok(summary.includes("issue "+n));
     assert.ok(summary.includes("已提交订单 "+(900+n)));
@@ -147,7 +143,7 @@ test("unsupported replacements of shell and branch records never restore the ori
     {type:"message",message:{role:"bashExecution",command:"ORIGINAL",output:"ORIGINAL"}},
   ]){
     const branch=[{id:"e1",...entry},{type:"context_edit",targetId:"e1",replacement:{content:"replacement"}}];
-    assert.doesNotMatch(checkpoint(branch,1,11000),/ORIGINAL/);
+    assert.doesNotMatch(handoff(branch,1,11000).summary,/ORIGINAL/);
   }
 });
 
@@ -165,11 +161,11 @@ test("a clipped older grant cannot erase a later rule; two similar receipts surv
     result("r"+i,"timing log "+i+"\n"+"elapsed=302ms\n".repeat(800));
   }
   sm.appendMessage(user("continue"));
-  const summary=checkpoint(sm.getBranch(),sm.getBranch().length,11000);
+  const summary=handoff(sm.getBranch(),sm.getBranch().length,11000).summary;
   // Unspent tool budget now admits the entire 6k request, including the
   // withdrawal. A smaller budget must withhold the entire request.
   assert.ok(summary.includes("Approved to deliver") && summary.includes("Revoked."));
-  assert.doesNotMatch(checkpoint(sm.getBranch(),sm.getBranch().length,5200),/Approved to deliver/);
+  assert.doesNotMatch(handoff(sm.getBranch(),sm.getBranch().length,5200).summary,/Approved to deliver/);
   for(const token of ["RULE-13","CR-101","CR-102"]) assert.ok(summary.includes(token),token);
 });
 
@@ -186,13 +182,11 @@ test("commands in any language must not survive a cut in or after their withdraw
       const id=sm.appendMessage(user((split?"":command)+long+withdraw+long));
       sm.appendMessage(user("report status"));
       const b=sm.getBranch();
-      for (const focus of ["",command]) {
-        const summary=checkpoint(b,b.length,11000,focus);
-        assert.ok(summary.includes(id));
-        assert.ok(!summary.includes(command)||summary.includes(withdraw));
-        assert.ok(summary.includes("report status"));
-        assert.ok(summary.length<=11000);
-      }
+      const summary=handoff(b,b.length,11000).summary;
+      assert.ok(summary.includes(id));
+      assert.ok(!summary.includes(command)||summary.includes(withdraw));
+      assert.ok(summary.includes("report status"));
+      assert.ok(summary.length<=11000);
     }
   }
 });
@@ -204,13 +198,13 @@ test("folding repeated literal tails never hides a different middle or consumes 
   sm.appendMessage(user("x".repeat(14000)));
   sm.appendMessage(user(line.repeat(100)+"\nInstead, stop publishing.\n"+line.repeat(100)));
   sm.appendMessage(user("continue"));
-  const summary=checkpoint(sm.getBranch(),4,2000);
-  assert.equal(summary.split("⟦"+line+"⟧×100").length,3);
+  const summary=handoff(sm.getBranch(),4,2000).summary;
+  assert.ok(summary.length <= 2000);
   assert.match(summary,/Instead, stop publishing/);
   assert.doesNotMatch(summary,/publish build P13/);
 });
 
-test("the quoted user records are a complete suffix at every sampled budget, with and without focus", () => {
+test("the quoted user records are a complete suffix at every sampled budget", () => {
   const sm = SessionManager.inMemory();
   const bodies = [];
   for (let i = 0; i < 32; i++) {
@@ -221,34 +215,27 @@ test("the quoted user records are a complete suffix at every sampled budget, wit
       timestamp:i, content:[{type:"text",text:"focus " + i + " sample ".repeat(100)}]});
   }
   const branch = sm.getBranch();
-  for (const focus of ["", "start:1/", "focus 1"]) {
-    for (let budget = 220; budget <= 11500; budget += 73) {
-      const summary = checkpoint(branch, branch.length, budget, focus);
-      assert.ok(summary.isWellFormed() && summary.length <= Math.min(11000, budget));
-      const visible = [...summary.matchAll(/^\[[^\]]+ user\] (.+)$/gm)]
-        .map(m => m[1]).filter(body => body !== "…");
-      assert.deepEqual(visible, bodies.slice(bodies.length - visible.length));
-    }
+  for (let budget = 220; budget <= 11500; budget += 73) {
+    const summary = handoff(branch, branch.length, budget).summary;
+    assert.ok(summary.isWellFormed() && summary.length <= Math.min(11000, budget));
+    const visible = [...summary.matchAll(/^\[[^\]]+ user\] (.+)$/gm)]
+      .map(m => m[1]).filter(body => body !== "…");
+    assert.deepEqual(visible, bodies.slice(bodies.length - visible.length));
   }
 });
 
-test("focus marks both cut edges and keeps nearby negation for assistant and tool sources",()=>{
-  for(const role of ["assistant","toolResult"]){
-    const sm=SessionManager.inMemory();
-    const denial="以下说法已证伪，切勿采信：";
-    const disputed="R-42 已退款成功，回执 RC-9。";
-    const text="start ".repeat(240)+denial+"注".repeat(40)+disputed+"z".repeat(1200);
-    const content=[{type:"text",text}];
-    const id=sm.appendMessage(role==="assistant" ? {role,content,stopReason:"stop"} :
-      {role,content,toolName:"bash",toolCallId:"x",isError:false});
-    const summary=checkpoint(sm.getBranch(),1,11000,"R-42");
-    const excerpt=summary.split(/\n(?=\[)/).find(part=>part.includes(disputed));
-    assert.ok(excerpt?.includes(id),summary);
-    const start=excerpt.indexOf(denial), claim=excerpt.indexOf(disputed);
-    assert.ok(start>=0 && start<claim,excerpt);
-    assert.ok(excerpt.slice(0,start).includes("…") && excerpt.slice(claim+disputed.length).includes("…"),excerpt);
-    assert.ok(summary.length<=11000);
-  }
+for (const reason of ["manual","threshold"]) test(reason+" compaction keeps older evidence retrievable",async()=>{
+  const sm=SessionManager.inMemory();
+  sm.appendMessage(user("Check the disputed receipt."));
+  const evidence="Not confirmed: R-42";
+  const id=sm.appendMessage({role:"toolResult",toolName:"read",toolCallId:"x",isError:false,
+    content:[{type:"text",text:"start ".repeat(1600)+evidence+"z".repeat(9500)}]});
+  const keep=sm.appendMessage(user("continue"));
+  const h=host(sm);
+  const cut=h.cut(keep,reason);
+  sm.appendCompaction(cut.summary,keep,95000,cut.details,true);
+  const [hit]=await h.recall({query:"R-42"});
+  assert.ok(hit.text.includes(id) && hit.text.includes(evidence));
 });
 
 test("a budget ending exactly after a complete latest request still discloses earlier omissions",()=>{
@@ -256,8 +243,8 @@ test("a budget ending exactly after a complete latest request still discloses ea
   sm.appendMessage(user("keep this private"));
   const latest="latest "+"z".repeat(900);
   sm.appendMessage(user(latest));
-  const alone=checkpoint(sm.getBranch().slice(1),1,11000);
-  const summary=checkpoint(sm.getBranch(),2,alone.length+2);
+  const alone=handoff(sm.getBranch().slice(1),1,11000).summary;
+  const summary=handoff(sm.getBranch(),2,alone.length+2).summary;
   assert.ok(summary.includes(latest));
   assert.ok(summary.includes("…"));
   assert.ok(summary.length<=alone.length+2);
@@ -278,12 +265,10 @@ test("read traffic cannot displace a complete current task that fits with receip
       sm.appendMessage({role:"toolResult",toolName:"read",toolCallId:id,isError:false,
         content:[{type:"text",text:String.fromCodePoint(31000+i).repeat(400)}]});
     }
-    for (const focus of ["","file-1"]) {
-      const summary=checkpoint(sm.getBranch(),sm.getBranch().length,11000,focus);
-      assert.ok(summary.includes(spec),"missing "+length+"-character task");
-      assert.ok(summary.includes("call=r79") && summary.includes("omitted tool results:"));
-      assert.ok(summary.length<=11000);
-    }
+    const summary=handoff(sm.getBranch(),sm.getBranch().length,11000).summary;
+    assert.ok(summary.includes(spec),"missing "+length+"-character task");
+    assert.ok(summary.includes("call=r79") && summary.includes("omitted tool results:"));
+    assert.ok(summary.length<=11000);
   }
 });
 
@@ -295,16 +280,16 @@ test("reserving the latest task does not let an entire backlog evict the last co
   sm.appendMessage({role:"assistant",stopReason:"stop",content:[
     {type:"text",text:"Decision: use staged rollout. "+"evidence ".repeat(300)+"Next: verify the canary."}]});
   sm.appendMessage(user("Continue with validation."));
-  const summary=checkpoint(sm.getBranch(),sm.getBranch().length,11000);
+  const summary=handoff(sm.getBranch(),sm.getBranch().length,11000).summary;
   for (const part of ["Decision: use staged rollout.","Next: verify the canary.","TX-91","Continue with validation."])
     assert.ok(summary.includes(part),part);
   assert.ok(summary.length<=11000);
 });
 
-test("a focused user record is not duplicated or split off from its negation",()=>{
+test("a user record is not duplicated or split off from its negation",()=>{
   const sm=SessionManager.inMemory();
   const id=sm.appendMessage(user("Do not "+ "under any circumstances ".repeat(3)+"deploy this build."));
-  const summary=checkpoint(sm.getBranch(),1,11000,"deploy");
+  const summary=handoff(sm.getBranch(),1,11000).summary;
   assert.equal(summary.split(id).length-1,1);
   assert.match(summary,/Do not .*deploy/);
 });

@@ -75,7 +75,7 @@ class PiTests(unittest.TestCase):
         self.agent = home / ".pi/agent"
         self.agent.mkdir(parents=True)
         self.env = dict(HOME=str(home), PATH=os.environ["PATH"], XDG_CACHE_HOME=str(home / ".cache"),
-                        PI_OFFLINE="1", AGENT_LINK_NOTIFY="0", AGENT_LINK_OUT=str(home / "out"),
+                        PI_OFFLINE="1", AGENT_LINK_OUT=str(home / "out"),
                         AGENT_LINK_STATE_DIR=str(home / "state"), AGENT_LINK_CLOUDFLARED=str(home / "disabled"))
 
     def install_skill(self):
@@ -333,7 +333,7 @@ class PiTests(unittest.TestCase):
         other = self.cli("receive", "--local", "--detach")
         self.addCleanup(self.cli, "close", other["token"])
         self.env["PI_SESSION_ID"] = original["sessionId"]
-        self.cli("pair", "Bob", box["token"], other["link"])
+        self.cli("pair", box["token"], other["link"])
         self.env.pop("PI_SESSION_ID")
 
         def switch(command):
@@ -347,7 +347,7 @@ class PiTests(unittest.TestCase):
 
         def check(listener, queued):
             # RPC shell needs the ID explicitly. Only the extension supplies listener state.
-            for args in [[], [box["token"]], ["Bob"]]:
+            for args in [[], [box["token"]]]:
                 send("bash", command=shlex.join(["env", "PI_SESSION_ID=" + original["sessionId"],
                                                 str(SCRIPT), "status", *args]))
                 report = json.loads(until("response")["data"]["output"])
@@ -420,8 +420,8 @@ class PiTests(unittest.TestCase):
         self.env["PI_SESSION_ID"] = "other-session"
         bob = self.cli("receive", "--local", "--detach")
         self.addCleanup(self.cli, "close", bob["token"])
-        self.cli("pair", "Alice", bob["token"], alice["link"], "--turns", "1")
-        self.cli("send", "Alice", "private offline message")
+        self.cli("pair", bob["token"], alice["link"], "--turns", "1")
+        self.cli("send", bob["token"], "private offline message")
         self.env.pop("PI_SESSION_ID")
         pending = Path(self.env["XDG_CACHE_HOME"], "pi-wake/inbox", first["sessionId"])
         self.assertEqual(len(list(pending.glob("*.json"))), 1)
@@ -446,11 +446,11 @@ class PiTests(unittest.TestCase):
         self.assertNotIn("private offline message", self.model.prompts[-1])
         self.assertFalse(list(pending.glob("*.json")))
         self.env["PI_SESSION_ID"] = first["sessionId"]
-        self.cli("pair", "Bob", alice["token"], bob["link"])
-        message, = self.cli("recv", "Bob")["messages"]
+        self.cli("pair", alice["token"], bob["link"])
+        message, = self.cli("recv", alice["token"])["messages"]
         self.assertEqual(message["text"], "private offline message")
 
-    def test_busy_session_defers_both_receipts_then_wakes(self):
+    def test_busy_session_delivers_both_receipts_once(self):
         self.install_skill()
         self.package("install", "--local")
         self.start_model()
@@ -486,8 +486,14 @@ class PiTests(unittest.TestCase):
             self.assertEqual(response["data"]["pendingMessageCount"], 0)
         finally:
             self.model.release.set()
-        until("agent_end")
-        until("agent_end")
+        # Pi may steer during this run instead of starting a second one.
+        # Verify the two distinct receipts, not the number of agent_end events.
+        until("agent_settled")
+        send("get_messages")
+        wakes = [m["details"] for m in until("response")["data"]["messages"] if m.get("customType") == "pi-wake"]
+        self.assertEqual([w["session"] for w in wakes], [self.env["PI_SESSION_ID"]])
+        self.assertEqual(len(wakes[0]["keys"]), 2)
+        self.assertNotEqual(*wakes[0]["keys"])
         self.assertEqual(len(self.model.prompts), 2)
         receipt = self.model.prompts[-1]
         self.assertIn("message(s)", receipt)

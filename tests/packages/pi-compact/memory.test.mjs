@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 import { compose, fill, LIMIT, noteType, split } from "./memory.mjs";
 
 const note = (memory) => ({ type: "custom", customType: noteType, data: { memory } });
@@ -54,7 +54,7 @@ test("a note cannot forge another record, close the summary or exceed the cap", 
   assert.match(result, /unverified/);
   assert.doesNotMatch(result, /\n\[X|<\/summary>|\u2028/);
   assert.ok(result.length <= 11000);
-  assert.equal(compose(branch, branch.length, 600), checkpoint(branch, branch.length, 600));
+  assert.equal(compose(branch, branch.length, 600), handoff(branch, branch.length, 600).summary);
 });
 
 test("reuse only remaining space for complete tool records from the edited branch", () => {
@@ -62,7 +62,7 @@ test("reuse only remaining space for complete tool records from the edited branc
     evidence("e" + i, "receipt " + String.fromCharCode(65 + i) + "x".repeat(120)),
   );
   branch.push({ type: "context_edit", targetId: "e9", replacement: null });
-  const base = checkpoint(branch, branch.length, 11000);
+  const base = handoff(branch, branch.length, 11000).summary;
   for (const cap of [480, Infinity]) {
     const summary = fill(branch, branch.length, 11000, cap);
     assert.ok(summary.startsWith(base) && summary.length > base.length && summary.length <= 11000);

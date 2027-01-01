@@ -59,12 +59,10 @@ test("literal user ID input accepts a complete unique list, never names, address
   }
 });
 
-test("chat and project operations bind to their actual scope, regardless of text", () => {
+test("inbound group operations bind to their actual scope and removed target ops fail", () => {
   const expected = [
     ["allow-group", { action: "allow", scope: "group", id: "oc_here" }],
     ["deny-group", { action: "deny", scope: "group", id: "oc_here" }],
-    ["set-here", { action: "set-target" }], ["stop-here", { action: "stop-here" }],
-    ["clear-target", { action: "clear-target" }],
   ] as const;
   for (const [operation, change] of expected) {
     assert.equal(resolve(operation), undefined);
@@ -73,15 +71,15 @@ test("chat and project operations bind to their actual scope, regardless of text
       assert.deepEqual(resolve(operation, context + " @_user_2", [alice]), change);
     }
   }
+  for (const removed of ["set-here", "stop-here", "clear-target", "target-status", "unknown"]) {
+    assert.equal(resolve(removed, "request"), undefined);
+  }
   assert.equal(resolve("allow-group", "request", [], "p2p"), undefined);
   assert.equal(resolve("deny-group", "request", [], "p2p"), undefined);
-  assert.equal(resolve("unknown", "request"), undefined);
 });
 
-test("read-only queries never use a mentioned person or ID as a target", () => {
-  for (const operation of ["target-status", "help"]) {
-    assert.equal(resolve(operation), undefined);
-    assert.deepEqual(resolve(operation, "oc_elsewhere"), { action: operation });
-    assert.deepEqual(resolve(operation, "@_user_2", [alice]), { action: operation });
-  }
+test("help query never uses a mentioned person or ID as a target", () => {
+  assert.equal(resolve("help"), undefined);
+  assert.deepEqual(resolve("help", "oc_elsewhere"), { action: "help" });
+  assert.deepEqual(resolve("help", "@_user_2", [alice]), { action: "help" });
 });

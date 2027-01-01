@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
+import bridge from '../../../skills/agent-delegation/scripts/pi-bridge.ts';
 import type { PiTerminal } from '../../../skills/agent-delegation/scripts/pi-task.mts';
 
 const stop = { role: 'assistant', provider: 'p', model: 'm', stopReason: 'stop',
   content: [{ type: 'text', text: ' original answer\n' }] };
 const message = (message: object) => ({ type: 'message', message });
+const wake = { type: 'custom_message', customType: 'pi-wake', display: false, content: 'Background events' };
+const peer = { type: 'custom_message', customType: 'peer', display: true, content: '[peer] Alice → Bob\nUpdate' };
 
 test('Pi settlement binds proof or keeps unverified work available by receipt', async t => {
   const home = mkdtempSync(join(tmpdir(), 'pi-task-'));
@@ -84,17 +87,15 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
   });
 
   const { controlPi, submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
-  const { default: bridge } = await import('../../../skills/agent-delegation/scripts/pi-bridge.ts');
 
   for (const outcome of ['cancelled', 'user_active', 'close_unconfirmed', 'completed', 'steer', 'lost_steer', 'correction']) {
     await t.test('Pi control: ' + outcome, async t => {
       bindParent(outcome, 'parent');
       const path = join(home, outcome + '.jsonl');
-      if (!process.env.HERDR_PANE_ID) {
-        process.env.HERDR_PANE_ID = 'child';
-        t.after(() => { delete process.env.HERDR_PANE_ID; });
-      }
-      const pane = process.env.HERDR_PANE_ID;
+      const prevEnv = process.env;
+      const pane = 'child';
+      process.env = { ...prevEnv, PI_DELEGATION_PANE_ENV: 'HERDR_PANE_ID', HERDR_PANE_ID: pane, PI_DELEGATION_PANE: 'old' };
+      t.after(() => { process.env = prevEnv; });
       let idle = true, draft = '', closes = 0, thinking = 'off';
       const rows: object[] = [];
       const events: Record<string, (event?: any, ctx?: any) => void> = {};
@@ -144,7 +145,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
         },
       };
       const { receipt } = await submit(host, { name: 'test', task: 'test', keep: outcome !== 'steer', native: [] },
-        'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'pi', id: 'root' }, cross: true }, async () => {});
+        'workspace', { pane: 'parent', owner: 'owner', cross: true }, async () => {});
       const abort = (p: ReturnType<typeof pointer>) => controlPi(host, p);
       await assert.rejects(cancelReceipt(receipt, 'other', abort), /wrong_parent/);
       await assert.rejects(abort({ ...pointer(receipt), receipt: 'stale' }), /not_running/);
@@ -153,8 +154,9 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
         idle = true;
         events.agent_settled({ aborted: false });
         const reply = await collect(host, receipt);
-        assert.deepEqual([reply.status, reply.reason, reply.cleanup, reply.result, closes],
-          ['unconfirmed', 'steer_unconfirmed', 'kept', undefined, 0]);
+        assert.partialDeepStrictEqual(reply, { status: 'unconfirmed', reason: 'steer_unconfirmed', cleanup: 'kept' });
+        assert.ok(!('result' in reply));
+        assert.equal(closes, 0);
         return;
       }
       if (outcome === 'steer' || outcome === 'correction') {
@@ -172,19 +174,18 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
           events.agent_settled({ aborted: true });
           await assert.rejects(steer('ignore'), /not_running/); // The user's stop stands.
           assert.equal((pointer(receipt) as any).cleanup, 'pending');
-          rows.push(message({ ...stop, stopReason: 'aborted', content: [] }), message({ role: 'user', content: 'correction' }),
+          rows.push(message({ ...stop, stopReason: 'aborted', content: [] }), message({ role: 'user', content: 'correction' }), wake, peer,
             message({ ...stop, content: [{ type: 'text', text: 'corrected' }] }));
           writeFileSync(path, rows.map((row, i) =>
             JSON.stringify({ ...row, id: String(i), parentId: String(i - 1) }) + '\n').join(''));
           events.agent_start();
           events.agent_settled({ aborted: false });
           const answer = await collect(host, receipt);
-          assert.deepEqual([answer.status, answer.result, answer.reason, answer.cleanup],
-            ['result_candidate', 'corrected', 'user_active', 'kept']);
+          assert.partialDeepStrictEqual(answer, { status: 'result_candidate', result: 'corrected', reason: 'user_active', cleanup: 'kept' });
           // The user can keep talking in the kept tab without changing the delivery.
           writeFileSync(path, JSON.stringify({ ...message({ role: 'user', content: 'unrelated' }),
             id: String(rows.length), parentId: String(rows.length - 1) }) + '\n', { flag: 'a' });
-          assert.equal((await collect(host, receipt)).result, 'corrected');
+          assert.partialDeepStrictEqual(await collect(host, receipt), { result: 'corrected' });
           const [row] = recovered(assert.fail, { workspace: 'workspace', resources: new Map() });
           assert.equal(row.status, 'done');
           assert.ok(row.message?.trim());
@@ -195,7 +196,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
         idle = true;
         events.agent_settled({ aborted: false });
         const final = await replay(receipt, true);
-        assert.equal(final.result, 'reply-correction-  \r\n\t63');
+        assert.partialDeepStrictEqual(final, { result: 'reply-correction-  \r\n\t63' });
         assert.equal(final.cleanup, 'closed');
         assert.equal(closes, 1);
         assert.ok(!JSON.stringify(pointer(receipt)).includes('correction-'));
@@ -208,8 +209,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       } else {
         await assert.rejects(result, new RegExp(outcome === 'completed' ? 'not_running' : outcome));
         const answer = await collect(host, receipt);
-        if (outcome === 'completed') assert.equal(answer.result, stop.content[0].text);
-        else assert.equal(answer.reason, outcome);
+        assert.partialDeepStrictEqual(answer, outcome === 'completed' ? { result: stop.content[0].text } : { reason: outcome });
       }
       assert.equal(closes, ['cancelled', 'close_unconfirmed'].includes(outcome) ? 1 : 0);
     });
@@ -217,9 +217,11 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
 
   for (const [name, entries, reason, kept] of [
     ['normal', [message(stop)], undefined, false],
-    ['resident', [message(stop)], undefined, true],
+    ['resident', [wake, peer, message(stop)], undefined, true],
     ['large-tool-result', [message({ role: 'toolResult', content: 'x'.repeat(9 * 1024 * 1024) }), message(stop)], undefined, false],
-    ['custom', [{ type: 'custom_message', content: 'not the answer' }, message(stop)], 'pi_custom_message', true],
+    ['wake', [wake, message(stop)], undefined, false],
+    ['peer', [message({ ...stop, stopReason: 'toolUse' }), peer, message(stop)], undefined, false],
+    ['pending-peer', [message(stop), peer], 'reply_unverified', true],
     ['length', [message({ ...stop, stopReason: 'length' })], 'pi_turn_truncated', true],
     ['aborted', [message({ ...stop, stopReason: 'aborted' })], 'pi_turn_aborted', false],
     ['error', [message({ ...stop, stopReason: 'error' })], 'pi_turn_error', false],
@@ -267,24 +269,24 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       },
     };
     const { receipt } = await submit(host, { name, task: 'task', model: 'p/m', native: [], keep: name === 'resident' },
-      'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'claude', id: 'root' }, cross: true }, async () => {});
+      'workspace', { pane: 'parent', owner: 'owner', cross: true }, async () => {});
     const answer = await replay(receipt, true);
     assert.equal(answer.status, reason ? 'unconfirmed' : 'result_candidate');
     assert.equal(answer.cleanup, kept ? 'kept' : 'closed');
-    assert.equal(answer.reason, reason);
+    assert.equal('reason' in answer ? answer.reason : undefined, reason);
     if (reason) {
       assert.equal(pointer(receipt).answerHash, undefined);
       assert.ok(!('result' in answer));
-    } else assert.equal(answer.result, stop.content[0].text);
+    } else assert.partialDeepStrictEqual(answer, { result: stop.content[0].text });
     assert.deepEqual([checks, closed], kept ? [0, 0] : [1, 1]);
     if (!reason) {
       const prior = pointer(receipt);
       const ask = () => submit(host, { name, model: 'p/m', receipt, native: [], task: 'next' },
-        'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'claude', id: 'root' } }, async () => {});
+        'workspace', { pane: 'parent', owner: 'owner' }, async () => {});
       if (kept) {
         await assert.rejects(collect(host, receipt, true), /reply_uncollected/);
       } else {
-        assert.equal((await collect(host, receipt)).result, stop.content[0].text);
+        assert.partialDeepStrictEqual(await collect(host, receipt), { result: stop.content[0].text });
         // The collector has proof while cleanup is blocked. Run both orders
         // with a stale finalizer snapshot: neither fact may erase the other.
         for (const first of ['ack', 'cleanup']) {
@@ -336,5 +338,63 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       assert.deepEqual(await collect(host, receipt, true), { status: 'closed', pane, receipt });
     }
     assert.deepEqual([checks, closed], [1, 1]);
+  });
+
+  await t.test('Pi closeMode exit delegates exit-wait to adapter without host branching in pi-task', async t => {
+    bindParent('exit-mode', 'parent');
+    const path = join(home, 'exit-mode.jsonl');
+    const prevEnv = process.env;
+    process.env = { ...prevEnv, PI_DELEGATION_PANE_ENV: 'MOCK_HOST_PANE', MOCK_HOST_PANE: 'blk-9', PI_DELEGATION_PANE: 'old' };
+    t.after(() => { process.env = prevEnv; });
+    let exited = false, awaited = 0, closed = 0, closeModeSeen = '';
+    const events: Record<string, (event?: any, ctx?: any) => void> = {};
+    const host: PiTerminal = {
+      closeMode: 'exit',
+      async inUse() { return false; },
+      async open(_session, _title, name, id, socket) {
+        bridge({
+          registerFlag() {}, getFlag: () => socket, getThinkingLevel: () => 'off',
+          on(event: string, handler: () => void) { events[event] = handler; },
+          sendUserMessage(task: string) {
+            const rows = [message({ role: 'user', content: task }), message(stop)];
+            writeFileSync(path, rows.map((row, i) =>
+              JSON.stringify({ ...row, id: String(i), parentId: String(i - 1) }) + '\n').join(''));
+            events.agent_start();
+            events.agent_settled({ aborted: false });
+          },
+        } as any);
+        for (const stream of [process.stdin, process.stdout]) {
+          if (stream.isTTY) continue;
+          Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+          t.after(() => { Reflect.deleteProperty(stream, 'isTTY'); });
+        }
+        events.session_start({ reason: 'startup' }, {
+          sessionManager: { getSessionFile: () => path, getSessionId: () => id },
+          hasUI: true, isIdle: () => true, hasPendingMessages: () => false,
+          shutdown() { closeModeSeen = 'exit'; exited = true; },
+        });
+        t.after(() => {
+          events.session_shutdown();
+          rmSync(dirname(socket), { recursive: true, force: true });
+        });
+        return { pane: 'blk-9', name, id, socket, pid: process.pid, tab: 42 };
+      },
+      async inspect() { return exited ? 'exited' : process.pid; },
+      async awaitExit() {
+        awaited++;
+        assert.equal(exited, true);
+        return 'exited';
+      },
+      async close(pane) {
+        assert.equal(pane, 'blk-9');
+        closed++;
+      },
+    };
+    const { receipt } = await submit(host, { name: 'exit-mode', task: 'check', native: [] },
+      'workspace', { pane: 'parent', owner: 'owner' }, async () => {});
+    const answer = await replay(receipt, true);
+    assert.equal(answer.status, 'result_candidate');
+    assert.equal(answer.cleanup, 'closed');
+    assert.deepEqual([closeModeSeen, awaited, closed], ['exit', 1, 1]);
   });
 });

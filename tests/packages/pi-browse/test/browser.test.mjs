@@ -533,26 +533,35 @@ test("tab URLs omit secrets, writes stop on main document access failures across
   }
 });
 
-test("after send, require inspection; distant updates omit unchanged middle rows",async()=>{
-  const {api,call,key,calls,run}=fixture();
-  const tab=await key();
-  let text="before\nunchanged\nold";
-  api.scripting.executeScript=async opts=>{
-    calls.push(opts);
-    return [{documentId:"doc1",result:{text}}];
+test("after a click on a partial page, unrelated actions work without replaying the click", async () => {
+  const {api,run,key,call}=fixture();
+  const tab=await key(), actions=[];
+  api.scripting.executeScript=async ({args:[cmd]})=>{
+    if (["click","scroll","fill"].includes(cmd.op)) actions.push([cmd.op,cmd.ref]);
+    return [{documentId:"doc1",result:{text:"partial",checked:false,complete:false}}];
   };
   await call("see",tab);
   await call("click",tab);
-  await assert.rejects(call("click",tab),/Previous action/);
-  assert.throws(run.assertReloadable,/Unverified/);
-  assert.equal(calls.length,2);
+  await call("see",tab);
+  await run({op:"fill",session:"a",tab,ref:"r2",value:"next"});
+  await run({op:"scroll",session:"a",tab,value:"100"});
+  assert.deepEqual(actions, [["click","r1"], ["fill","r2"], ["scroll",undefined]]);
+});
+
+test("distant updates after a click omit unchanged middle rows",async()=>{
+  const {api,call,key}=fixture();
+  const tab=await key();
+  let text="before\nunchanged\nold";
+  api.scripting.executeScript=async()=>[{documentId:"doc1",result:{text}}];
+  await call("see",tab);
+  await call("click",tab);
   text="after\nunchanged\nnew";
   const diff=await call("diff",tab);
   assert.match(diff,/after.*new/s);
   assert.doesNotMatch(diff,/unchanged/);
 });
 
-test("a filtered unrelated read cannot clear an action fence",async()=>{
+test("an unrelated read does not authorize a duplicate action on the same target",async()=>{
   const {api,run,key}=fixture();
   const tab=await key();
   const cmd={session:"a",tab,ref:"r8"};
@@ -561,7 +570,7 @@ test("a filtered unrelated read cannot clear an action fence",async()=>{
   }];
   await run({...cmd,op:"see"});
   await run({...cmd,op:"click"});
-  assert.match(await run({...cmd,op:"see",match:"other"}),/paused/);
+  assert.match(await run({...cmd,op:"see",match:"other"}),/other/);
   await assert.rejects(run({...cmd,op:"click"}),/Previous/);
   await run({...cmd,op:"see",match:"send"});
   await run({...cmd,op:"fill",value:"a"});
@@ -598,8 +607,7 @@ test("background traffic cannot veto a first click even across transports", asyn
       events.start(e);
       events.done({...e, statusCode});
       assert.equal(await call("click", tab), "ok");
-      await assert.rejects(call("click", tab), /Previous action/);
-      assert.equal(calls.length, 2);
+      assert.equal(calls.filter(c => c.args[0].op === "click").length, 1);
     }
   }
 });
@@ -707,7 +715,7 @@ test("diff cannot substitute for a fresh row inspection after paging", async()=>
   }];
   await query("rows");
   await call("click",tab);
-  assert.match(await query("diff"), /paused/);
+  await query("diff");
   await assert.rejects(call("click",tab),/Previous action/);
   assert.equal(await query("rows"),"record");
   await call("click",tab);
@@ -729,7 +737,7 @@ test("near preserves the diff baseline, reports new HTTP failures without URLs, 
   fail("early",500);
   await command("click");
   fail("later",409);
-  assert.match(await command("near","r5"),/paused/);
+  assert.match(await command("near","r5"),/local/);
   await assert.rejects(command("click"),/Previous action/);
   const after=await command("near");
   assert.match(after,/HTTP 409.*cause unknown.*net/);
@@ -738,4 +746,193 @@ test("near preserves the diff baseline, reports new HTTP failures without URLs, 
   const diff=await command("diff");
   assert.match(diff,/before.*now/s);
   assert.doesNotMatch(diff,/local|unchanged/);
+});
+
+function takeoverFixture(extra = {}) {
+  const events = {};
+  const on = name => ({ addListener(fn) { events[name] = fn; } });
+  const tab = { id: 41, status: "complete", title: "Inbox", windowId: 2, url: "https://example.org/inbox", active: false };
+  const frame = { documentId: "doc1", documentLifecycle: "active", url: tab.url };
+  let woke = 0, detached = 0;
+  const api = {
+    debugger: {
+      onDetach: on("detach"), onEvent: on("event"),
+      async attach() {}, async detach() { detached++; },
+      async sendCommand(_, method, args) {
+        if (method === "Emulation.setFocusEmulationEnabled" && args.enabled) woke++;
+      },
+    },
+    tabs: {
+      query: async () => [], get: async () => tab,
+      create: async opts => {
+        tab.active = !!opts.active;
+        tab.status = "loading";
+        events.before({ tabId: tab.id, frameId: 0, url: tab.url });
+        events.commit({ tabId: tab.id, frameId: 0, url: tab.url, documentId: frame.documentId, transitionQualifiers: [] });
+        tab.status = "complete";
+        return { ...tab };
+      },
+      update: async (_id, opts) => {
+        Object.assign(tab, opts);
+        if (opts.active) {
+          events.activated({ tabId: tab.id });
+          events.highlighted({ tabIds: [tab.id] });
+        }
+        return { ...tab };
+      },
+      onRemoved: on("closed"), onReplaced: on("replaced"),
+      onActivated: on("activated"), onHighlighted: on("highlighted"),
+      onDetached: on("detached"), onMoved: on("moved"), onUpdated: on("updated"),
+    },
+    webNavigation: {
+      getFrame: async () => frame, onBeforeNavigate: on("before"),
+      onCommitted: on("commit"), onHistoryStateUpdated: on("route"), onReferenceFragmentUpdated: on("hash"),
+    },
+    webRequest: { onBeforeRequest: on("start"), onCompleted: on("done"), onErrorOccurred: on("failed") },
+    scripting: {
+      executeScript: async () => [{ documentId: frame.documentId, result: { text: "hidden" } }],
+    },
+    ...extra,
+  };
+  const run = createBrowser(api);
+  return { api, run, events, tab, frame, stats: () => ({ woke, detached }) };
+}
+
+for (const [label, trigger] of [
+  ["activated", e => e.activated({ tabId: 41 })],
+  ["highlighted", e => e.highlighted({ tabIds: [41] })],
+  ["detached", e => e.detached(41)],
+  ["moved", e => e.moved(41)],
+  ["pinned", e => e.updated(41, { pinned: true })],
+  ["grouped", e => e.updated(41, { groupId: 7 })],
+  ["split", e => e.updated(41, { splitViewId: 3 })],
+]) {
+  test("user takeover stops operations and retires background ownership: " + label, async () => {
+    const { api, run, events, tab, stats } = takeoverFixture();
+    const [key] = (await run({ session: "a", op: "open", value: tab.url })).split(" ");
+    await run({ session: "a", op: "see", tab: key });
+    trigger(events);
+    await assert.rejects(run({ session: "a", op: "see", tab: key }), /changed|unavailable/);
+    await assert.rejects(run({ session: "a", op: "close", tab: key }), /changed|unavailable/);
+    await assert.rejects(run({ session: "a", op: "scroll", tab: key, value: "100" }), /changed|unavailable/);
+    // Even if later explicitly re-inspected via tabs, background ownership stays retired.
+    api.tabs.query = async () => [tab];
+    const [rebound] = (await run({ session: "a", op: "tabs" })).split(" ");
+    await run({ session: "a", op: "see", tab: rebound });
+    await run({ session: "a", op: "scroll", tab: rebound, value: "100" });
+    assert.equal(stats().woke, 0);
+  });
+}
+
+test("explicit open(active:true) never claims background ownership", async () => {
+  const { run, tab, stats } = takeoverFixture();
+  const [key] = (await run({ session: "a", op: "open", value: tab.url, active: true })).split(" ");
+  await run({ session: "a", op: "see", tab: key });
+  await run({ session: "a", op: "scroll", tab: key, value: "100" });
+  assert.equal(stats().woke, 0);
+});
+
+test("explicit activate retires background ownership without invalidating the handle", async () => {
+  const { run, tab, stats } = takeoverFixture();
+  const [key] = (await run({ session: "a", op: "open", value: tab.url })).split(" ");
+  await run({ session: "a", op: "see", tab: key });
+  assert.match(await run({ session: "a", op: "activate", tab: key }), /Active/);
+  await run({ session: "a", op: "see", tab: key });
+  await run({ session: "a", op: "scroll", tab: key, value: "100" });
+  assert.equal(stats().woke, 0);
+});
+
+test("takeover during open(active:false) stops open and issues no handle", async () => {
+  const { api, run, events, tab, frame, stats } = takeoverFixture();
+  let gets = 0, scripts = 0;
+  api.tabs.get = async () => { gets++; return tab; };
+  api.scripting.executeScript = async () => { scripts++; return [{ documentId: frame.documentId, result: { text: "hidden" } }]; };
+  api.tabs.create = async () => {
+    tab.status = "loading";
+    events.before({ tabId: tab.id, frameId: 0, url: tab.url });
+    events.activated({ tabId: tab.id });
+    events.commit({ tabId: tab.id, frameId: 0, url: tab.url, documentId: frame.documentId, transitionQualifiers: [] });
+    tab.status = "complete";
+    return { ...tab };
+  };
+  await assert.rejects(run({ session: "a", op: "open", value: tab.url }), /taken over by user/);
+  assert.equal(gets, 0);
+  assert.equal(scripts, 0);
+  // Even if the user later explicitly asks to inspect it via tabs, background ownership stays retired.
+  api.tabs.query = async () => [tab];
+  const [rebound] = (await run({ session: "a", op: "tabs" })).split(" ");
+  await run({ session: "a", op: "see", tab: rebound });
+  await run({ session: "a", op: "scroll", tab: rebound, value: "100" });
+  assert.equal(stats().woke, 0);
+});
+
+test("takeover during waitForOpen stops open and issues no handle", async () => {
+  const { api, run, events, tab, frame, stats } = takeoverFixture();
+  let fired = false;
+  api.tabs.create = async () => {
+    tab.status = "loading";
+    events.before({ tabId: tab.id, frameId: 0, url: tab.url });
+    return { ...tab };
+  };
+  api.tabs.get = async () => {
+    if (!fired) {
+      fired = true;
+      events.activated({ tabId: tab.id });
+      events.commit({ tabId: tab.id, frameId: 0, url: tab.url, documentId: frame.documentId, transitionQualifiers: [] });
+      tab.status = "complete";
+    }
+    return tab;
+  };
+  await assert.rejects(run({ session: "a", op: "open", value: tab.url }), /taken over by user/);
+  api.tabs.query = async () => [tab];
+  const [rebound] = (await run({ session: "a", op: "tabs" })).split(" ");
+  await run({ session: "a", op: "see", tab: rebound });
+  await run({ session: "a", op: "scroll", tab: rebound, value: "100" });
+  assert.equal(stats().woke, 0);
+});
+
+test("unrelated tab activation during open(active:false) does not abort open", async () => {
+  const { api, run, events, tab, frame, stats } = takeoverFixture();
+  api.tabs.create = async () => {
+    tab.status = "loading";
+    events.before({ tabId: tab.id, frameId: 0, url: tab.url });
+    events.activated({ tabId: 999 });
+    events.commit({ tabId: tab.id, frameId: 0, url: tab.url, documentId: frame.documentId, transitionQualifiers: [] });
+    tab.status = "complete";
+    return { ...tab };
+  };
+  const [key] = (await run({ session: "a", op: "open", value: tab.url })).split(" ");
+  await run({ session: "a", op: "see", tab: key });
+  await run({ session: "a", op: "scroll", tab: key, value: "100" });
+  assert.equal(stats().woke, 1);
+});
+
+test("user takeover stops operations on reused work tab and preserves reinspection", async () => {
+  const { api, run, events, tab, stats } = takeoverFixture();
+  api.tabs.query = async () => [tab];
+  const [key] = (await run({ session: "a", op: "tabs" })).split(" ");
+  await run({ session: "a", op: "see", tab: key });
+  // Unrelated tab takeover must not touch our handle or release debugger.
+  events.activated({ tabId: 999 });
+  assert.equal(stats().detached, 0);
+  // Takeover of the reused work tab revokes its handle immediately.
+  events.activated({ tabId: tab.id });
+  await assert.rejects(run({ session: "a", op: "scroll", tab: key, value: "100" }), /changed|unavailable/);
+  await assert.rejects(run({ session: "a", op: "see", tab: key }), /changed|unavailable/);
+  // Explicit reinspection via tabs + see works again without claiming background ownership.
+  const [rebound] = (await run({ session: "a", op: "tabs" })).split(" ");
+  assert.notEqual(rebound, key);
+  await run({ session: "a", op: "see", tab: rebound });
+  await run({ session: "a", op: "scroll", tab: rebound, value: "100" });
+  assert.equal(stats().woke, 0);
+});
+
+test("takeover during open reuse await issues no handle", async () => {
+  const { api, run, events, tab, frame } = takeoverFixture();
+  api.tabs.query = async () => [tab];
+  api.webNavigation.getFrame = async () => {
+    events.activated({ tabId: tab.id });
+    return frame;
+  };
+  await assert.rejects(run({ session: "a", op: "open", value: tab.url }), /taken over by user/);
 });

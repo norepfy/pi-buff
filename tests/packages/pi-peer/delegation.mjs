@@ -29,7 +29,7 @@ const host = {
     const cmd = ["env", ...envArgs, "--offline", "--approve", "--model", "mock/test", "--no-mcp",
       ...(process.argv[2] === "enabled" ? ["-e", extension] : []), "-e", resolve("probe.ts")];
     terminal = spawn("script", ["-qec", "stty rows 36 cols 120; exec " + cmd.map(quote).join(" "), "/dev/null"], {
-      env: { ...process.env, SHELL: "/bin/sh", HERDR_PANE_ID: pane }, stdio: ["pipe", "pipe", "inherit"],
+      env: { ...process.env, SHELL: "/bin/sh", PI_DELEGATION_PANE_ENV: "PTY_PANE", PTY_PANE: pane }, stdio: ["pipe", "pipe", "inherit"],
     });
     let out = "";
     terminal.stdout.on("data", chunk => { out = (out + chunk.toString()).slice(-8000); });

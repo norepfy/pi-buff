@@ -211,3 +211,54 @@ test("open leaves existing drafts alone and suppresses duplicate navigations", a
   await hooks.session_shutdown({reason:"quit"}, ctx);
   assert.equal(await chrome.evaluate(compose.targetId, "notes.value"), "unsent");
 });
+
+test("real Chrome user takeover stops operations on an AI-opened background tab", async t => {
+  const home = mkdtempSync(tmpdir() + "/takeover-");
+  const env = isolated(home);
+  process.env.PI_BROWSE_DIR = env.PI_BROWSE_DIR;
+  const server = createServer((req, res) => {
+    res.writeHead(200, {"Content-Type":"text/html", "Cache-Control":"no-store"});
+    res.end(`<title>Page ${req.url}</title><label>Notes<input id="notes"></label>`);
+  }).listen(0, "127.0.0.1");
+  let chrome;
+  t.after(async () => {
+    await chrome?.close();
+    server.close();
+    rmSync(home, {recursive:true, force:true, maxRetries:4});
+  });
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + server.address().port;
+  const { extension } = await prepare("browse", env);
+  chrome = await launch(env, extension);
+  const front = await chrome.open(base + "/front");
+  await until(() => request({op:"status"}, undefined, false).catch(() => false), "native connection");
+  let tool;
+  const hooks = {};
+  register({on:(name, fn) => hooks[name] = fn, events:{on:() => () => {}},
+    registerCommand() {}, registerTool: value => tool = value});
+  const ctx = {mode:"rpc", sessionManager:{getSessionId:() => "a"}};
+  await hooks.session_start({}, ctx);
+  const run = async args => (await tool.execute("id", args, undefined, undefined,
+    {sessionManager:{getSessionId:() => "a"}})).content[0].text;
+  const opened = await run({op:"open", value:base + "/bg"});
+  const bgHandle = opened.match(/\b\d+-[a-f0-9-]+/)?.[0];
+  assert.ok(bgHandle);
+  const bgTarget = (await chrome.pages()).find(p => p.url === base + "/bg")?.targetId;
+  assert.ok(bgTarget);
+  assert.equal(await chrome.evaluate(front, "document.hidden"), false);
+  assert.equal(await chrome.evaluate(bgTarget, "document.hidden"), true);
+  // User takes over the background tab by bringing it to the foreground.
+  await chrome.call("Target.activateTarget", {targetId: bgTarget});
+  await until(() => chrome.evaluate(bgTarget, "!document.hidden"), "tab activated");
+  // Existing AI handle must immediately stop working.
+  await assert.rejects(run({op:"see", tab:bgHandle}), /changed|unavailable/);
+  await assert.rejects(run({op:"close", tab:bgHandle}), /changed|unavailable/);
+  await assert.rejects(run({op:"scroll", tab:bgHandle, value:"100"}), /changed|unavailable/);
+  // Tab stays open and untouched; re-inspecting via tabs binds it as a regular tab.
+  assert.ok((await chrome.pages()).some(p => p.targetId === bgTarget));
+  const rebound = (await run({op:"tabs", match:base + "/bg"})).match(/\b\d+-[a-f0-9-]+/)?.[0];
+  assert.ok(rebound);
+  assert.notEqual(rebound, bgHandle);
+  assert.match(await run({op:"see", tab:rebound}), /Notes/);
+  await hooks.session_shutdown({reason:"quit"}, ctx);
+});

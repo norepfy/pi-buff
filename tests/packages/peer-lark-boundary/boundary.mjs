@@ -43,7 +43,7 @@ export async function boundary(t, { script, reviewer, third, group = false, whol
   const chatId = group ? "oc_group" : "oc_private";
   const key = group ? "group:" + chatId : actor;
   const config = { version: 2, locale: "en", brand: "feishu", appId: "cli_stub", appSecret: "stub",
-    adminId: admin ? actor : "ou_admin", allowlist: [actor, other], groups: wholeGroup ? [chatId] : [], pushTarget: null, commands: {} };
+    adminId: admin ? actor : "ou_admin", allowlist: [actor, other], groups: wholeGroup ? [chatId] : [], commands: {} };
   await writePrivateJson(join(root, "config.json"), config);
 
   // Retain both the final bubbles and every intermediate version. A leaked
@@ -152,6 +152,6 @@ export async function boundary(t, { script, reviewer, third, group = false, whol
     await poll();
   }
   const allow = enabled => updateConfig(root, cfg => { cfg.allowlist = enabled ? [actor, other] : [other]; });
-  return { a, b, c, cards, history, input, poll, event, allow, grants: () => pane.replies.size,
+  return { a, b, c, cards, history, input, poll, event, allow, bot,
     get chat() { return [...visible.values()]; }, connected: () => pane.isConnected() };
 }

@@ -13,7 +13,7 @@ import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 import codex from "../../../../packages/pi-codex/src/index.ts";
 import { accountKey } from "../../../../packages/pi-codex/src/shared.ts";
-import { saveCredits } from "../../../../packages/pi-codex/src/credits.ts";
+import { connectCredits } from "../../../../packages/pi-codex/src/chrome.ts";
 
 const account = "demo-secret-id";
 const owner = "ou_owner", admin = "ou_admin", other = "ou_user";
@@ -31,7 +31,7 @@ async function setup(t, mode = "both") {
   process.env.PI_CODING_AGENT_DIR = dir;
   const events = createEventBus(), handlers = {}, tools = [], cards = [], sent = [], updates = [], posts = [], requests = [];
   const config = validateConfig({ version: 2, adminId: admin, appId: "cli_offline", appSecret: "fake_secret",
-    brand: "feishu", allowlist: [owner, other], groups: ["oc_team"], pushTarget: null, locale: "en", commands });
+    brand: "feishu", allowlist: [owner, other], groups: ["oc_team"], locale: "en", commands });
   const save = () => writePrivateJson(join(stateDir, "config.json"), config);
   const login = id => writeFile(join(dir, "auth.json"), JSON.stringify(id ? { "openai-codex": { accountId: id, access: "fake-token" } } : {}));
   await login(account);
@@ -40,7 +40,12 @@ async function setup(t, mode = "both") {
     list: [ { id: "late", status: "available", expires_at: date(48) }, { id: "first", status: "available", expires_at: date(1) },
       { id: "dead", status: "available", expires_at: date(-1) }, { id: "used", status: "used" } ] };
   const benefit = { org: "org-demo", expiresAt: now + 36000000 };
-  await saveCredits(account, benefit, { checkedAt: now, grants: [{ issuedCents: 3000, cents: 2150, expiresAt: benefit.expiresAt }] });
+  const day = time => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" }).format(time);
+  events.on("openai:platform-grants:v2", offer => offer(async () => ({
+    org: benefit.org, tables: [[["Received", "State", "Balance", "Expires"],
+      [day(now), "Available", "$21.50 / $30.00", day(benefit.expiresAt)]]],
+  })));
+  await connectCredits({ events, current: async () => true, signal: AbortSignal.timeout(5000) }, account, benefit, "");
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     requests.push(url);
     if (url.includes("aihot.news")) return Response.json({ events: ["reset_credit", "reset"].map((type, i) =>
@@ -133,7 +138,7 @@ test("standalone Codex: separate read-only tool, shared reads, two windows, all 
   const [report, same] = await Promise.all([a.query(), a.query()]);
   assert.equal(report, same);
   for (const part of ["100% used, 0% left", "exhausted", "Week: 35% used, 65% left", "Exact token count unavailable",
-    "third-party", "card grant", "quota reset", "Available reset cards: 2", a.date(1), a.date(48), "$21.50", a.date(10), "manually imported"])
+    "third-party", "card grant", "quota reset", "Available reset cards: 2", a.date(1), a.date(48), "$21.50", a.date(10), "OpenAI Credit Grants"])
     assert.ok(report.includes(part), report + " missing " + part);
   assert.doesNotMatch(report, /fake-token|demo-secret-id|org-demo|late|dead/);
   assert.equal(a.requests.filter(url => url.endsWith("/usage")).length, 1);
@@ -225,15 +230,10 @@ test("model speed targets are explicit, verifiable, idempotent and read-only que
   assert.equal(a.requests.length, 0);
   assert.match(await read("credits"), /21\.50/);
   assert.equal(tier(), "priority");
-  assert.match(await set("Ultrafast"), /requires explicit confirmation/);
-  assert.equal(tier(), "priority");
-  a.ctx.hasUI = true;
-  a.ctx.ui.select = async (_, options) => { assert.equal(options[0], "Cancel"); return "Confirm"; };
-  assert.match(await set("Ultrafast"), /current: Ultrafast/);
-  a.ctx.hasUI = false;
+  assert.match(await set("Ultrafast"), /current: Ultrafast; saved: Ultrafast/);
   assert.equal(tier(), "ultrafast");
   a.ctx.model = { ...a.ctx.model, id: "unknown" };
-  assert.match(await read("speed"), /current: Standard; saved: Ultrafast/);
+  assert.match(await read("speed"), /current: Standard \(fallback from Ultrafast\); saved: Ultrafast/);
   assert.match(await set("Fast"), /unavailable.*saved: Ultrafast/);
   assert.equal(tier(), undefined);
   for (let i = 0; i < 2; i++) assert.match(await set("Standard"), /saved: Standard/);
@@ -337,12 +337,12 @@ test("offline /codex fast uses this chat's model, actual permissions and one sel
     return a.sent.at(-1);
   };
   assert.match(await pick(0, 1), /current: Fast; saved: Fast/);
-  assert.match(JSON.stringify(a.cards[0]), /current: Standard.*all sessions.*cost more/);
+  assert.match(JSON.stringify(a.cards[0]), /current: Standard.*all sessions.*API Fast:.*Standard by model/);
   assert.equal(tier(), "priority");
   assert.match(await pick(1, 3), /Cancelled/);
   assert.equal(tier(), "priority");
   a.backend.model = { ...a.ctx.model, id: "unknown" };
-  assert.match(await pick(2, 2), /unavailable.*current: Standard; saved: Fast/);
+  assert.match(await pick(2, 2), /unavailable.*current: Standard \(fallback from Fast\); saved: Fast/);
   assert.equal(tier(), "priority");
   assert.match(await pick(3, 1), /current: Standard; saved: Standard/);
   assert.equal(tier(), undefined);
@@ -525,26 +525,23 @@ test("a missing or unrelated managed entry cannot fall back to local tools", asy
   assert.equal(a.handlers.before_provider_request({ payload: {} }, a.ctx), undefined);
 });
 
-test("Ultrafast still requires a separate personal decision; invalidated speed cards do not change settings", async t => {
+test("Ultrafast applies directly for the original sender; invalidated cards cannot change speed", async t => {
   const a = await setup(t);
   a.config.commands.codex.subcommands.fast = { action: "codex.fast" };
   await a.save();
   const tier = () => a.handlers.before_provider_request({ payload: {} }, a.ctx)?.service_tier;
-  for (const i of [0, 2]) {
-    await a.send("/codex fast");
-    await a.waitCard(i);
-    await a.click(i, 2);
-    assert.match(JSON.stringify(await a.waitCard(i + 1)), /Enable Ultrafast/);
-    await a.click(i + 1, 0, admin);
-    assert.equal(tier(), undefined);
-    await a.click(i + 1, i === 0 ? 1 : 0);
-    await a.bot.drain();
-    assert.equal(tier(), i === 0 ? undefined : "ultrafast");
-  }
   await a.send("/codex fast");
-  await a.waitCard(4);
+  await a.waitCard(0);
+  await a.click(0, 2, admin);
+  assert.equal(tier(), undefined);
+  await a.click(0, 2);
+  await a.bot.drain();
+  assert.equal(a.cards.length, 1);
+  assert.equal(tier(), "ultrafast");
+  await a.send("/codex fast");
+  await a.waitCard(1);
   await a.login("switched");
-  await a.click(4, 1);
+  await a.click(1, 1);
   await a.bot.drain();
   assert.equal(tier(), "ultrafast");
   assert.match(a.sent.at(-1), /Could not save/);

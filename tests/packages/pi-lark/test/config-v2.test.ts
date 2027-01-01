@@ -15,7 +15,6 @@ function v2(overrides: Record<string, unknown> = {}) {
   return {
     version: 2, brand: "feishu", domain: "feishu", appId, appSecret: SECRET,
     allowlist: ["ou_alpha000001"],
-    pushTarget: { version: 1, appId, chatId: "oc_alpha_group", chatType: "group", setBy: "ou_alpha000001", setAt: "2026-01-02T03:04:05.000Z" },
     commands: { lint: { argv: ["bun", "run", "lint"] } },
     ...overrides,
   };
@@ -29,7 +28,7 @@ test("unsupported configs fail closed without importing or altering files, even 
     const files = {
       "config.json": { version: 1, ...credentials },
       "allowlist.json": { appId: credentials.appId, users: ["ou_alice"] },
-      "push-target.json": v2().pushTarget,
+      "push-target.json": { version: 1, appId: credentials.appId, chatId: "oc_alpha_group", chatType: "group", setBy: "ou_alpha000001", setAt: "2026-01-02T03:04:05.000Z" },
     };
     for (const [file, data] of Object.entries(files)) await writeFile(join(stateDir, file), JSON.stringify(data));
     for (const operation of [
@@ -84,7 +83,7 @@ test("symlinked and oversized configs are rejected without following or truncati
 test("v2 is authoritative: stale sidecars never resurrect authorization and no config never creates v2", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-v2-authority-"));
   try {
-    const config = v2({ allowlist: [], pushTarget: null, commands: { deploy: { argv: ["bun", "run", "deploy"] } } });
+    const config = v2({ allowlist: [], commands: { deploy: { argv: ["bun", "run", "deploy"] } } });
     const stateDir = join(root, ".pi", "lark");
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await writePrivateJson(join(stateDir, "config.json"), config);
@@ -111,19 +110,21 @@ test("relinking resets authorization while preserving commands and UI language",
     assert.equal(linked.domain, undefined);
     const updated = await updateConfig(stateDir, (config) => {
       config.locale = "en";
+      config.allowlist.push("ou_alice");
       config.commands.lint = { argv: ["bun", "run", "lint"] };
       config.accountBindings = { "example.spend": { ownerId: "ou_owner", account: "abc" } };
     });
     assert.deepEqual(updated.commands, { lint: { argv: ["bun", "run", "lint"] } });
     const same = await saveCredentials(stateDir, { brand: "lark", appId: "cli_synthetic_alpha", appSecret: BETA_SECRET });
-    assert.deepEqual(same.accountBindings, { "example.spend": { ownerId: "ou_owner", account: "abc" } });
+    assert.deepEqual(same, { ...updated, appSecret: BETA_SECRET });
+    assert.deepEqual(await loadConfig(stateDir), same);
     await assert.rejects(updateConfig(stateDir, config => {
       config.accountBindings = { "example.spend": { ownerId: "oc_team", account: "abc" } };
     }));
     const relinked = await saveCredentials(stateDir, { brand: "lark", appId: "cli_synthetic_beta", appSecret: BETA_SECRET });
     assert.deepEqual(relinked, {
       version: 2, locale: "en", brand: "lark", appId: "cli_synthetic_beta", appSecret: BETA_SECRET,
-      allowlist: [], pushTarget: null, commands: { lint: { argv: ["bun", "run", "lint"] } },
+      allowlist: [], commands: { lint: { argv: ["bun", "run", "lint"] } },
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -173,9 +174,6 @@ test("concurrent v2 writers preserve disjoint fields and invalid command updates
     }));
     const results = await Promise.allSettled([
       updateConfig(stateDir, draft => { draft.allowlist.push("ou_beta000002"); }),
-      updateConfig(stateDir, draft => {
-        draft.pushTarget = { version: 1, appId: draft.appId, chatId: "oc_team_group", chatType: "group", setBy: "ou_beta000002", setAt: "2026-01-03T00:00:00.000Z" };
-      }),
       updateConfig(stateDir, (config) => { config.commands.build = { argv: ["bun", "run", "build"] }; }),
     ]);
     assert(results.every((result) => result.status === "fulfilled"), results.map((result) => result.status === "rejected" ? String(result.reason) : "ok").join(","));
@@ -183,7 +181,6 @@ test("concurrent v2 writers preserve disjoint fields and invalid command updates
     assert.equal(final.adminId, "ou_admin");
     assert.deepEqual(final.groups, ["oc_granted"]);
     assert.deepEqual(final.allowlist, ["ou_alpha000001", "ou_beta000002"]);
-    assert.equal(final.pushTarget.chatId, "oc_team_group");
     assert.deepEqual(final.commands, {
       lint: { argv: ["bun", "run", "lint"] },
       test: { argv: ["bun", "test"] },
@@ -193,7 +190,10 @@ test("concurrent v2 writers preserve disjoint fields and invalid command updates
     await assert.rejects(() => updateConfig(stateDir, (config) => { config.commands.bad = { argv: [] }; }), (error: Error) => /argv/.test(error.message) && !error.message.includes(SECRET));
     assert.equal(await readFile(join(stateDir, "config.json"), "utf8"), bytesBefore);
     await assert.rejects(() => updateConfig(stateDir, (config) => { config.commands["bad name"] = { argv: ["echo"] }; }), /command names/);
-    assert(!(await readdir(stateDir)).some((name) => name.endsWith(".tmp") || name === ".config.lock"));
+    // A rejected edit must leave the next writer able to commit.
+    await updateConfig(stateDir, draft => { draft.allowlist.push("ou_next"); });
+    assert.deepEqual((await loadConfig(stateDir))?.allowlist, [...final.allowlist, "ou_next"]);
+    assert(!(await readdir(stateDir)).some(name => name.endsWith(".tmp")));
     assert.equal((await stat(stateDir)).mode & 0o777, 0o700);
     assert.equal((await stat(join(stateDir, "config.json"))).mode & 0o777, 0o600);
   } finally { await rm(root, { recursive: true, force: true }); }

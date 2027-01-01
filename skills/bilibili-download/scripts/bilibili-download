@@ -58,12 +58,20 @@ def read_cookie() -> str:
     return cookie
 
 
-def read_response(urls, headers, read, *, offset=0, timeout=30):
+def order_urls(urls: list[str], offset: int, failures: dict[str, int] | None = None) -> list[str]:
+    offset %= len(urls)
+    rotated = urls[offset:] + urls[:offset]
+    if failures:
+        rotated.sort(key=lambda url: failures.get(url, 0))
+    return rotated
+
+
+def read_response(urls, headers, read, *, timeout=30, on_attempt=None):
     """Retry only the HTTP exchange, never local file operations."""
     for attempt in range(max(3, len(urls))):
         if attempt:
             time.sleep(0.5 * attempt)
-        url = urls[(offset + attempt) % len(urls)]
+        url = urls[attempt % len(urls)]
         request = Request(url)
         for key, value in headers.items():
             if key.lower() != "cookie":
@@ -72,9 +80,12 @@ def read_response(urls, headers, read, *, offset=0, timeout=30):
                 request.add_unredirected_header(key, value)
             else:
                 raise DownloadError("Refusing to send a Cookie outside the player APIs")
+        success = False
         try:
             with urlopen(request, timeout=timeout) as response:
-                return read(response)
+                result = read(response)
+            success = True
+            return result
         except HTTPError as exc:
             exc.close()
             error = f"HTTP {exc.code}"
@@ -85,6 +96,9 @@ def read_response(urls, headers, read, *, offset=0, timeout=30):
             error = type(exc).__name__
         except DownloadError as exc:
             error = str(exc)
+        finally:
+            if on_attempt:
+                on_attempt(url, success)
     raise DownloadError(f"Request failed: {error}")
 
 
@@ -261,9 +275,17 @@ def download_parallel(
     output.parent.mkdir(parents=True, exist_ok=True)
     chunks = [(start, min(start + chunk_size, size) - 1) for start in range(0, size, chunk_size)]
     progress_lock = Lock()
+    cdn_failures: dict[str, int] = {}
     failed = Event()
     completed = 0
     started = time.perf_counter()
+
+    def record_cdn(url: str, success: bool) -> None:
+        with progress_lock:
+            if success:
+                cdn_failures.pop(url, None)
+            else:
+                cdn_failures[url] = cdn_failures.get(url, 0) + 1
 
     def fetch_chunk(index: int, start: int, end: int) -> None:
         nonlocal completed
@@ -287,7 +309,9 @@ def download_parallel(
             return data
 
         try:
-            data = read_response(urls, headers, read_chunk, offset=index, timeout=90)
+            with progress_lock:
+                candidates = order_urls(urls, index, cdn_failures)
+            data = read_response(candidates, headers, read_chunk, timeout=90, on_attempt=record_cdn)
             with part.open("r+b") as handle:
                 handle.seek(start)
                 if handle.write(data) != len(data):

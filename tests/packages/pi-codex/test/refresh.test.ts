@@ -49,7 +49,7 @@ async function setup(t: TestContext) {
 	t.mock.method(globalThis, "clearInterval", () => {});
 	// Each call is one pi session; all of them share the agent directory, the clock and the backend.
 	const events = createEventBus();
-	const session = (paste?: string) => {
+	const session = () => {
 		const handlers = new Map();
 		const commands = new Map();
 		extension({
@@ -58,7 +58,7 @@ async function setup(t: TestContext) {
 			registerTool() {},
 			registerCommand: (name, command) => commands.set(name, command),
 		} as any);
-		let choices = [paste ? "Import table" : "Check balance"];
+		let choices = ["Check balance"];
 		let widget: string[] | undefined;
 		let tick: () => void;
 		const notifications: string[] = [];
@@ -75,7 +75,6 @@ async function setup(t: TestContext) {
 				assert.ok(options.includes(choice), `${choice} not in ${options}`);
 				return choice;
 			},
-			editor: async () => paste,
 			notify: (message: string, level: string) => {
 				notifications.push(message);
 				levels.push(level);
@@ -116,8 +115,8 @@ async function setup(t: TestContext) {
 			staleReads: () => staleReads,
 			shutdown,
 			choose: (...values: string[]) => { choices = values; },
-			switchModel: (id: string) => {
-				ctx.model = { ...ctx.model, id };
+			switchModel: (id: string, provider = ctx.model.provider, api = ctx.model.api) => {
+				ctx.model = { ...ctx.model, id, provider, api };
 				handlers.get("model_select")({ model: ctx.model }, ctx);
 			},
 			completions: () => commands.get("codex").getArgumentCompletions("").map((item: { value: string }) => item.value),
@@ -225,76 +224,33 @@ test("Platform login returns before the backend, ignores duplicates and can be c
 	assert.match(s.notifications.at(-1)!, /Cancelled/);
 });
 
-test("imports only the linked period, shares the timestamp, and clears on org change or query failure", async t => {
+test("disconnected sessions skip benefit queries and offer only explicit opt-in", async t => {
 	const app = await setup(t);
-	let org = "org-1";
-	let expires = "2026-11-24T12:00:47Z";
-	let failed = false;
 	let links = 0;
-	app.respond((url) => {
-		if (url.includes("/benefits/")) {
-			if (failed) return new Response("", { status: 403 });
-			return Response.json({ benefit: { currency: "USD", expires_at: expires, period_credit_amount_usd: "100" } });
-		}
-		if (url.includes("/product-account-links/")) {
-			links++;
-			return Response.json({ links: [{ source_account_id: "acct", destination_type: "api_org", state: "active", destination_account_id: org }] });
-		}
-		if (url.endsWith("/wham/usage")) return Response.json({ account_id: "acct", credits: { balance: "0" } });
+	app.respond(url => {
+		if (url.includes("/product-account-links/")) links++;
+		if (url.endsWith("/wham/usage")) return Response.json({ account_id: "acct" });
 		return Response.json({ credits: [] });
 	});
-	const paste = "Balance\tExpires\tReceived\tState\n$73.25 / $100.00\tNov 24, 2026\tOct 24, 2026\tAvailable\ntruncated";
-	const s = app.session(paste);
+	const s = app.session();
 	await s.start();
 	assert.doesNotMatch(s.widget()![0], /Credit/);
-	const menu = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options[0]);
-	const editor = t.mock.method(s.ui, "editor");
+	const menu = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => {
+		assert.deepEqual(options, ["Cancel", "Connect Chrome"]);
+		return options[0];
+	});
 	const connection = await creditConnection();
 	const refreshes = app.refreshes();
 	const notices = s.notifications.length;
 	for (let i = 0; i < 2; i++) await s.command("credits");
 	assert.equal(menu.mock.callCount(), 2);
-	assert.equal(editor.mock.callCount(), 0);
 	assert.equal(app.refreshes(), refreshes);
 	assert.equal(s.notifications.length, notices, "default must not start a Chrome check");
 	assert.deepEqual(await creditConnection(), connection);
-	await assert.rejects(readFile(join(app.dir, "codex", "api-credits.json")), { code: "ENOENT" });
-	menu.mock.restore();
-	await s.command("credits");
-	assert.equal(editor.mock.callCount(), 1);
-	assert.doesNotMatch(s.widget()![0], /Credit|73\.25/);
-	assert.match(s.notifications.at(-1)!, /API credits ≥\$73\.25 as of/);
-	const count = links;
-	const second = app.session();
-	await second.start();
-	assert.equal(links, count);
-	assert.equal(second.widget()![0], s.widget()![0]);
-	const saved = await readFile(join(app.dir, "codex", "api-credits.json"), "utf8");
-	assert.doesNotMatch(saved, /acct|org-1|test-token|Received/);
-	assert.equal(JSON.parse(saved).grants[0].issuedCents, 10000);
-	assert.equal(JSON.parse(saved).incomplete, true);
-	const switched = app.session(paste);
-	await switched.start();
-	t.mock.method(switched.ui, "editor", async () => {
-		await writeFile(join(app.dir, "auth.json"), JSON.stringify({ "openai-codex": { access: "other", accountId: "other" } }));
-		return paste.replace("73.25", "99.99");
-	});
-	await switched.command("credits");
-	assert.equal(await readFile(join(app.dir, "codex", "api-credits.json"), "utf8"), saved);
-	await writeFile(join(app.dir, "auth.json"), JSON.stringify({ "openai-codex": { access: "test-token", accountId: "acct" } }));
-	await second.command();
-	assert.equal(second.widget()![0], s.widget()![0]);
-	assert.doesNotMatch(second.notifications.at(-1)!, /credits|73\.25/i);
-	org = "org-2";
-	await second.command();
-	assert.doesNotMatch(second.widget()![0], /Credit|73\.25/);
-	org = "org-1";
-	expires = "2026-12-24T12:00:47Z";
-	await second.command();
-	assert.doesNotMatch(second.widget()![0], /Credit|73\.25/);
-	failed = true;
 	await s.command();
-	assert.doesNotMatch(s.widget()![0], /Credit|73.25|login expired/);
+	assert.equal(links, 0);
+	assert.doesNotMatch(s.widget()![0], /Credit/);
+	assert.doesNotMatch(s.notifications.at(-1)!, /API credits/i);
 });
 
 async function spentSession(t: TestContext) {
@@ -767,7 +723,7 @@ test("speed menu starts at Standard; escape and selecting the current tier leave
 	t.mock.method(s.ui, "select", async (title: string, options: string[]) => {
 		const answer = answers.shift();
 		assert.match(title, /current: Standard/);
-		assert.match(title, /all sessions.*cost more/);
+		assert.match(title, /all sessions.*Codex Fast: 2×–2\.5× included usage/);
 		assert.deepEqual(options, ["Standard", "Fast", "Ultrafast"]);
 		return answer;
 	});
@@ -779,27 +735,73 @@ test("speed menu starts at Standard; escape and selecting the current tier leave
 	assert.equal(answers.length, 0);
 });
 
-test("Enter keeps the saved speed, including during temporary Standard fallback", async t => {
+test("Enter keeps the saved speed, including during fallback and concurrent updates", async t => {
 	const app = await setup(t);
 	const s = app.session();
 	const file = join(app.dir, "codex", "settings.json");
 	await s.start();
+	// Direct switch without secondary confirmation for Fast and Ultrafast.
 	for (const [speed, tier] of [["Fast", "priority"], ["Ultrafast", "ultrafast"]]) {
-		s.choose(speed, "Confirm");
+		const select = t.mock.method(s.ui, "select", async (_title: string, _options: string[]) => speed);
 		await s.command("fast");
-		const select = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options[0]);
-		await s.command("fast");
-		assert.equal(select.mock.calls[0].arguments[1][0], speed);
-		assert.equal(select.mock.callCount(), 1);
+		assert.equal(select.mock.callCount(), 1, `${speed} switches directly without confirmation`);
+		select.mock.restore();
 		assert.equal(s.request()?.service_tier, tier);
+
+		// Reopen on the effective tier; pressing Enter or repeated Enter keeps saved preference.
+		const enter = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options[0]);
+		await s.command("fast");
+		await s.command("fast");
+		assert.equal(enter.mock.calls[0].arguments[1][0], speed);
+		assert.equal(enter.mock.calls[1].arguments[1][0], speed);
+		assert.equal(s.request()?.service_tier, tier);
+
+		// During Ultrafast → Fast fallback on gpt-6.3-astra, default is no-op; plain "Fast" is offered to save.
+		if (speed === "Ultrafast") {
+			s.switchModel("gpt-6.3-astra");
+			await s.command("fast");
+			await s.command("fast");
+			assert.deepEqual(enter.mock.calls[2].arguments[1], ["Fast (fallback; keep Ultrafast)", "Standard", "Fast", "Ultrafast (unavailable)"]);
+			assert.equal(enter.mock.calls[3].arguments[1][0], "Fast (fallback; keep Ultrafast)");
+			assert.equal(s.request()?.service_tier, "priority");
+			assert.equal(JSON.parse(await readFile(file, "utf8")).speed, "Ultrafast");
+		}
+
+		// During fallback to Standard on unknown model, default is no-op; repeated Enter preserves saved speed.
 		s.switchModel("unknown");
 		await s.command("fast");
+		await s.command("fast");
+		assert.equal(enter.mock.calls.at(-1)!.arguments[1][0], `Standard (fallback; keep ${speed})`);
+		assert.ok(enter.mock.calls.at(-1)!.arguments[1].includes("Standard"));
 		assert.equal(s.request(), undefined);
 		assert.equal(JSON.parse(await readFile(file, "utf8")).speed, speed);
+
+		// Returning to a supported model recovers automatically.
 		s.switchModel("gpt-6.2-astra");
 		assert.equal(s.request()?.service_tier, tier);
-		select.mock.restore();
+		enter.mock.restore();
 	}
+
+	// Explicitly saving the fallback speed from the local menu works without a model tool.
+	s.switchModel("gpt-6.3-astra");
+	s.choose("Fast");
+	await s.command("fast");
+	assert.equal(JSON.parse(await readFile(file, "utf8")).speed, "Fast");
+	assert.equal(s.request()?.service_tier, "priority");
+
+	// Restore Ultrafast on gpt-6.2-astra, then simulate a concurrent update while menu is open.
+	s.switchModel("gpt-6.2-astra");
+	s.choose("Ultrafast");
+	await s.command("fast");
+	const concurrent = t.mock.method(s.ui, "select", async (_title: string, options: string[]) => {
+		assert.equal(options[0], "Ultrafast");
+		await writeFile(file, JSON.stringify({ speed: "Fast" }) + "\n");
+		return options[0];
+	});
+	await s.command("fast");
+	assert.equal(JSON.parse(await readFile(file, "utf8")).speed, "Fast");
+	assert.match(s.notifications.at(-1)!, /No changes made.*saved: Fast/);
+	concurrent.mock.restore();
 });
 
 test("fast toggles the animated title and priority tier without fetching quota", async (t) => {
@@ -815,7 +817,21 @@ test("fast toggles the animated title and priority tier without fetching quota",
 	assert.ok(app.animations() > 0, "the fast title starts the animation timer");
 	assert.equal(animated.replace(/\x1b\[[0-9;]+m/g, ""), standard);
 	assert.deepEqual(s.request("openai-codex", "openai-codex-responses"), { stream: true, service_tier: "priority" });
+	// Channel-specific support: legacy API-only models are accelerated on openai API, NOT openai-codex.
+	assert.deepEqual(s.request("openai", "openai-responses", { model: "gpt-5.5" }), { model: "gpt-5.5", service_tier: "priority" });
+	assert.deepEqual(s.request("openai", "openai-responses", { model: "gpt-4.1" }), { model: "gpt-4.1", service_tier: "priority" });
+	assert.equal(s.request("openai-codex", "openai-codex-responses", { model: "gpt-5.5" }), undefined);
+	assert.equal(s.request("openai-codex", "openai-codex-responses", { model: "gpt-4.1" }), undefined);
 	assert.equal(s.request("other", "openai-responses"), undefined);
+	// Status distinguishes Codex vs API pricing ranges honestly (no unqualified "API Fast 2× Standard").
+	s.choose("Fast");
+	await s.command("fast");
+	assert.match(s.notifications.at(-1)!, /Codex Fast: 2×–2\.5× included usage/);
+	s.switchModel("gpt-5.5", "openai", "openai-responses");
+	s.choose("Fast");
+	await s.command("fast");
+	assert.match(s.notifications.at(-1)!, /API Fast: ~1\.67×–2\.5× Standard/);
+	s.switchModel("gpt-6.2-astra", "openai-codex", "openai-codex-responses");
 	s.choose("Standard");
 	await s.command("fast");
 	assert.equal(s.request("openai", "openai-responses"), undefined);
@@ -823,27 +839,76 @@ test("fast toggles the animated title and priority tier without fetching quota",
 	assert.equal(app.refreshes(), 1);
 });
 
-test("Ultrafast follows supported models, never falling back to a different paid tier", async t => {
+test("startup and cross-session fallback notify once without repeated spam", async t => {
+	const app = await setup(t);
+	const dir = join(app.dir, "codex");
+	await mkdir(dir, { recursive: true });
+	const file = join(dir, "settings.json");
+	await writeFile(file, JSON.stringify({ speed: "Ultrafast" }));
+
+	// Startup fallback without model_select event:
+	const startup = app.session();
+	startup.switchModel("gpt-6.3-astra");
+	startup.notifications.length = 0;
+	await startup.start();
+	const startupFallback = startup.notifications.filter(n => /Ultrafast unavailable.*Using Fast/.test(n));
+	assert.equal(startupFallback.length, 1);
+	assert.equal(startup.request()?.service_tier, "priority");
+	// Redundant menu open / Enter does not emit another fallback notification spam.
+	const enter = t.mock.method(startup.ui, "select", async (_title: string, options: string[]) => options[0]);
+	await startup.command("fast");
+	enter.mock.restore();
+	assert.equal(startup.notifications.filter(n => /Ultrafast unavailable.*Using Fast/.test(n)).length, 1);
+
+	// Cross-session fallback update arriving via settings.json without model_select event:
+	await writeFile(file, JSON.stringify({ speed: "Standard" }));
+	const watcher = app.session();
+	watcher.switchModel("gpt-6.3-astra");
+	await watcher.start();
+	watcher.notifications.length = 0;
+	await writeFile(file, JSON.stringify({ speed: "Ultrafast" }));
+	await t.waitFor(() => {
+		assert.equal(watcher.request()?.service_tier, "priority");
+		assert.equal(watcher.notifications.filter(n => /Ultrafast unavailable.*Using Fast/.test(n)).length, 1);
+	});
+	// Rewrite identical file: still no duplicate notice.
+	await writeFile(file, JSON.stringify({ speed: "Ultrafast" }) + "\n");
+	await new Promise(r => setTimeout(r, 80));
+	assert.equal(watcher.notifications.filter(n => /Ultrafast unavailable.*Using Fast/.test(n)).length, 1);
+});
+
+test("Ultrafast steps down Ultrafast → Fast → Standard and recovers without rewriting preference", async t => {
 	const app = await setup(t);
 	const s = app.session();
+	const file = join(app.dir, "codex", "settings.json");
 	await s.start();
 	const standard = s.widget()![0];
-	s.choose("Ultrafast", "Confirm");
+	s.choose("Ultrafast");
 	await s.command("fast");
 	assert.deepEqual(s.request(), { stream: true, service_tier: "ultrafast" });
 	assert.match(s.widget()![0], /\x1b\[38;2;[\d;]+m✦/);
 	assert.match(s.widget()![0].replace(/\x1b\[[0-9;]+m/g, ""), /^Codex✦ │/);
-	assert.equal(s.request("openai", "openai-responses", { model: "gpt-6.3-astra" }), undefined);
+	// Request targeting gpt-6.3-astra steps down to Fast (priority), never upgrades or uses ultrafast.
+	assert.deepEqual(s.request("openai", "openai-responses", { model: "gpt-6.3-astra" }), { model: "gpt-6.3-astra", service_tier: "priority" });
 	assert.equal(s.request("other", "openai-responses"), undefined);
 	assert.equal(s.request("openai", "openai-completions"), undefined);
+	// Switching to gpt-6.3-astra steps down to Fast and shows gradient Codex (without ✦).
 	s.switchModel("gpt-6.3-astra");
-	assert.equal(s.request(), undefined);
-	assert.equal(s.widget()![0], standard);
-	assert.match(s.notifications.at(-1)!, /Using Standard/);
+	assert.deepEqual(s.request(), { stream: true, service_tier: "priority" });
+	assert.match(s.widget()![0], /\x1b\[38;2;/);
+	assert.equal(s.widget()![0].replace(/\x1b\[[0-9;]+m/g, ""), standard);
+	assert.match(s.notifications.at(-1)!, /Ultrafast unavailable.*Using Fast; saved speed unchanged/);
 	s.choose("Ultrafast (unavailable)");
 	await s.command("fast");
-	assert.match(s.notifications.at(-1)!, /No changes/);
+	assert.match(s.notifications.at(-1)!, /No changes.*current: Fast \(fallback from Ultrafast\); saved: Ultrafast/);
+	assert.equal(s.request()?.service_tier, "priority");
+	assert.equal(JSON.parse(await readFile(file, "utf8")).speed, "Ultrafast");
+	// Switching to unknown steps down further to Standard and keeps preference.
+	s.switchModel("unknown");
 	assert.equal(s.request(), undefined);
+	assert.equal(s.widget()![0], standard);
+	assert.match(s.notifications.at(-1)!, /Ultrafast unavailable.*Using Standard; saved speed unchanged/);
+	assert.equal(JSON.parse(await readFile(file, "utf8")).speed, "Ultrafast");
 	for (const id of ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-astra-2026-11-01"]) {
 		s.switchModel(id);
 		assert.equal(s.request("openai", "openai-responses").service_tier, "ultrafast");
@@ -864,18 +929,18 @@ test("existing Fast users can change speed, keep the current choice, and restore
 	first.choose("Fast");
 	await first.command("fast");
 	assert.equal(first.request().service_tier, "priority");
-	first.choose("Ultrafast", "Cancel");
-	await first.command("fast");
-	assert.equal(first.request().service_tier, "priority");
-	first.choose("Ultrafast", "Confirm");
+	first.choose("Ultrafast");
 	await first.command("fast");
 	const second = app.session();
 	await second.start();
 	assert.equal(second.request().service_tier, "ultrafast");
 	second.switchModel("gpt-6.3-astra");
+	assert.equal(second.request().service_tier, "priority");
+	second.choose("Standard");
+	await second.command("fast");
+	assert.equal(second.request(), undefined);
 	second.choose("Fast");
 	await second.command("fast");
-	assert.equal(second.request().service_tier, "priority");
 	const third = app.session();
 	await third.start();
 	assert.equal(third.request("openai", "openai-responses").service_tier, "priority");
@@ -883,6 +948,7 @@ test("existing Fast users can change speed, keep the current choice, and restore
 	assert.equal(third.request(), undefined);
 	third.choose("Fast (unavailable)");
 	await third.command("fast");
+	third.switchModel("gpt-6.2-astra");
 	third.choose("Standard");
 	await third.command("fast");
 	const last = app.session();
@@ -909,13 +975,14 @@ test("open sessions follow speed changes across atomic replacements without poll
 		assert.equal(limited.request()?.service_tier, "priority");
 		assert.equal(headless.request()?.service_tier, "priority");
 	});
-	b.choose("Ultrafast", "Confirm");
+	b.choose("Ultrafast");
 	await b.command("fast");
 	await t.waitFor(() => {
 		assert.equal(a.request()?.service_tier, "ultrafast");
 		assert.match(a.widget()![0], /✦/);
-		assert.equal(limited.request(), undefined);
-		assert.equal(limited.widget()![0], standard);
+		assert.equal(limited.request()?.service_tier, "priority");
+		assert.match(limited.widget()![0], /\x1b\[38;2;/);
+		assert.equal(limited.widget()![0].replace(/\x1b\[[0-9;]+m/g, ""), standard);
 		assert.equal(headless.request()?.service_tier, "ultrafast");
 	});
 	await b.shutdown();

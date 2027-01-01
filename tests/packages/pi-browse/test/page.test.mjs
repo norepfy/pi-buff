@@ -296,8 +296,8 @@ inPage("a modal on a dense page fits in the first preview without hiding recover
   const recovery = await run("see",{limit:850,recoveryPrefix:""});
   check(!recovery.complete && recovery.text.includes("Order 0") && recovery.text.includes("… more:"));
   document.body.insertAdjacentHTML("afterbegin",'<input autocomplete="one-time-code">');
-  check((await see()).startsWith("STOP:"));
-  check((await run("click",{ref:refOf(preview.text,"Save")})).error.startsWith("STOP:"));
+  check((await see()).includes("one-time-code"));
+  check((await run("click",{ref:refOf(preview.text,"Save")})).text?.includes("Click dispatched"));
 });
 
 inPage("an input handler opening a modal cancels the synthetic follow-up change", async () => {
@@ -667,7 +667,7 @@ inPage("insert literal text in an empty editor without overwriting a draft or at
   check((await fill(refOf(await see(), "Chat"))).error && editor.innerText === "on focus");
 });
 
-inPage("wait delay reports only elapsed time and rechecks page and STOP", async () => {
+inPage("wait checks the page and reports verification UI without interrupting the delay", async () => {
   document.body.textContent = "receipt";
   const pause = () => run("wait", {value:"40", expectedUrl:location.href});
   const start = performance.now();
@@ -675,7 +675,7 @@ inPage("wait delay reports only elapsed time and rechecks page and STOP", async 
   setTimeout(() => location.hash = "changed", 5);
   check((await pause()).error?.includes("Page changed"));
   setTimeout(() => document.body.innerHTML = "<input autocomplete=one-time-code>", 5);
-  check((await pause()).error?.startsWith("STOP:"));
+  check((await pause()).text?.includes("Waited 40 ms.\nVisible: one-time-code"));
 });
 
 inPage("wait for rendered text, not hidden text or source; timeout is an error", async () => {
@@ -790,7 +790,8 @@ inPage("page scroll needs no arbitrary control; invalid refs do not fall back to
   check((await run("scroll",{value:"200",ref:"r404"})).error && scrollY===300);
   check((await run("scroll",{value:"10001"})).error && scrollY===300);
   document.body.innerHTML="<input autocomplete=one-time-code>";
-  check((await run("scroll",{value:"100"})).error.includes("STOP:") && scrollY===300);
+  const scrolled = await run("scroll",{value:"100"});
+  check(scrolled.text?.includes("100px") && scrollY===400 && scrolled.text.includes("one-time-code"));
 });
 
 inPage("scroll crosses shadow hosts inside an iframe without moving outer containers or pages", async () => {
@@ -871,7 +872,7 @@ inPage("headings and quoted alerts in error documentation do not veto a normal e
   }
 });
 
-inPage("error documentation stays interactive, but a real challenge stops input", async () => {
+inPage("verification controls are reported without blocking unrelated clicks and edits", async () => {
   document.title = "429 Too Many Requests: reference";
   document.body.innerHTML = "<h1>Access denied troubleshooting guide</h1><button>Next article</button>";
   let clicks = 0;
@@ -885,11 +886,18 @@ inPage("error documentation stays interactive, but a real challenge stops input"
     '<input name="captcha_search"><input name="recaptcha_notes"><input name="captcha">');
   check((await run("click", {ref:await next()})).text && clicks === 3, "ordinary fields or iframe blocked");
   const ref = await next();
-  document.body.insertAdjacentHTML("beforeend", '<input autocomplete="one-time-code">');
-  check((await run("click", {ref})).error?.includes("STOP:") && clicks === 3, "visible restriction ignored");
+  document.body.insertAdjacentHTML("beforeend", '<input autocomplete="one-time-code"><input aria-label="Search docs">');
+  const response = await run("click", {ref});
+  check(response.text?.includes("Visible: one-time-code") && clicks === 4, JSON.stringify(response));
+  const view = await run("see", {checkRef:ref});
+  check(!view.stopped && view.checked && !view.text.includes("STOP:"), view.text);
+  const field = refOf(view.text,"Search docs");
+  check((await run("fill",{ref:field,value:"index"})).text?.includes("verified"));
+  check(document.querySelector("[aria-label]").value === "index");
+  check(document.querySelector("[autocomplete]").value === "");
 });
 
-inPage("an embedded provider challenge stops writes without relying on its title", async () => {
+inPage("a visible verification frame is reported without blocking an unrelated button", async () => {
   document.head.insertAdjacentHTML("beforeend",
     `<meta http-equiv="Content-Security-Policy" content="frame-src 'none'">`);
   document.body.innerHTML = '<button>Next</button>';
@@ -901,10 +909,12 @@ inPage("an embedded provider challenge stops writes without relying on its title
   document.body.append(frame);
   check((await run("click", {ref})).text && clicks === 1, "invisible anchor blocked");
   frame.src = "https://www.google.com/recaptcha/api2/bframe";
-  check((await run("click", {ref})).error?.includes("STOP:") && clicks === 1, "challenge frame not recognized");
+  const view = await see();
+  check(view.includes("Visible: verification frame") && !view.includes("STOP:"), view);
+  check((await run("click", {ref})).text?.includes("Click dispatched") && clicks === 2);
 });
 
-inPage("filter a specific record, retain controls, reject recycled rows and visible challenges", async()=>{
+inPage("filter a record, reject recycled rows and report verification UI outside the filter", async()=>{
   document.body.innerHTML = '<p>Documentation: captcha, 429 too many requests</p>' +
     '<table><tr><td>Case-350</td><td>Kim</td><td><button>Edit</button></td></tr>' +
     '<tr><td>Case-35</td><td>Kim</td><td><button>Edit</button></td></tr></table>';
@@ -922,10 +932,10 @@ inPage("filter a specific record, retain controls, reject recycled rows and visi
   const next=refOf((await run("rows",{match:"Case-77"})).text,"Edit");
   const shadow=document.body.appendChild(document.createElement("div")).attachShadow({mode:"open"});
   shadow.innerHTML='<button data-sitekey="example" hidden>Verify</button>';
-  check(!(await see()).includes("STOP:"));
+  check(!(await see()).includes("Visible: data-sitekey"));
   shadow.querySelector("button").hidden=false;
-  check((await see({match:"Kim"})).includes("STOP:"));
-  check((await run("click",{ref:next})).error.includes("STOP:") && actions===1);
+  check((await see({match:"Kim"})).includes("Visible: data-sitekey"));
+  check((await run("click",{ref:next})).text?.includes("Click dispatched") && actions===2);
 });
 
 inPage("only a complete read of the original node counts; a timer and a clone do not",async()=>{
@@ -966,7 +976,7 @@ inPage("click and key dispatch preserve their receipt before the next timer task
   }
 });
 
-inPage("fill, press and click report STOP on the triggering step", async () => {
+inPage("fill, press and click report newly visible verification UI without a hard stop", async () => {
   const missed = [];
   for (const [op,event] of [["fill","input"],["press","keydown"],["click","click"]]) {
     document.body.innerHTML = '<input aria-label="Query"><p>429 Too Many Requests</p><div role="alert" hidden><input autocomplete="one-time-code"></div>';
@@ -974,7 +984,7 @@ inPage("fill, press and click report STOP on the triggering step", async () => {
     const field = document.querySelector("input");
     field.addEventListener(event, () => queueMicrotask(() => document.querySelector("div").hidden = false));
     const result = await run(op,{ref,value:op === "press" ? "Enter" : "test"});
-    if (!result.text?.includes("\nSTOP:")) missed.push([op,result]);
+    if (!result.text?.includes("\nVisible: one-time-code") || result.text.includes("STOP:")) missed.push([op,result]);
   }
   check(!missed.length, JSON.stringify(missed));
 });
@@ -1033,7 +1043,8 @@ inPage("trusted upload never follows a replacement, overwrites a selection or ac
       el.dispatchEvent(new Event("change"));
     }
     const phase=fault==="synthetic"?"confirm":"verifyUpload";
-    check((await run("upload",{...args,phase})).error, fault);
+    const result = await run("upload",{...args,phase});
+    check(fault === "challenge" ? result.text === "Ready." : result.error, fault);
     if(el.files?.length) check(await el.files[0].text()==="human");
   }
 });
@@ -1046,11 +1057,11 @@ inPage("trusted fill confirmation catches newly visible verification", async () 
   document.querySelector("input").value = args.value;
   document.querySelector("[hidden]").hidden = false;
   const result = await run("fill",{...args,phase:"confirm"});
-  check(result.text?.includes("\nSTOP:"), JSON.stringify(result));
+  check(result.text?.includes("Field value verified.\nVisible: one-time-code"), JSON.stringify(result));
   document.querySelector("input").remove();
   for (const op of ["fill","click"]) {
     const missing = await run(op,{...args,phase:"confirm"});
-    check(missing.error?.startsWith("STOP:"), JSON.stringify(missing));
+    check(/Unknown ref|not confirmed/.test(missing.error), JSON.stringify(missing));
   }
 });
 
@@ -1095,8 +1106,9 @@ inPage("a replaced page button can report a changed page marker but cannot hand 
     if (fault === "changed again") nav.firstElementChild.outerHTML = current(3);
     const rows = await run("rows",{checkRef:fault === "other ref" ? "r0" : ref, session:fault === "other session" ? "B" : "A",
       match:fault === "other table" ? "outside" : "private cell",limit:fault === "truncated" ? 3 : 100});
-    if (fault === "ok") {
-      check(rows.checked && result.text === "Page marker: 1 → 2.",JSON.stringify({result,rows}));
+    if (fault === "ok" || fault === "challenge") {
+      check(rows.checked && result.text.startsWith("Page marker: 1 → 2."),JSON.stringify({result,rows}));
+      if (fault === "challenge") check(rows.text.includes("Visible: one-time-code"));
       check((await run("click",{ref})).error && clicks===1);
       check(refOf(await see({match:"Next"}),"Next") !== ref);
       nav.querySelector("button:last-of-type").replaceWith(original);

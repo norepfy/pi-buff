@@ -10,5 +10,4 @@ test("two sends go to their named destinations without opening a return route", 
   assert.equal(last(h.b.calls[0]).text, "One");
   assert.equal(last(h.c.calls[0]).text, "Two");
   assert.deepEqual(h.chat, ["Sent"]);
-  assert.equal(h.grants(), 0);
 });

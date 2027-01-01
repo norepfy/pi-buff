@@ -1,6 +1,6 @@
 ---
 name: transcribe
-description: Transcribe local audio or video with Doubao IME cloud ASR. Requires consent to upload audio.
+description: Transcribe local audio or video by uploading extracted audio to Doubao IME cloud ASR.
 ---
 
-See `scripts/transcribe --help`. Confirm consent for this file before uploading to Doubao. Rerun with the same checkpoint to resume. Use `--from-scratch` only if authorized to discard progress, upload again and replace the transcript.
+See `scripts/transcribe --help`. Extracted audio is uploaded to Doubao IME cloud. Rerun with the same checkpoint to resume. `--from-scratch` discards prior progress, re-uploads audio, and overwrites the transcript on success.

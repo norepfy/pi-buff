@@ -35,7 +35,7 @@ async function setup(t, script, responses) {
   });
   const userId = "ou_test", chatId = "oc_test";
   const config = { version: 2, locale: "en", brand: "feishu", appId: "cli_test", appSecret: "stub",
-    adminId: "ou_admin", allowlist: [userId], groups: [], pushTarget: null, commands: {} };
+    adminId: "ou_admin", allowlist: [userId], groups: [], commands: {} };
   await writePrivateJson(join(root, "config.json"), config);
   const chat = [], attempts = [];
   const transport = { async start() {}, async stop() {},
@@ -96,7 +96,7 @@ test("recall while the model is working keeps both neighboring inputs; /help and
     const middle = message("withdrawn");
     await bot.receive(middle);
     await bot.receive(message("next task"));
-    // Give an eager handoff time to reach Pi's follow-up queue before recall.
+    // Allow the steer to reach the worker before recall.
     await Promise.race([bot.drain(), delay(200)]);
     await bot.receive(message("/help"));
     await bot.receive(message("/thinking"));

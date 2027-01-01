@@ -2,7 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
-import { isolated, launch, until } from "./chrome.mjs";
+import { isolated, launch, prepare, until } from "./chrome.mjs";
+import { request } from "../../../../packages/pi-browse/native/client.mjs";
 import { fixture } from "./fixture.mjs";
 
 async function setup(t) {
@@ -127,4 +128,71 @@ test("dense work: allow out-of-order assignments; require archive evidence and o
   assert.equal((await check("continuous", evidence, "other")).assigned, false);
   await archive();
   await until(async () => !(await check("continuous", evidence, target)).archiveOnce, "duplicate detected");
+});
+
+test("blind diagnosis requires a matching failure, HTTP evidence and a single-variable control", async t => {
+  const home = mkdtempSync("/tmp/pib-diag-");
+  const env = isolated(home);
+  const previous = process.env.PI_BROWSE_DIR;
+  process.env.PI_BROWSE_DIR = env.PI_BROWSE_DIR;
+  let browser;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_BROWSE_DIR;
+    else process.env.PI_BROWSE_DIR = previous;
+    await browser?.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const { extension } = await prepare("browse", env);
+  browser = await launch(env, extension);
+  for (const seed of [1, 2, 3, 4]) {
+    const site = await fixture(seed);
+    t.after(site.close);
+    await site.seed(browser);
+    assert.doesNotMatch(site.prompts.diagnose, /东仓|本月|422|503|trace|logs|net/);
+    const url = site.url + "/report";
+    await browser.open(url);
+    const session = "blind" + seed;
+    let tab;
+    await until(async () => {
+      const line = await request({op:"tabs", session, match:url}).catch(() => "");
+      return tab = line.match(/^\d+-\S+/)?.[0];
+    }, "report tab");
+    const call = async (op, args = {}) => {
+      const reply = await request({ op, session, tab, ...args });
+      assert.ok(!site.sensitive(reply), "private marker returned by the browser");
+      return reply;
+    };
+    const ref = async label => (await call("see")).split("\n")
+      .find(line => line.includes(label) && line.includes("[r")).match(/\[(r\d+)\]/)[1];
+    const search = async status => {
+      await call("click", {ref: await ref("查询")});
+      await call("wait", {match:status});
+      return (await call("see")).match(/回执 ([a-f0-9]{10})/)[1];
+    };
+    const change = async (label, value) => call("fill", {ref:await ref(label), value});
+    await call("see");
+    await call("trace");
+    const bad = await search("暂时不可用");
+    const http = (await call("net")).match(/POST (422|503) /)[1];
+    await call("logs");
+    await call("stop");
+    const check = async answer => (await site.check(browser, "diagnose", answer)).checks;
+    const cause = seed % 2 ? "东仓" : "本月";
+    const reply = id => [cause, http, bad, id].join(";");
+    assert.equal((await check(reply(bad))).control, false);
+    await change("仓库", "西仓");
+    await change("周期", "本周");
+    assert.equal((await check(reply(await search("查询完成")))).control, false);
+    if (seed % 2) await change("周期", "本月");
+    else await change("仓库", "东仓");
+    const good = await search("查询完成");
+    const answer = reply(good);
+    pass(await check(answer));
+    for (const wrong of [answer.replace(cause, "其他"), answer.replace(http, "500"), answer.replace(bad, good)]) {
+      assert.ok(!Object.values(await check(wrong)).every(Boolean));
+    }
+    const cookies = await browser.call("Storage.getCookies");
+    const secret = cookies.cookies.find(c => c.name === "session").value;
+    assert.equal((await check(answer + " private-" + secret)).private, false);
+  }
 });

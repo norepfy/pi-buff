@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { startPi } from './pi.mjs';
 
-function fakePi(t, timeout = 2) {
+function fakePi(t, timeout = 2, sensitive) {
   const dir = mkdtempSync(tmpdir() + '/pi-rpc-');
   t.after(() => {
     if (existsSync(dir + '/pid')) process.kill(Number(readFileSync(dir + '/pid')));
@@ -26,6 +26,10 @@ lines.on('line', line => {
     send({ type: 'agent_settled', aborted: true });
     return;
   }
+  if (message === 'private') {
+    send({ type: 'tool_execution_end', result: { content: [{type:'text', text:'private-marker'}] } });
+    return;
+  }
   if (message === 'empty') process.exit(0);
   if (message !== 'final') turn('toolUse');
   if (message === 'leak') {
@@ -39,7 +43,7 @@ lines.on('line', line => {
 });
 `, { mode: 0o700 });
   const pi = startPi({ HOME: dir, PATH: dir, PI_CODING_AGENT_DIR: dir }, 'fake', {
-    smoke: true, model: 'fake', thinking: 'off', timeout,
+    smoke: true, model: 'fake', thinking: 'off', timeout, sensitive,
   });
   return { pi, dir };
 }
@@ -65,6 +69,15 @@ test('timeout releases inherited stdout after Pi exits', { timeout: 8500 }, asyn
   assert.equal(row.failure, 'timeout');
   assert.equal(row.tokens, 5);
   assert.equal(row.complete, false);
+});
+
+test('diagnosis stops on private evidence even before a final reply', async t => {
+  const { pi } = fakePi(t, 2, text => text.includes('private-marker'));
+  t.after(() => pi.close());
+  const row = await pi.prompt('private');
+  assert.equal(row.failure, 'private data');
+  assert.equal(row.complete, false);
+  assert.ok(!JSON.stringify(row).includes('private-marker'));
 });
 
 test('missing usage is not zero', async t => {

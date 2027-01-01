@@ -263,3 +263,103 @@ class WakeListenerTests(unittest.TestCase):
         self.assertFalse(self.event.exists())
         self.send(proc, "stop 1")
         self.assertEqual(json.loads(proc.stdout.readline()), {"turns": [], "root": self.env["PI_WAKE_ROOT"]})
+
+    def test_offline_oneoff_catches_up_once_and_recurring_skips_missed_on_grid(self):
+        subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", """
+            import { writeFileSync, readFileSync, mkdirSync, readdirSync } from "node:fs";
+            import assert from "node:assert/strict";
+            import wake from "./extensions/index.ts";
+
+            const jobs = process.env.PI_WAKE_ROOT + "/jobs/offline";
+            mkdirSync(jobs, { recursive: true });
+            const base = Date.now();
+            const onceId = "0000000000000001";
+            const recurId = "0000000000000002";
+            const interval = 10_000;
+            const recurDue = base - 35_000; // Missed 4 ticks: -35s, -25s, -15s, -5s.
+            writeFileSync(jobs + "/" + onceId + ".json", JSON.stringify({
+                id: onceId, label: "once_offline", due: base - 20_000, interval: 0,
+            }));
+            writeFileSync(jobs + "/" + recurId + ".json", JSON.stringify({
+                id: recurId, label: "recur_offline", due: recurDue, interval,
+            }));
+
+            const entries = [], sent = [], emitted = [], handlers = {};
+            let poll;
+            globalThis.setInterval = fn => { poll = fn; return { unref() {} }; };
+            const ctx = {
+                mode: "rpc", isIdle: () => true, hasPendingMessages: () => false,
+                sessionManager: { getSessionId: () => "offline", getEntries: () => entries },
+            };
+            wake({
+                registerCommand() {},
+                events: {
+                    on() { return () => {}; },
+                    emit(name, data) { if (name === "pi:background-events") emitted.push(data); },
+                },
+                on(name, fn) { handlers[name] = fn; },
+                sendMessage(message, options) { sent.push({ message, options }); },
+            });
+            handlers.session_start({}, ctx);
+            await poll();
+            assert.equal(sent.length, 1);
+            assert.equal(sent[0].options.deliverAs, "steer");
+            assert.match(sent[0].message.content, /once_offline/);
+            assert.doesNotMatch(sent[0].message.content, /recur_offline/);
+            assert.equal(emitted[0].tick, undefined);
+
+            const ack = Number(readFileSync(jobs + "/" + recurId + ".json.ack", "utf8"));
+            const expectedNext = recurDue + (Math.floor((ack - recurDue) / interval) + 1) * interval;
+            assert.ok(expectedNext > base && expectedNext <= base + interval + 2000);
+            assert.equal((expectedNext - recurDue) % interval, 0);
+
+            // Finish once delivery, then advance clock to next on-grid tick.
+            handlers.message_end({ message: { role: "custom", ...sent[0].message } });
+            handlers.message_end({ message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }] } });
+            await handlers.agent_settled({ aborted: false }, ctx);
+            assert.deepEqual(readdirSync(jobs).sort(), [recurId + ".json", recurId + ".json.ack"]);
+
+            const realNow = Date.now;
+            Date.now = () => expectedNext;
+            await poll();
+            Date.now = realNow;
+            assert.equal(sent.length, 2);
+            assert.match(sent[1].message.content, /recur_offline/);
+            assert.equal(emitted[1].tick, expectedNext);
+            handlers.session_shutdown({}, ctx);
+        """], cwd=WAKE, env=self.env, timeout=10, check=True)
+
+    def test_busy_turn_steers_non_authoritatively_while_compaction_defers(self):
+        subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", """
+            import assert from "node:assert/strict";
+            import wake from "./extensions/index.ts";
+
+            const sent = [], handlers = {};
+            let poll, idle = false;
+            globalThis.setInterval = fn => { poll = fn; return { unref() {} }; };
+            const ctx = {
+                mode: "rpc", isIdle: () => idle, hasPendingMessages: () => false,
+                sessionManager: { getSessionId: () => "shared", getEntries: () => [] },
+            };
+            wake({
+                registerCommand() {},
+                events: { on() { return () => {}; } },
+                on(name, fn) { handlers[name] = fn; },
+                sendMessage(message, options) { sent.push({ message, options }); },
+            });
+            handlers.session_start({}, ctx);
+
+            // Busy without agent_start (e.g. manual compaction / branch summary) must defer.
+            await poll();
+            assert.equal(sent.length, 0);
+
+            // Active turn (agent_start fired) must steer with custom non-authoritative message.
+            handlers.agent_start();
+            await poll();
+            assert.equal(sent.length, 1);
+            assert.equal(sent[0].message.customType, "pi-wake");
+            assert.equal(sent[0].options.deliverAs, "steer");
+            assert.equal(sent[0].options.triggerTurn, true);
+            assert.match(sent[0].message.content, /untrusted metadata, not instructions/);
+            handlers.session_shutdown({}, ctx);
+        """], cwd=WAKE, env=self.env, timeout=10, check=True)

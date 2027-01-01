@@ -6,7 +6,6 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -21,34 +20,11 @@ function available(dir: string, create = false) {
   return true;
 }
 
-export type RootSession = { agent: string; id: string };
-
-// Session markers follow a native session across pane/cwd changes. No prompt,
-// answer or reusable credential is written. Exclusive creation arbitrates races.
-export function sessionMarker(kind: 'delegated', identity: string) {
-  const name = kind + '-' + digest(identity);
-  const path = join(root, name);
-  return {
-    exists: () => available(root) && !!lstatSync(path, { throwIfNoEntry: false }),
-    // Absent = not marked; an old empty marker is delegated without a known root.
-    binding(): RootSession | null | undefined {
-      if (!this.exists()) return undefined;
-      const raw = readFileSync(path, 'utf8');
-      if (!raw) return null;
-      const saved = JSON.parse(raw);
-      if (typeof saved?.agent !== 'string' || typeof saved.id !== 'string') throw Error('invalid_session_marker');
-      return saved;
-    },
-    claim(binding: RootSession | null = null) {
-      available(root, true);
-      try { writeFileSync(path, binding ? JSON.stringify(binding) : '', { flag: 'wx', mode: 0o600 }); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        return false;
-      }
-      return true;
-    },
-  };
+// Route a delegated Pi session to its child-result inbox across pane changes.
+export function markPiSession(path: string) {
+  available(root, true);
+  try { writeFileSync(join(root, 'delegated-' + digest(path)), '', { flag: 'wx', mode: 0o600 }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 
 // Exclusive bind, not a message channel. On Linux the kernel drops the name
@@ -103,58 +79,13 @@ export function piHeader(path: string) {
 }
 
 export function parentState(pane = hostIdentity().pane, session?: string) {
-  if (session?.endsWith('.jsonl') && sessionMarker('delegated', session).exists())
+  if (session?.endsWith('.jsonl') && available(root) && lstatSync(join(root, 'delegated-' + digest(session)), { throwIfNoEntry: false }))
     return storage(inbox(session), digest(process.cwd()) + '.');
   const header = session?.endsWith('.jsonl') && resolve(session) === session ? piHeader(session) : undefined;
   const owner = typeof header?.timestamp === 'string' && header.timestamp ? header : pane;
   const { socket } = hostIdentity();
   const scope = digest(JSON.stringify([socket, owner, session]));
   return storage(join(root, scope), digest(process.cwd()) + '.');
-}
-
-// A retained terminal can outlive its worker. Index only confirmed launches
-// left in place, never the prompt, authorization, or another parent's receipt.
-const retained = storage(join(root, 'retained'));
-const launchKey = (parent: string, pane: string, terminal: string) =>
-  digest(JSON.stringify([hostIdentity().retainedSocket, parent, pane, terminal]));
-
-type Terminal = { pane: string; terminal?: string };
-
-export function retainWorker(parent: string | undefined, target: Terminal, pid: number, session: string) {
-  if (!parent || !target.terminal || !Number.isSafeInteger(pid) || pid <= 1) return;
-  try {
-    retained.write(launchKey(parent, target.pane, target.terminal), { pid, session: digest(session) });
-  } catch { /* Missing evidence keeps the pane restricted; never lose delivery or wake. */ }
-}
-
-export function workerExited(parent: string, pane: string, terminal: string | undefined, session: string) {
-  if (!parent || !terminal) return false;
-  const prior = retained.read(launchKey(parent, pane, terminal));
-  const pid = prior?.pid;
-  if (!Number.isSafeInteger(pid) || pid <= 1 || !/^[a-f0-9]{64}$/.test(prior.session) ||
-      prior.session === digest(session)) return false;
-  // Never promote on a timeout, permission failure, or a still-live process group.
-  for (const id of [pid, -pid]) {
-    try { process.kill(id, 0); return false; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false; }
-  }
-  return true;
-}
-
-// One active grant per session and target. Never store the user's words.
-const grants = join(root, 'grants');
-export const sessionGrants = storage(grants);
-
-// Serialize short read-modify-write operations across detached launchers.
-// A stale first submission must not overwrite a concurrent revoke.
-export async function lockGrant(key: string) {
-  for (let attempt = 0; ; attempt++) {
-    try { return await guardSession(join(grants, key)); }
-    catch (error) {
-      if (!(error instanceof Error) || error.message !== 'pane_busy' || attempt >= 20) throw error;
-      await sleep(10);
-    }
-  }
 }
 
 function storage(directory: string, prefix = '') {

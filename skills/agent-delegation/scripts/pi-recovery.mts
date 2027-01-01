@@ -1,6 +1,6 @@
 // Before submission, register the turn under the original parent. A detached
 // finalizer replaces the pending pointer; store launch options, never the task or reply.
-import { cancelTimeoutMs, digest, parentState, retainWorker } from './state.mts';
+import { cancelTimeoutMs, digest, parentState } from './state.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
 import { foregroundMs } from './policy.mts';
@@ -36,8 +36,6 @@ function alive(pid: number) {
 
 export function remember(pointer: Pointer) {
   const key = digest(pointer.receipt);
-  if (!pointer.cancelled && (pointer.cleanup === 'kept' || pointer.cleanup === 'unconfirmed'))
-    retainWorker(hostIdentity().pane, pointer.pi, pointer.pi.pid, pointer.path);
   state.write(key, pointer);
   if (pointer.cancelled) state.archive(key);
   else if (pointer.cleanup !== 'pending') archiveDelivered(key);

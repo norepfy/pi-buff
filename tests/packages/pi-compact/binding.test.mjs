@@ -6,14 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, DEFAULT_COMPACTION_SETTINGS } from "@earendil-works/pi-coding-agent";
 import compact from "../../../packages/pi-compact/extensions/index.ts";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 
 const text = text => ({type:"text", text});
 const call = (id, command) => ({type:"toolCall", id, name:"bash", arguments:{command}});
 const send = (sm,...content) => sm.appendMessage({role:"assistant", stopReason:"toolUse",content});
 const result = (sm, id, body, toolName="bash") => sm.appendMessage({role:"toolResult",toolCallId:id,
   toolName, isError:false, content:[text(body)]});
-const render = (sm,focus="") => checkpoint(sm.getBranch(), sm.getBranch().length, 11000, focus);
+const render = sm => handoff(sm.getBranch(), sm.getBranch().length, 11000).summary;
 const records = summary => summary.split(/\n(?=\[)/);
 const record = (summary,id) => records(summary).find(s=>s.startsWith("["+id+" ")) ?? "";
 
@@ -119,17 +119,15 @@ test("a one-time action paired with a terse result survives more than 64 unrelat
       send(sm,call("r"+i,"read R-420 log"+i));
       result(sm,"r"+i,"log "+String.fromCodePoint(20000+i)+" completed");
     }
-    for (const focus of ["","log"]) {
-      const summary=render(sm,focus);
-      const line=record(summary,receipt);
-      assert.ok(line.includes("refund R-42") && line.includes(body),count+":"+line);
-      assert.ok(summary.includes("仅一次") && summary.length<=11000);
-      assert.match(summary,/omitted tool results: [1-9]/);
-    }
+    const summary=render(sm);
+    const line=record(summary,receipt);
+    assert.ok(line.includes("refund R-42") && line.includes(body),count+":"+line);
+    assert.ok(summary.includes("仅一次") && summary.length<=11000);
+    assert.match(summary,/omitted tool results: [1-9]/);
   }
 });
 
-test("the omitted result count is exact even if a focus excerpt duplicates one receipt",()=>{
+test("the omitted result count is exact across budgets",()=>{
   const sm=SessionManager.inMemory();
   const ids=[];
   for(let i=0;i<80;i++) {
@@ -137,8 +135,8 @@ test("the omitted result count is exact even if a focus excerpt duplicates one r
     ids.push(result(sm,"x"+i,"data ".repeat(200)+"middle-"+i+"..."+"x".repeat(500)));
   }
   const branch=sm.getBranch();
-  for(const size of [220,640,1500,11000]) for(const focus of ["","middle-79...","middle-3..."]){
-    const summary=checkpoint(branch,branch.length,size,focus);
+  for(const size of [220,640,1500,11000]){
+    const summary=handoff(branch,branch.length,size).summary;
     const missed=ids.filter(id=>!record(summary,id)).length;
     assert.ok(summary.includes("omitted tool results: "+missed+";"),size+":"+missed);
     assert.ok(summary.length<=size);
@@ -206,7 +204,7 @@ test("partial parallel batch: missing and hidden outcomes remain unknown; overfl
     assert.equal(entry.includes("status=unknown"),id!=="paid",entry);
   }
   assert.match(summary,/processing/);
-  const overflow=checkpoint(sm.getBranch(),sm.getBranch().length,220);
+  const overflow=handoff(sm.getBranch(),sm.getBranch().length,220).summary;
   assert.match(overflow,/omitted unresolved calls: 2/);
   assert.ok(overflow.length<=220);
 });
@@ -244,7 +242,7 @@ test("parallel results use matching call IDs, not position; edited and ambiguous
     assert.ok(line.includes(command)&&line.includes(receipt)&&!line.includes(other),line);
   }
   sm.appendContextEdit(owner,null);
-  assert.doesNotMatch(render(sm,"refund"),/refund R-/);
+  assert.doesNotMatch(render(sm),/refund R-/);
   assert.match(record(render(sm),p),/action=unknown/);
   send(sm,call("p","never bind this"),call("p","different"));
   const duplicate=result(sm,"p","OK");
@@ -280,17 +278,15 @@ test("a hidden duplicate or an intervening branch summary invalidates the associ
   }
 });
 
-test("long commands keep their lookup ID, not executable fragments, including keyword focus",()=>{
+test("long commands keep their lookup ID, not executable fragments",()=>{
   const sm=SessionManager.inMemory();
   const owner=send(sm,call("job","send --target old "+"x".repeat(1500)+" --dry-run"));
   const id=result(sm,"job","Recorded RC-834");
-  for(const focus of ["","RC-834"]){
-    const line=record(render(sm,focus),id);
-    assert.ok(line.includes("action="+owner+" …") && line.includes("RC-834"),line);
-    assert.doesNotMatch(line,/send --target/);
-  }
+  const line=record(render(sm),id);
+  assert.ok(line.includes("action="+owner+" …") && line.includes("RC-834"),line);
+  assert.doesNotMatch(line,/send --target/);
   sm.appendContextEdit(id,{content:"updated RC-329"});
-  const updated=record(render(sm,"RC-329"),id);
+  const updated=record(render(sm),id);
   assert.match(updated,/action=unknown/);
   assert.doesNotMatch(updated,/RC-834/);
 });

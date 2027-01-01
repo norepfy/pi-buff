@@ -1,9 +1,12 @@
 import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import type { HostAdapter } from './host.mts';
 import { digest, piHeader } from './state.mts';
 import { piSize } from './pi-reply.mts';
 import type { PiTerminal } from './pi-task.mts';
+import { resourceHelp } from './policy.mts';
 
 const exec = promisify(execFile);
 const env = process.env;
@@ -53,6 +56,7 @@ export async function ternParent() {
 }
 
 export const ternTerminal: PiTerminal = {
+  closeMode: 'exit',
   async inUse(path, id) {
     return (await sessions()).some(s => s.tabs.some(t =>
       t.blocks.some(b => b.exited === null && (b.command?.includes(path) || b.command?.includes(id)))));
@@ -60,6 +64,7 @@ export const ternTerminal: PiTerminal = {
   async open(session, title, name, id, socket, envArgs, cwd) {
     const { tab, block } = await tern('new', 'tab', session, '--cwd', cwd, '--', 'exec', 'env',
       ...['HOME', 'PATH', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'].flatMap(k => env[k] ? [k + '=' + env[k]] : []),
+      'PI_DELEGATION_PANE_ENV=TERN_PANE',
       ...envArgs);
     check(Number.isSafeInteger(tab) && Number.isSafeInteger(block) && String(block) !== env.TERN_PANE, 'invalid_tab');
     return { tab, pane: String(block), id, socket, name, pid: 0 };
@@ -75,8 +80,33 @@ export const ternTerminal: PiTerminal = {
     check(foreground?.name === 'pi' && foreground.pid > 0, 'foreground_unconfirmed');
     return foreground.pid;
   },
+  async awaitExit(target) {
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      try {
+        const status = await this.inspect(target);
+        if (typeof status !== 'number') return status;
+      } catch (error) {
+        // Tern can lose the foreground PID before it reports the block exited.
+        // Retry only the observation; this is not permission to close.
+        if (!(error instanceof Error && error.message === 'foreground_unconfirmed')) throw error;
+      }
+    }
+    throw Error('close_unconfirmed');
+  },
   async close(pane) {
     await tern('close', pane);
     check(!await locate(pane), 'close_unconfirmed');
   },
+};
+
+export const ternHost: HostAdapter = {
+  name: 'tern',
+  reference: 'references/tern.md',
+  supportedTargets: new Set(['pi']),
+  parent: ternParent,
+  readPane: ternParent,
+  terminal: ternTerminal,
+  resources,
+  help: () => resourceHelp(false) + '\nTern: Pi → Pi. For other workflows: tern COMMAND --help.',
 };

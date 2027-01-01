@@ -46,7 +46,7 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 
 - **路径：** 技能 → `.agents/skills/` 或 `~/.agents/skills/`；提示词与扩展 → `.pi/` 或 `~/.pi/agent/`（可用 `PI_CODING_AGENT_DIR` 覆盖）。
 - **常用：** `npx pibuff --help` · `npx pibuff@latest check` · `npx pibuff@latest update`
-- **交互模式：** 安装和卸载确认默认选「否」。`update` 默认勾选待更新的技能和扩展，不勾选提示词（除非指定 `--prompt`）。按空格调整选择，按 Enter 直接更新勾选项。
+- **交互模式：** 管理模式会预选当前范围已安装项，支持全部取消；执行前列出增删内容和对应路径，确认后操作（默认选「否」）。`update` 默认勾选待更新的技能和扩展（提示词仅在显式勾选或传 `--prompt` 时覆盖）；按空格调整、按 Enter 直接应用，取消勾选仅跳过不卸载。
 - **无交互终端：** `update` 需加 `-y`；安装另需 `-p`/`--project` 或 `-g`/`--global`、`-y` 和资源参数。
 - **范围与更新：** `check` 只读。`update` 先检查，默认只列有更新或中断的资源。两者默认扫描 Project 与 Global，可用 `-p`/`-g` 或参数缩小范围。
 - **固定 CLI vs 上游：** 连 `--help` 都会通过 Git 刷新目录。固定 `pibuff` 只锁 CLI，不锁资源。刷新失败时会提示并使用已验证的本地缓存，跳过提示词更新；没有可用缓存则报错。
@@ -123,11 +123,12 @@ npx pibuff --skill bitter-lesson agent-delegation agent-link \
 <details>
 <summary>受管会话入口：<code>pi:session-entry</code></summary>
 
-`pi-lark` 在获授权的私聊和群聊中提供此事件。个人授权和整群授权均有效，只有管理员可更改授权或项目推送目标。`pi-peer` 可以使用遵守同一约定的其他可信入口。本机互发消息和机器人正常回复各自独立。
+`pi-lark` 在获授权的私聊和群聊中提供此事件。个人授权和整群授权均有效，只有管理员可更改授权。`pi-peer` 可以使用遵守同一约定的其他可信入口。本机互发消息和机器人正常回复各自独立。
 
 - **绑定。** 宿主启动 Pi 前设置 `PI_SESSION_ENTRY=managed`。提供方在每次 `session_start` 时调用 `pi.events.emit("pi:session-entry", { ctx, current })`。使用方按 `ctx.sessionManager` 匹配，不要求加载顺序。受管会话（包括受委派的 Pi 子会话）没有匹配入口时不能使用 Peer，不回退到本机权限。
 - **可选动作。** `await current().command(name, input?, signal?)` 在当前会话中调用扩展工具，不依赖斜杠命令。提供方用 `offer(handler, { model: true })` 明确接入，校验 `input` 并返回实际结果；调用方不提供身份、绑定、审批或可执行文件。受管会话无本机回退。
 - **核验权限。** 异步操作前调用 `current()`，没有当前请求时抛错。返回对象提供取消信号 `signal`。在该对象上调用 `await authorize(signal?)` 复核权限，不弹确认框。拒绝、取消或请求变化后不得执行。
+- **后台关联。** 处理单一来源的来信时，Wake 通过 `pi:background-launch` 提供 `{ ctx }`。若接收方设置 `register(id, launch, pending?)`，Wake 为本次 Bash 调用提供私有目录 `PI_WAKE_LAUNCH`。可信启动程序在其中以新任务 ID 创建空文件，并把目录末段作为 `launch` 写入事件。可用 `pending()` 释放已取消的回信。不解析标准输出。这是同账号工具的关联方式，不能隔离恶意 Shell 代码。通知入队前发布 `pi:background-events`，参数为 `{ ctx, details, ids, launch, tick? }`，匹配当前会话、消息原始 `details` 对象、任务 ID 和启动回执。只有周期定时器提供 `tick`（计划到期的 Unix 毫秒数）；仅在 `pending()` 仍为真时按递增顺序每期接受一次。为隔离不同回信，可先发布 `pi:background-batch`，参数为 `{ ctx, ids, isolate: new Set() }`，将被加入集合的任务逐条入队。通知本身不赋予权限。不得从事件正文推断任务或从历史恢复授权。
 
 </details>
 

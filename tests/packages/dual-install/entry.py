@@ -121,7 +121,7 @@ class Check(unittest.TestCase):
             self.assertEqual(len(self.requests), before + 2)
             receipt = str(self.requests[-1]["messages"][-1]["content"])
             self.assertNotRegex(receipt, r"(?i)already open|unavailable|error|failed")
-            self.assertRegex(receipt, r"\(you\)|No online peers")
+            self.assertRegex(receipt, r"#[a-f0-9]{8} \*")
             print(sdk, source, scope, mode, phase, "PASS", flush=True)
 
         a = tui.Terminal(self, "work", *args, installed=True)

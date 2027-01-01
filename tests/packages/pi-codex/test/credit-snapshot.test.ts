@@ -1,32 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { creditKey, decodeCredits } from "../../../../packages/pi-codex/src/credits.ts";
+import { creditReport } from "../../../../packages/pi-codex/src/report.ts";
 import { apiSegment } from "../../../../packages/pi-codex/src/quota.ts";
-
-test("saved grants are bound to account, organization and period", async () => {
-	const key = creditKey("acct", benefit);
-	const json = JSON.stringify({ key, manual: true, checkedAt: Date.now(), grants: [{ cents: 5670, issuedCents: 10000, expiresAt: benefit.expiresAt }] });
-	assert.equal(decodeCredits("acct", benefit, json).snapshot?.grants[0].cents, 5670);
-	assert.equal(decodeCredits("other", benefit, json).snapshot, undefined);
-	assert.equal(decodeCredits("acct", { ...benefit, org: "org-other" }, json).snapshot, undefined);
-	assert.equal(decodeCredits("acct", { ...benefit, expiresAt: benefit.expiresAt + 1 }, json).snapshot, undefined);
-	assert.equal(decodeCredits("acct", benefit, json.replace("5670", "10001")).snapshot, undefined);
-	assert.equal(decodeCredits("acct", benefit, json).stale, false);
-	assert.equal(decodeCredits("acct", benefit, json.replace('"manual":true,', '')).snapshot, undefined);
-	assert.equal(decodeCredits("acct", benefit, json.replace('"issuedCents":10000,', '')).snapshot, undefined);
-	const expired = JSON.stringify({ ...JSON.parse(json), checkedAt: Date.now() - 301000 });
-	assert.equal(decodeCredits("acct", benefit, expired).stale, true);
-});
 
 const benefit = { org: "org-ok", expiresAt: Date.now() + 86400000 };
 
-test("partial imports retain their uncertainty after reload", () => {
-	const stored = {
-		key: creditKey("acct", benefit), manual: true, checkedAt: Date.now(), incomplete: true,
-		grants: [{ cents: 5000, issuedCents: 10000, expiresAt: benefit.expiresAt }],
-	};
-	const view = decodeCredits("acct", benefit, JSON.stringify(stored));
-	assert.match(apiSegment(view, Date.now()).plain, /≥\$50/);
+test("a snapshot without a verified source is not a balance", () => {
+	const snapshot = { checkedAt: Date.now(), grants: [{ cents: 5000, issuedCents: 10000, expiresAt: benefit.expiresAt }] };
+	assert.match(creditReport({ apiCredits: { ...benefit, snapshot } }), /unknown/);
+	assert.match(creditReport({ apiCredits: { ...benefit, verified: true, snapshot } }), /\$50\.00.*OpenAI Credit Grants/);
 });
 
 test("failed verification never presents an old balance as current, including on narrow screens", () => {

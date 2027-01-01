@@ -63,6 +63,10 @@ test('turn delivery and safe cleanup have different acceptance criteria', async 
   assert.equal(await failedTurnEnd(path, anchor, true), size);
   turn(user, { ...assistant, stopReason: 'aborted' }, adjust, final);
   assert.equal(await reply(), 'updated');
+  const event = { type: 'custom_message', customType: 'peer', content: 'amend', display: true };
+  const updated = turn(user, stop, event, final);
+  // Extension context is not interactive input or proof of a dispatcher steer.
+  assert.deepEqual(await piReply(path, anchor, 'p/m'), { text: 'updated', inputs: [], end: updated });
   turn(user, stop, adjust, second);
   await assert.rejects(reply(), /pi_turn_unconfirmed/); // no stale provisional reply
   turn(user, adjust, { ...stop, model: 'other' });
@@ -88,6 +92,8 @@ test('turn delivery and safe cleanup have different acceptance criteria', async 
     [user, error, stop], [user, error, { ...retry, targetId: '0' }, stop],
     [user, { ...assistant, stopReason: 'aborted' }, stop], [user, { ...stop, model: 'other' }],
     [user, { role: 'system', content: 'unknown instruction' }, stop],
+    [event, stop], [user, stop, event], [user, event, { ...stop, model: 'other' }],
+    [user, event, { type: 'message', message: stop, parentId: '0' }],
   ]) {
     const end = turn(...records);
     await assert.rejects(reply(), /pi_turn_unconfirmed/);

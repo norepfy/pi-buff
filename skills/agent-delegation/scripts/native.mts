@@ -1,4 +1,4 @@
-// The detached owner survives the submitter. Only Herdr starts the actual
+// The detached owner survives the submitter. Only the host adapter starts the
 // interactive agent. Terminal text is never evidence of a reply or a session.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -7,10 +7,10 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { cancelTimeoutMs, digest, guardSession, parentState, retainWorker, sessionMarker } from './state.mts';
+import { cancelTimeoutMs, digest, guardSession, parentState } from './state.mts';
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './policy.mts';
-import { ensureIntegration, herdr, readPane, herdrWithTimeout, launchProcess, openTab, watchFocus, type Pane } from './herdr.mts';
-import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
+import type { FocusWatcher, HostPane, NativeAgent, NativeHost, OpenedTab } from './host.mts';
+import { nativeTargets, sessionBinding } from './parent.mts';
 import { archiveDelivered, cancelled, running } from './pi-recovery.mts';
 import { agy, bounded, claudeTurn, codex, opencode, openMessages, requireData, steerMark, turnSuffix, updates, type Cursor, type Turn } from './transcripts.mts';
 import { question, trackWake, wakeIfPending, wakeSession, withdrawWake } from './wake.mts';
@@ -19,7 +19,7 @@ import { preflight } from './preflight.mts';
 
 const exec = promisify(execFile);
 const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
-  'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout',
+  'caller_changed', 'thinking_unsupported', 'invalid_thinking', 'draft_unsafe', 'native_session_required', 'timeout',
   'reply_unverified', 'still_active', 'background_pending', 'session_in_use', 'pane_busy', 'receipt_unavailable',
   'not_resumable', 'model_changed', 'submission_unconfirmed', 'steer_unconfirmed', 'agent_stopped']);
 export const nativeTimings = {
@@ -40,9 +40,9 @@ type Source = { session: string; path?: string };
 type Proof = Source & { answerHash: string; end?: number };
 type Phase = 'starting' | 'working' | 'answered' | 'background' | 'blocked' | 'stopped' | 'unverified';
 type Pointer = {
-  receipt: string; kind: string; model?: string; task: { hash: string; length: number };
+  receipt: string; kind: string; model?: string; thinking?: string; task: { hash: string; length: number };
   target: { pane: string; terminal?: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
-  workspace?: string; cancelled?: boolean;
+  workspace?: string; cancelled?: boolean; visited?: boolean;
   accepted?: boolean; ownerPid?: number; wake?: boolean; delivered?: boolean;
   proof?: Proof; failure?: Failure; error?: string;
   phase?: Phase; waiting?: string; // Needs the user: a dialog, or work they stopped.
@@ -50,10 +50,9 @@ type Pointer = {
   live?: { tab: Tab; pid: number; session?: string };
 };
 type Dispatch = { job: Job; receipt: string; parentSession?: string; wake?: string };
-type Tab = Awaited<ReturnType<typeof openTab>>;
-type Focus = Awaited<ReturnType<typeof watchFocus>>;
-type Agent = RequestPane & { agent: string; agent_status: string; cwd: string };
-type Info = { shell_pid: number; foreground_process_group_id: number; foreground_processes: { name: string; pid: number; argv?: string[] }[] };
+type Tab = OpenedTab;
+type Focus = FocusWatcher;
+type Agent = NativeAgent;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function rollout(id: string, start: number) {
@@ -116,7 +115,7 @@ async function openExport(session: string, timeout = 15_000, cwd = process.cwd()
   return stdout;
 }
 
-async function readTurn({ kind, task, model, start, cwd }: Pointer, { session, path }: Source,
+async function readTurn({ kind, task, model, thinking, start, cwd }: Pointer, { session, path }: Source,
   { requireTurnDuration, maxBytes, refusal, timeout = 15_000 }: ReadOptions = {}):
   Promise<Turn & { end: number; cursor?: Cursor }> {
   if (kind === 'opencode') {
@@ -136,8 +135,11 @@ async function readTurn({ kind, task, model, start, cwd }: Pointer, { session, p
       if (requireTurnDuration && !turn.hasTurnDuration) throw Error('unanswered');
     }
     if (start && turn.model !== start.model) throw Error('model_changed');
+    // Transcripts for Claude and agy do not always record CLI --effort; carry
+    // forward the requested or previously persisted effort across resume.
+    const effort = thinking ?? start?.effort;
     const cursor = turn.after != null && turn.model
-      ? { bytes: end, hash: digest(raw), after: turn.after, model: turn.model } : undefined;
+      ? { bytes: end, hash: digest(raw), after: turn.after, model: turn.model, ...(effort && { effort }) } : undefined;
     return { text: turn.text, added: turn.added, end, cursor };
   }
   requireData(kind === 'codex');
@@ -170,8 +172,8 @@ export function continuation(state: Store, receipt: string, kind: string) {
     live: p.cleanup === 'kept' ? p.live : undefined };
 }
 
-async function checkIdle(kind: string, prior: ReturnType<typeof continuation>, ownPane = prior.live?.tab.pane) {
-  const { agents } = await herdrWithTimeout<{ agents: Agent[] }>(['agent', 'list'], 5000);
+async function checkIdle(adapter: NativeHost, kind: string, prior: ReturnType<typeof continuation>, ownPane = prior.live?.tab.pane) {
+  const agents = await adapter.listAgents(5000);
   for (const agent of agents) {
     if (agent.agent !== kind || agent.pane_id === ownPane) continue;
     if (agent.agent_session) {
@@ -179,8 +181,7 @@ async function checkIdle(kind: string, prior: ReturnType<typeof continuation>, o
     } else {
       // Some versions of agy omit SessionStart on resume. Check explicit
       // native arguments too; an unbound --continue is ambiguous.
-      const { process_info: info } = await herdrWithTimeout<{ process_info: Info }>(
-        ['pane', 'process-info', '--pane', agent.pane_id], 5000);
+      const info = await adapter.processInfo(agent.pane_id, 5000);
       const args = info.foreground_processes.find(p => p.name === kind)?.argv;
       if (!args || args.some((s, i) => s === prior.session || s.endsWith('=' + prior.session) ||
           s === '--continue' || s === '-c' ||
@@ -216,47 +217,55 @@ function fileSize(path?: string) {
   return stat?.isFile() ? stat.size : -1;
 }
 
-// Herdr's agent.start rejects multiline arguments and can save the entire
-// prompt in shell history. Only a random, single-use path enters the fresh
-// shell. Fresh tasks are passed as literal argv, not typed into a shell.
-async function launchNative(tab: Tab, job: Job, assigned: string, log: string | undefined, cursor: Cursor | undefined, beforeSend: () => Promise<void>) {
-  const { kind, model, task } = job;
+// Launch through a private single-use script so prompts stay out of shell
+// history and multiline argv is preserved. Respect each executor's own
+// permission, sandbox, and workspace-trust safeguards.
+async function launchNative(adapter: NativeHost, tab: Tab, job: Job, assigned: string, log: string | undefined, cursor: Cursor | undefined, beforeSend: () => Promise<void>) {
+  const { kind, model, thinking, task } = job;
   const args = model ? ['--model', model] : [];
   switch (kind) {
-    case 'claude': args.push('--dangerously-skip-permissions', job.prior ? '--resume' : '--session-id', assigned, '--'); break;
-    case 'codex':
-      args.push('--dangerously-bypass-approvals-and-sandbox', '--no-daemon',
-        '-c', 'projects={' + JSON.stringify(process.cwd()) + '={trust_level="trusted"}}');
-      if (cursor?.effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(cursor.effort));
+    case 'claude': {
+      const effort = thinking ?? cursor?.effort;
+      if (effort) args.push('--effort', effort);
+      args.push(job.prior ? '--resume' : '--session-id', assigned, '--');
+      break;
+    }
+    case 'codex': {
+      args.push('--no-daemon');
+      const effort = thinking ?? cursor?.effort;
+      if (effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort));
       if (job.prior) args.push('resume', assigned);
       args.push('--');
       break;
+    }
     case 'opencode':
+      if (thinking) throw Error('thinking_unsupported');
       if (job.prior) args.push('--session', assigned);
       if (cursor?.agent) args.push('--agent', cursor.agent);
       // --prompt is ignored on an existing OpenCode TUI session.
-      if (job.prior) return launchProcess(tab.pane, [kind, ...args], beforeSend);
+      if (job.prior) return adapter.launchProcess(tab.pane, [kind, ...args], beforeSend);
       args.push('--prompt');
       break;
-    case 'agy':
-      args.push('--dangerously-skip-permissions', '--no-server', '--log-file', log!,
-        '--settings', JSON.stringify({ trustedWorkspaces: [process.cwd()] }));
+    case 'agy': {
+      const effort = thinking ?? cursor?.effort;
+      if (effort) args.push('--effort', effort);
+      args.push('--no-server', '--log-file', log!);
       if (job.prior) args.push('--conversation', assigned);
       args.push('--prompt-interactive');
       break;
+    }
     default: throw Error('interactive_adapter_required');
   }
   const policy = kind === 'claude' && !job.keep ? 'export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n' : '';
-  return launchProcess(tab.pane, [kind, ...args, task], beforeSend, policy);
+  return adapter.launchProcess(tab.pane, [kind, ...args, task], beforeSend, policy);
 }
 
 // Pin the shell, then the exact process group started by the one-shot script.
-function owner({ pane, tab, shell, terminal }: Tab, focus: Focus | undefined, kind: string, workspace?: string, resumeId?: string, cwd = process.cwd()) {
+function owner(adapter: NativeHost, { pane, tab, shell, terminal }: Tab, focus: Focus | undefined, kind: string, workspace?: string, resumeId?: string, cwd = process.cwd()) {
   let session: string | undefined;
   return async (pid?: number, mode: 'observe' | 'cleanup' | 'cancel' = 'observe', timeoutMs?: number) => {
-    const callHerdr = <T,>(...args: string[]) => herdrWithTimeout<T>(args, timeoutMs);
-    const { pane: current } = await callHerdr<{ pane: Pane & { cwd: string; agent?: string; focused?: boolean } }>('pane', 'get', pane);
-    const { process_info: info } = await callHerdr<{ process_info: Info }>('pane', 'process-info', '--pane', pane);
+    const current = await adapter.getPane(pane, timeoutMs);
+    const info = await adapter.processInfo(pane, timeoutMs);
     if (current.tab_id !== tab || (workspace && current.workspace_id !== workspace) ||
         !terminal || current.terminal_id !== terminal ||
         current.cwd !== cwd || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
@@ -277,10 +286,13 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus | undefined, ki
       if (cleanup) throw Error('session_changed');
       return;
     }
-    const { agent } = await callHerdr<{ agent: Agent }>('agent', 'get', pane);
+    const agent = await adapter.getAgent(pane, timeoutMs);
     if (agent.pane_id !== pane || agent.agent !== kind || agent.cwd !== cwd) throw Error('session_changed');
-    if (resumeId && agent.agent_session && sessionBinding(agent).id !== resumeId) throw Error('session_changed');
-    // Herdr can report the agent before exec or SessionStart is visible.
+    if (agent.agent_session) {
+      const binding = sessionBinding(agent);
+      if (resumeId && binding.id !== resumeId) throw Error('session_changed');
+    }
+    // The host can report the agent before exec or SessionStart is visible.
     // Wait for evidence on observation only; a conflicting identity is final.
     const resumingAgy = kind === 'agy' && resumeId;
     const client = info.foreground_processes.find(p => p.name === kind);
@@ -311,7 +323,7 @@ async function codexQueue(kind: string, session: string, cwd: string) {
   if (help?.stdout.includes('--thread') && help.stdout.includes('--message')) return { session, cwd };
 }
 
-async function prompt(pane: string, task: string, undo: () => void, uncertain: string,
+async function prompt(adapter: NativeHost, pane: string, task: string, undo: () => void, uncertain: string,
   queue?: { session: string; cwd: string }) {
   if (queue) {
     try {
@@ -319,32 +331,44 @@ async function prompt(pane: string, task: string, undo: () => void, uncertain: s
       return;
     } catch { throw Error(uncertain); }
   }
-  try { await herdrWithTimeout(['agent', 'prompt', pane, task], 10_000); }
+  try { await adapter.promptAgent(pane, task, 10_000); }
   catch (error) {
-    // Only a blocked dialog guarantees that Herdr sent nothing.
+    // Only a blocked dialog guarantees that the host sent nothing.
     if (!(error instanceof Error && error.message === 'agent_blocked')) throw Error(uncertain);
     undo();
     throw error;
   }
 }
 
-export async function steerNative(parent: Pane, receipt: string, job: Delivery) {
+export async function steerNative(adapter: NativeHost, parent: HostPane, receipt: string, job: Delivery) {
   const state = parentState(parent.pane_id, parent.agent_session?.value);
   const deadline = Date.now() + cancelTimeoutMs;
   for (;;) {
     const unlock = await guardSession(turnLock(receipt)).catch(() => undefined);
     try {
-      const { cancelled, phase, live, kind, workspace, cwd, target }: Pointer = running(receipt, parent.workspace_id);
+      const { cancelled, phase, live, kind, workspace, cwd, target, visited }: Pointer = running(receipt, parent.workspace_id);
       if (cancelled || phase === 'stopped') throw Error('not_running');
       if (unlock && live?.session && phase && phase !== 'starting') {
         if (kind !== job.kind || live.tab.pane !== target.pane) throw Error('session_changed');
         const queue = await codexQueue(kind, live.session, cwd);
-        const agent = await owner(live.tab, undefined, kind, workspace, live.session, cwd)(live.pid);
+        const agent = await owner(adapter, live.tab, undefined, kind, workspace, live.session, cwd)(live.pid);
         if (!agent || (!agent.agent_session && kind !== 'agy')) throw Error('session_changed');
         if (agent.agent_status === 'blocked') throw Error('agent_blocked');
-        await confirmGrant(job, readPane, true);
-        await prompt(target.pane, job.task, state.markSteer(digest(receipt), steerMark(job.task)), 'steer_unconfirmed', queue);
-        return { status: 'queued', receipt, pane: target.pane };
+        if (!queue) {
+          // Terminal prompt submission types into the editor and cannot detect unsent drafts.
+          // Refuse once the pane is focused or has been visited by the user.
+          if (visited) throw Error('draft_unsafe');
+          const latest = await adapter.getPane(target.pane, nativeTimings.observeMs);
+          if (latest.focused !== false) throw Error('draft_unsafe');
+        }
+        await confirmGrant(job, adapter.readPane);
+        await prompt(adapter, target.pane, job.task, state.markSteer(digest(receipt), steerMark(job.task)), 'steer_unconfirmed', queue);
+        return {
+          status: 'queued', receipt, pane: target.pane,
+          channel: queue ? 'codex_queue' : 'terminal_prompt',
+          draftSafe: !!queue,
+          verified: false,
+        };
       }
     } finally { await unlock?.(); }
     if (Date.now() >= deadline) throw Error('not_ready');
@@ -352,38 +376,38 @@ export async function steerNative(parent: Pane, receipt: string, job: Delivery) 
   }
 }
 
-async function paneGone(pane: string, timeout: number) {
-  const live = await herdrWithTimeout<{ panes: { pane_id: string }[] }>(['pane', 'list'], timeout).catch(() => undefined);
-  return live?.panes && !live.panes.some(p => p.pane_id === pane);
+async function paneGone(adapter: NativeHost, pane: string, timeout: number) {
+  const panes = await adapter.listPanes(timeout).catch(() => undefined);
+  return panes && !panes.some(p => p.pane_id === pane);
 }
 
 // Lost close acknowledgement: retry only observation, never the close.
 // Keep the observation budget inside the caller's cancellation window.
-async function closeForCancel(pane: string) {
+async function closeForCancel(adapter: NativeHost, pane: string) {
   try {
-    await herdrWithTimeout(['pane', 'close', pane], nativeTimings.observeMs);
+    await adapter.closePane(pane, nativeTimings.observeMs);
   } catch {
     const deadline = Date.now() + nativeTimings.observeMs;
     for (const delay of [0, 200, 800]) {
       if (delay) await sleep(delay);
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
-      if (await paneGone(pane, remaining)) return;
+      if (await paneGone(adapter, pane, remaining)) return;
     }
     throw Error('cancel_unconfirmed');
   }
 }
 
-export async function supervise(parent: Pane) {
+export async function supervise(adapter: NativeHost, parent: HostPane) {
   const parentSession = parent.agent_session?.value;
   let raw = '';
   for await (const chunk of process.stdin.setEncoding('utf8')) raw += chunk;
   const request: Dispatch = JSON.parse(raw);
   const { job, receipt } = request;
-  const { kind, model, task } = job;
+  const { kind, model, thinking, task } = job;
   requireData(parentSession === request.parentSession && nativeTargets.has(kind) &&
-    job.grant?.pane === process.env.HERDR_PANE_ID && receipt.startsWith('native.' + kind + '.'));
-  const state = parentState(process.env.HERDR_PANE_ID, parentSession);
+    job.grant?.pane === parent.pane_id && receipt.startsWith('native.' + kind + '.'));
+  const state = parentState(parent.pane_id, parentSession);
   const key = digest(receipt);
   requireData(!state.read(key));
   // A TUI launched with an initial prompt may report unknown until the first
@@ -391,17 +415,15 @@ export async function supervise(parent: Pane) {
   const start = Date.now(), deadline = start + nativeTimings.unacceptedMs;
   const activeWake = request.wake && wakeSession(process.env, parent.agent_session?.agent === 'pi') === request.wake
     ? request.wake : undefined;
-  const pointer: Pointer = { receipt, kind, model, cwd: process.cwd(), deadline, ownerPid: process.pid, cleanup: 'pending',
+  const pointer: Pointer = { receipt, kind, model, ...(thinking && { thinking }), cwd: process.cwd(), deadline, ownerPid: process.pid, cleanup: 'pending',
     workspace: parent.workspace_id, target: { pane: '' }, task: { hash: digest(task), length: task.length }, wake: !!activeWake };
   state.write(key, pointer);
   let focus: Focus | undefined, pid: number | undefined;
   let assigned: string = randomUUID();
   let release: Awaited<ReturnType<typeof guardSession>> | undefined;
-  let marked: string | undefined;
   let verify: ReturnType<typeof owner> | undefined;
   let inputs = 0;
   const saveProof = (ref: Source, { text, added, end, cursor }: Awaited<ReturnType<typeof readTurn>>) => {
-    sessionMarker('delegated', ref.session).claim(job.grant.root);
     if (updates(added, state.steers(key))) pointer.error = 'user_active';
     delete pointer.cancelled;
     inputs = added.length;
@@ -414,7 +436,7 @@ export async function supervise(parent: Pane) {
   let failedTurn: Source | undefined;
   const refusal = () => log ? agyFailure(bounded(log, 8 * 1024 * 1024), start) : undefined;
   try {
-    await confirmGrant(job, readPane);
+    await confirmGrant(job, adapter.readPane);
     const prior = job.prior ? continuation(state, job.prior, kind) : undefined;
     if (prior) {
       release = await guardSession(prior.path ?? join(homedir(), '.local/share/opencode', prior.session));
@@ -425,15 +447,20 @@ export async function supervise(parent: Pane) {
       // directory where the parent dispatched this turn.
       try { process.chdir(prior.cwd); } catch { throw Error('session_changed'); }
       if (process.cwd() !== prior.cwd) throw Error('session_changed');
-      if (!prior.live) await checkIdle(kind, prior);
+      if (!prior.live) await checkIdle(adapter, kind, prior);
     }
     // After authorization and resume checks, but before opening or spending.
-    const denied = await preflight(kind, model);
+    const denied = await preflight(kind, model, adapter.usesDefaultLocalConfig());
     if (denied) {
       pointer.failure = denied;
       return;
     }
-    focus = await watchFocus();
+    focus = await adapter.watchFocus(visitedPane => {
+      if (pointer.target.pane && visitedPane === pointer.target.pane && !pointer.visited) {
+        pointer.visited = true;
+        state.write(key, pointer);
+      }
+    });
     const retained = prior?.live;
     if (!retained && kind === 'agy') {
       logDir = mkdtempSync('/tmp/hd-agy-');
@@ -441,19 +468,19 @@ export async function supervise(parent: Pane) {
       writeFileSync(log, '', { mode: 0o600, flag: 'wx' });
     }
     opening = true;
-    const tab = retained ? retained.tab : await openTab(parent, job.title ?? kind + ' task ' + key.slice(0, 8), focus);
+    const tab = retained ? retained.tab : await adapter.openTab(parent, job.title ?? kind + ' task ' + key.slice(0, 8), focus);
     const { pane } = tab;
     pointer.target = { pane, terminal: tab.terminal };
-    verify = owner(tab, focus, kind, parent.workspace_id, prior ? assigned : undefined);
+    verify = owner(adapter, tab, focus, kind, parent.workspace_id, prior ? assigned : undefined);
     const reopen = !!prior && !retained && kind === 'opencode';
     const admit = async (readyPane?: string) => {
       if (prior) {
         const saved = continuation(state, job.prior!, kind);
         if (saved.model !== model || saved.path !== prior.path || saved.cursor.hash !== prior.cursor.hash)
           throw Error('not_resumable');
-        await checkIdle(kind, saved, readyPane);
+        await checkIdle(adapter, kind, saved, readyPane);
       }
-      await confirmGrant(job, readPane, !reopen || !!readyPane);
+      await confirmGrant(job, adapter.readPane);
       if (!retained) focus!.check(pane);
     };
     if (retained) {
@@ -468,14 +495,12 @@ export async function supervise(parent: Pane) {
       // OpenCode was exported in admit; never leave a slow export between the
       // final ownership/authorization checks and writing to the live tab.
       if (prior!.path) await checkTranscript(prior!);
-      await prompt(pane, task, state.spend(digest(job.prior!)), 'submission_unconfirmed', queue);
+      await prompt(adapter, pane, task, state.spend(digest(job.prior!)), 'submission_unconfirmed', queue);
     } else {
       state.write(key, pointer);
-      await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
-        '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
-      await ensureIntegration(kind);
+      await adapter.reportAgent(pane, kind);
       await verify();
-      pid = await launchNative(tab, job, assigned, log, prior?.cursor, async () => {
+      pid = await launchNative(adapter, tab, job, assigned, log, prior?.cursor, async () => {
         await admit();
         if (prior) {
           await verify!();
@@ -503,7 +528,7 @@ export async function supervise(parent: Pane) {
       } catch (error) {
         // Retry observation, never submission. A transient lookup failure
         // isn't evidence that an active turn failed.
-        if (!(error instanceof Error && ['timeout', 'herdr_failed'].includes(error.message)) || ++failures > 3) throw error;
+        if (!adapter.isTransientError(error) || ++failures > 3) throw error;
         await sleep(Math.min(400 * failures, 2000));
         continue;
       }
@@ -512,10 +537,9 @@ export async function supervise(parent: Pane) {
         await sleep(100);
         continue;
       }
-      // Herdr may bind the native session only after the first observation.
-      if (!marked && current.agent_session) {
-        marked = pointer.live.session = sessionBinding(current).id;
-        sessionMarker('delegated', marked).claim(job.grant.root);
+      // The host may bind the native session only after the first observation.
+      if (!pointer.live.session && current.agent_session) {
+        pointer.live.session = sessionBinding(current).id;
         if (accepted) state.write(key, pointer);
       }
       if (!accepted && reopen) {
@@ -529,7 +553,14 @@ export async function supervise(parent: Pane) {
         const ready = await verify(pid);
         focus.check(pane);
         if (!ready?.agent_session || !['idle', 'done'].includes(ready.agent_status)) throw Error('still_active');
-        await prompt(pane, task, state.spend(digest(job.prior!)), 'submission_unconfirmed');
+        await prompt(adapter, pane, task, state.spend(digest(job.prior!)), 'submission_unconfirmed');
+      }
+      if (!pointer.visited) {
+        try { focus.check(pane); }
+        catch {
+          pointer.visited = true;
+          state.write(key, pointer);
+        }
       }
       if (!accepted) {
         accepted = true;
@@ -556,8 +587,8 @@ export async function supervise(parent: Pane) {
         pointer.deadline = now + nativeTimings.leaseMs;
         state.write(key, pointer);
       }
-      // Finish the slow Herdr ownership checks *before* the last transcript
-      // read. A valid Claude turn wins even if Herdr still reports working.
+      // Finish the slow host ownership checks *before* the last transcript
+      // read. A valid Claude turn wins even if the host still reports working.
       let cancelling = state.cancelRequests(key);
       if (cancelling) {
         try {
@@ -576,7 +607,7 @@ export async function supervise(parent: Pane) {
       // Without a fresh read, keep what only the log can tell.
       let next: Phase = blocked ? 'blocked' : phase === 'starting' || phase === 'background' ||
         (phase === 'answered' && kind === 'claude') ? phase : 'working';
-      // Claude can prove completion even with stale Herdr status. Other
+      // Claude can prove completion even with stale host status. Other
       // clients need an idle signal as well as a verified native answer.
       if (idle || blocked || phase === 'starting' ||
           (kind === 'claude' && (cancelling || now - lastObserve >= nativeTimings.observeMs))) {
@@ -645,7 +676,7 @@ export async function supervise(parent: Pane) {
       if (cancelling && !idle && cancelling.active()) {
         try {
           focus.check(pane);
-          await closeForCancel(pane);
+          await closeForCancel(adapter, pane);
           pointer.cancelled = true;
           break;
         } catch (error) {
@@ -663,7 +694,7 @@ export async function supervise(parent: Pane) {
     pointer.cleanup = opening && !pointer.cancelled ? 'unconfirmed' : 'closed';
     const cleanupDeadline = Date.now() + nativeTimings.cleanupWaitMs;
     const remaining = () => Math.max(0, cleanupDeadline - Date.now());
-    // Retry transient Herdr/exit races, rechecking ownership before every
+    // Retry transient host/exit races, rechecking ownership before every
     // attempt. An unrelated or still-live unverified client must never be closed.
     for (const delay of [0, 200, 800, 2000]) {
       if (!verify || pointer.cleanup !== 'unconfirmed') break;
@@ -716,7 +747,7 @@ export async function supervise(parent: Pane) {
             const latest = await readTurn(pointer, proof, { timeout: Math.max(1, remaining()) });
             if (latest.added.length !== inputs || digest(latest.text) !== proof.answerHash) throw Error('user_active');
           }
-          await herdrWithTimeout(['pane', 'close', pointer.target.pane], remaining());
+          await adapter.closePane(pointer.target.pane, remaining());
           pointer.cleanup = 'closed';
         } else {
           pointer.cleanup = 'kept';
@@ -728,7 +759,7 @@ export async function supervise(parent: Pane) {
           pointer.error ??= error.message === 'unanswered' ? 'user_active' : error.message;
           break;
         }
-        if (remaining() > 0 && await paneGone(pointer.target.pane, remaining())) pointer.cleanup = 'closed';
+        if (remaining() > 0 && await paneGone(adapter, pointer.target.pane, remaining())) pointer.cleanup = 'closed';
       }
     }
     // Claude can flush its completion record during pane.close itself.
@@ -755,9 +786,6 @@ export async function supervise(parent: Pane) {
     }
     await release?.();
     focus?.stop();
-    // A caller can reuse the terminal as soon as the final receipt is visible.
-    if (marked && pid && pointer.cleanup !== 'closed')
-      retainWorker(job.grant.pane, pointer.target, pid, marked);
     state.write(key, pointer);
     if (pointer.cancelled) {
       if (activeWake) withdrawWake(receipt);
@@ -778,8 +806,9 @@ function announceReceipt(receipt: string, pane: string) {
   } catch { /* Never fail delivery if stderr pipe is closed. */ }
 }
 
-export async function nativeResult(receipt: string, parentSession?: string, submit?: Job, background = false, parentIsPi = true) {
-  const state = parentState(process.env.HERDR_PANE_ID, parentSession);
+export async function nativeResult(receipt: string, parent: HostPane, submit?: Job, background = false, parentIsPi = true) {
+  const parentSession = parent.agent_session?.value;
+  const state = parentState(parent.pane_id, parentSession);
   const key = digest(receipt);
   const wake = wakeSession(process.env, parentIsPi);
   let exited = false;

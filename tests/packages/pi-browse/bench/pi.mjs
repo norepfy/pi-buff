@@ -117,10 +117,11 @@ export function startPi(env, entry, options) {
     let failure;
     try {
       await rpc("prompt", { message }, (e, abort) => {
+        if (options.sensitive?.(JSON.stringify(e))) return abort("private data");
         usage.event(e);
         if (tokenLimit > 0 && e.type === "turn_end" && e.message?.stopReason === "toolUse" &&
             usage.result().tokens >= tokenLimit) abort("token cutoff");
-        if (e.type === "message_end" && e.message.errorMessage) console.error(e.message.errorMessage);
+        if (!options.sensitive && e.type === "message_end" && e.message.errorMessage) console.error(e.message.errorMessage);
       });
     } catch (err) {
       failure = err.message;

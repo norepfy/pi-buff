@@ -42,7 +42,7 @@ function fixture(t) {
     }));
     calls.push({ name: "search", status: "ok", arguments: { query: [secret, "second topic"] } },
       { name: "peer", status: "error", arguments: { name: secret, text: secret } },
-      { name: "lark_reply", status: "ok", arguments: { text: secret } });
+      { name: "lark_send", status: month === "01" ? "ok" : "error", arguments: { to: secret, text: secret } });
     message("toolResult", [{ type: "text", text: secret.repeat(10) }],
       { toolCallId: "call", toolName: "bash", nestedCalls: { complete: true, calls } });
     append({ type: "compaction", summary: "old", firstKeptEntryId: "entry" + rows.length });
@@ -66,7 +66,9 @@ test("local replay uses one active branch, distinguishes session and call weight
     r.newDirs.sessions], [3, 2, 1, 1, 1, 1]);
   assert.equal(r.all.totals.browse, 11);
   assert.equal(r.all.totals.peerErrors, 3);
-  assert.equal(r.all.totals.lark_reply, 3);
+  assert.equal(r.all.totals.lark_send, 3);
+  assert.equal(r.all.totals.lark_sendErrors, 2);
+  assert.equal(r.all.stats.lark_send.pooled, .6667);
   assert.equal(r.all.stats.browse.sessionMean, .6667);
   assert.equal(r.all.stats.browse.pooled, .1818);
   for (const k of ["hidden", "verbatim", "readById", "paired", "byPrefix", "multiQuery"])
@@ -126,11 +128,11 @@ test("peer custom messages are audited for visibility and intact rendered body",
   const rows = session("peer-audit", "01", "task", 1, "a");
   const append = entry => rows.push({ id: "peer" + rows.length, parentId: rows.at(-1).id,
     timestamp: rows[0].timestamp, ...entry });
-  append({ type: "custom_message", customType: "peer", display: true, content: "[peer] Alice\nPlease hold off." });
+  append({ type: "custom_message", customType: "peer", display: true, content: "[peer] Alice → main\nPlease hold off." });
   append({ type: "custom_message", customType: "peer", display: true,
-    content: [{ type: "text", text: "[peer] (unnamed) #a1b2c3d4\nChecking status." }] });
-  append({ type: "custom_message", customType: "peer", display: false, content: "[peer] Alice\nHidden." });
-  append({ type: "custom_message", customType: "peer", display: true, content: "[peer] Alice\nBad\u202eText" });
+    content: [{ type: "text", text: "[peer] #a1b2c3d4 → main\nChecking status." }] });
+  append({ type: "custom_message", customType: "peer", display: false, content: "[peer] Alice → main\nHidden." });
+  append({ type: "custom_message", customType: "peer", display: true, content: "[peer] Alice → main\nBad\u202eText" });
   write("peers", rows);
   const r = run(0);
   assert.equal(r.all.totals.incoming, 4);

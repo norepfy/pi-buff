@@ -473,6 +473,40 @@ class DownloadTests(unittest.TestCase):
                 module.api_data(url, "referer", COOKIE, "Test")
         self.urlopen.assert_not_called()
 
+    def test_order_urls_rotates_healthy_and_deprioritizes_failing_cdn(self):
+        urls = ["https://cdn.example/a", "https://cdn.example/b", "https://cdn.example/c"]
+        self.assertEqual(module.order_urls(urls, 0), urls)
+        self.assertEqual(module.order_urls(urls, 1), [urls[1], urls[2], urls[0]])
+        # A failing CDN moves behind healthy ones while preserving tie order.
+        self.assertEqual(
+            module.order_urls(urls, 0, {urls[0]: 1}),
+            [urls[1], urls[2], urls[0]],
+        )
+        # Equal failure counts preserve round-robin order.
+        self.assertEqual(
+            module.order_urls(urls, 1, {urls[0]: 1, urls[1]: 1, urls[2]: 1}),
+            [urls[1], urls[2], urls[0]],
+        )
+
+    def test_failing_cdn_is_deprioritized_across_chunks(self):
+        chunk_size = (len(MP4) + 3) // 4
+        primary_hits = 0
+
+        def respond(request, timeout):
+            nonlocal primary_hits
+            if request.full_url == self.urls[0]:
+                primary_hits += 1
+                raise ConnectionResetError()
+            start_s, end_s = request.get_header("Range").split("=")[1].split("-")
+            start, end = int(start_s), int(end_s)
+            return Response(MP4[start:end + 1], f"bytes {start}-{end}/{len(MP4)}")
+
+        self.urlopen.side_effect = respond
+        # Use 1 worker so chunk 0 records the failure before chunks 1..3 are scheduled.
+        module.download_parallel(self.urls, self.output, len(MP4), "referer", 1, chunk_size, False)
+        self.assertEqual(primary_hits, 1)
+        self.assertEqual(self.output.read_bytes(), MP4)
+
 
 if __name__ == "__main__":
     unittest.main()

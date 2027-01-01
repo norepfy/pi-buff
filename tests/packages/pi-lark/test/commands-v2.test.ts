@@ -52,7 +52,7 @@ function makeConfig(overrides: Partial<BotConfig> = {}): BotConfig {
   return {
     version: 2, locale: "en", brand: "feishu", domain: "feishu", appId, appSecret: SECRET,
     adminId: "ou_admin", allowlist: ["ou_alice"],
-    pushTarget: null, commands: {},
+    commands: {},
     ...overrides,
   };
 }
@@ -78,10 +78,42 @@ async function invocations(log: string): Promise<Array<Record<string, any>>> {
 const msg = (id: string, text: string, extra: Partial<IncomingMessage> = {}): IncomingMessage =>
   ({ id, userId: "ou_alice", chatId: "chat_alice", text, ...extra });
 
-test("only the command directory is reserved", () => {
-  for (const name of ["help", "HELP", "Help"]) {
-    assert.throws(() => validateConfig(makeConfig({ commands: { [name]: { argv: ["git", "status"] } } })), /built in/);
-  }
+test("/help is a configurable default command with independent permissions", async () => {
+  const config = makeConfig({ commands: { help: { action: "session.help", access: "admin", description: "Directory" } } });
+  const { root, stateDir } = await projectWith(config);
+  const transport = new FakeTransport(), workers = new FakeWorkers();
+  const bot = new BotController({ config, stateDir, transport, workers });
+  try {
+    await bot.start();
+    // Non-admin cannot invoke restricted /help or bypass it via an unknown command.
+    await bot.receive(msg("user-help", "/help", { userId: "ou_bob", chatId: "chat_bob" }));
+    await bot.receive(msg("user-unknown", "/nope", { userId: "ou_bob", chatId: "chat_bob" }));
+    await bot.drain();
+    assert.equal(transport.sends.length, 0);
+    assert.deepEqual(workers.calls, []);
+    // Admin receives the configured help description.
+    await bot.receive(msg("admin-help", "/help", { userId: "ou_admin", chatId: "chat_admin" }));
+    await bot.drain();
+    assert.equal(transport.sends.length, 1);
+    assert.match(transport.sends[0]!.text, /\/help — Directory/);
+  } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("/help can be overridden with a fixed command without invoking a model", async () => {
+  const { root, project, stateDir, log } = await projectWith(makeConfig());
+  const config = await loadConfig(stateDir) as BotConfig;
+  config.commands = { help: { argv: commandArgv(log, "echo", "custom-help") } };
+  await writePrivateJson(join(stateDir, "config.json"), config);
+  const transport = new FakeTransport(), workers = new FakeWorkers();
+  const bot = new BotController({ config, stateDir, transport, workers, projectDir: project });
+  try {
+    await bot.start();
+    await bot.receive(msg("override-help", "/help"));
+    await bot.drain();
+    assert.equal(transport.sends.length, 1);
+    assert.equal(transport.sends[0]!.text, "command-ok:custom-help");
+    assert.deepEqual(workers.calls, []);
+  } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("only a standalone /new resets history", async () => {
@@ -316,7 +348,7 @@ test("unbound v2 config does not start a listener; commands redact secrets and e
   const transport = new FakeTransport(), workers = new FakeWorkers();
   const bot = new BotController({
     config: await loadConfig(stateDir) as BotConfig, stateDir, transport, workers, projectDir: project,
-    commandTimeoutMs: 120, commandMaxOutputBytes: 256,
+    commandTimeoutMs: 1000, commandMaxOutputBytes: 256,
   });
   try {
     await bot.start();

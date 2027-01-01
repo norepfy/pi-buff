@@ -1,58 +1,141 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("debug preserves complete failure JSON, including nested details, without dumping requests", async () => {
-  const root = await mkdtemp(join(tmpdir(), "lark-debug-"));
+test("PI_LARK_DEBUG does not write files or stderr while preserving SDK error and 21001 token policy handling", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lark-debug-removed-"));
   await mkdir(join(root, ".pi/lark"), { recursive: true });
   try {
     const result = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
       import { LarkTransport } from ${JSON.stringify(new URL("../../../../packages/pi-lark/src/lark.ts", import.meta.url).href)};
-      const body = { code: 230429, msg: "server explanation " + "x".repeat(2000),
-        error: { log_id: "log-123", arbitrary: { fields: [1, "two", { why: "reason" }] } },
-        unknown_field: { token: "response-value-must-remain" } };
+      import { PermissionPolicyError } from ${JSON.stringify(new URL("../../../../packages/pi-lark/src/registration.ts", import.meta.url).href)};
+
+      let receiveHandler;
       let http;
+      let wsCallbacks;
+      const reported = [];
+      const delivered = [];
+      const apiBody = {
+        code: 230001,
+        msg: "response-secret-payload",
+        error: { log_id: "log-123", details: "nested-secret-payload" },
+      };
+      let messageCalls = 0;
       const sdk = {
-        Client: class { constructor(options) { http = options.httpInstance; } },
-        EventDispatcher: class { register() {} }, WSClient: class {},
+        Client: class {
+          constructor(options) { http = options.httpInstance; }
+          cardkit = {
+            v1: {
+              card: {
+                create: async () => { throw new Error("cardkit-secret-payload"); },
+                settings: async () => ({ code: 0 }),
+              },
+              cardElement: { content: async () => ({ code: 0 }) },
+            },
+          };
+          im = {
+            v1: {
+              message: {
+                create: async () => {
+                  messageCalls++;
+                  if (messageCalls === 1) return apiBody;
+                  if (messageCalls >= 2 && messageCalls <= 4) {
+                    const error = new Error("HTTP failed");
+                    error.response = { status: 502, data: { msg: "http-secret-payload" } };
+                    error.config = { headers: { Authorization: "request-secret" } };
+                    throw error;
+                  }
+                  return { code: 0, data: { message_id: "out-1" } };
+                },
+                patch: async () => ({ code: 0 }),
+              },
+            },
+          };
+          async request() { return { code: 0, bot: { open_id: "ou_bot" } }; }
+        },
+        EventDispatcher: class {
+          register(handles) { receiveHandler = handles["im.message.receive_v1"]; }
+        },
+        WSClient: class {
+          constructor(options) { wsCallbacks = options; }
+          async start() { wsCallbacks.onReady?.(); }
+          close() {}
+        },
         defaultHttpInstance: {
           async request(options) {
             if (options.url.endsWith("/throw")) {
               const error = new Error("HTTP failed");
-              error.response = { status: 429, headers: { "x-tt-logid": "log-123", "retry-after": "5" }, data: body };
-              error.config = { headers: { Authorization: "request-secret" }, data: "request-body-secret" };
+              error.response = { status: 429, headers: { "retry-after": "5" }, data: apiBody };
+              error.config = { headers: { Authorization: "request-secret" } };
               throw error;
             }
-            return body;
+            return apiBody;
           },
-          async post() { return body; }
-        }
+          async post(url) {
+            if (url.endsWith("/open-apis/auth/v3/tenant_access_token/internal")) {
+              const error = new Error("policy");
+              error.response = { status: 400, data: { code: 21001, msg: "token-secret-payload" } };
+              throw error;
+            }
+            return apiBody;
+          },
+        },
       };
-      const transport = new LarkTransport({ appId: "app", appSecret: "request-secret" }, undefined, sdk);
-      const response = await http.request({ method: "PATCH", url: "https://open.larksuite.com/open-apis/im/v1/messages/om_123" });
-      transport.failure(response);
+
+      const cfg = { version: 2, locale: "en", brand: "lark", appId: "cli_test", appSecret: "request-secret", allowlist: [], commands: {} };
+      const transport = new LarkTransport(cfg, (err) => reported.push(err.message), sdk);
+      await transport.start(async (msg) => { delivered.push(msg); });
+
+      // Unmentioned group message (filtered before delivery) and DM/unparsable events must not be logged.
+      await receiveHandler({
+        sender: { sender_type: "user", sender_id: { open_id: "ou_u1" } },
+        message: { message_id: "om_group", chat_id: "oc_group", chat_type: "group", message_type: "text", content: '{"text":"PRIVATE_GROUP_CHATTER"}' },
+      });
+      await receiveHandler({
+        sender: { sender_type: "user", sender_id: { open_id: "ou_u1" } },
+        message: { message_id: "om_dm", chat_id: "oc_dm", chat_type: "p2p", message_type: "text", content: '{"text":"PRIVATE_DM_CONTENT"}' },
+      });
+      await receiveHandler({
+        sender: { sender_type: "user", sender_id: { open_id: "ou_u1" } },
+        message: { message_id: "om_bad", chat_id: "oc_dm", chat_type: "p2p", message_type: "text", content: "not-json-PRIVATE_BAD" },
+      });
+      assert.deepEqual(delivered.map((m) => m.id), ["om_dm", "om_bad"]);
+
+      // SDK API error handling remains sanitized and intact.
+      await assert.rejects(transport.send("oc_dm", "hi"), /Lark API error 230001\\./);
+      await assert.rejects(transport.send("oc_dm", "hi"), /Lark HTTP 502\\./);
+      const stream = await transport.startStream("oc_dm", "fallback");
+      await stream.close();
       await http.request({ method: "PATCH", url: "https://open.larksuite.com/throw" }).catch(() => {});
-      await http.post("https://open.larksuite.com/auth", { app_secret: "request-secret" });
+      assert.ok(reported.some((m) => m === "Lark API error 230001."));
+      assert.ok(reported.some((m) => m === "Lark HTTP 502."));
+      assert.ok(reported.every((m) => !/secret|PRIVATE/.test(m)));
+      await transport.stop();
+
+      // Startup tenant-token 21001 policy handling remains intact without secret leaks.
+      const policyTransport = new LarkTransport(cfg, undefined, {
+        ...sdk,
+        Client: class {
+          constructor(options) { this.http = options.httpInstance; }
+          async request() {
+            return this.http.post("https://open.larksuite.com/open-apis/auth/v3/tenant_access_token/internal", { app_secret: "request-secret" });
+          }
+        },
+      });
+      await assert.rejects(policyTransport.start(async () => {}), (err) => {
+        assert.ok(err instanceof PermissionPolicyError);
+        assert.equal(err.stage, "token");
+        assert.match(err.message, /21001/);
+        assert.doesNotMatch(err.message, /token-secret-payload|request-secret/);
+        return true;
+      });
     `], { cwd: root, env: { ...process.env, PI_LARK_DEBUG: "1" }, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    const text = await readFile(join(root, ".pi/lark/debug.log"), "utf8");
-    const logs = text.trim().split("\n").map((line) => {
-      const match = /\[pi-lark debug\] (\S+) (.*)$/.exec(line)!;
-      return { event: match[1], value: JSON.parse(match[2]!) };
-    });
-    assert.equal(logs.length, 4);
-    const expected = { code: 230429, msg: "server explanation " + "x".repeat(2000),
-      error: { log_id: "log-123", arbitrary: { fields: [1, "two", { why: "reason" }] } },
-      unknown_field: { token: "response-value-must-remain" } };
-    for (const entry of logs) assert.deepEqual(entry.value.response, expected);
-    assert.equal(logs[0]!.value.method, "PATCH");
-    assert.equal(logs[2]!.value.status, 429);
-    assert.equal(logs[2]!.value.headers["retry-after"], "5");
-    assert.equal(logs[3]!.value.method, "POST");
-    assert.ok(!text.includes("request-secret"));
-    assert.ok(!text.includes("request-body-secret"));
+    assert.equal(result.stderr, "");
+    await assert.rejects(access(join(root, ".pi/lark/debug.log")), { code: "ENOENT" });
   } finally { await rm(root, { recursive: true, force: true }); }
 });

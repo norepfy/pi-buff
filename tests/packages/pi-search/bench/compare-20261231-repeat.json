@@ -1,0 +1,688 @@
+{
+  "generatedAt": "2026-12-31T05:14:34.630Z",
+  "versions": {
+    "node": "v26.12.1",
+    "piSearch": "0.3.0",
+    "piWebSearchLite": "0.17.1",
+    "piWebAccess": "0.49.0"
+  },
+  "toolSurface": {
+    "piSearch": {
+      "toolCount": 2,
+      "tools": [
+        "search",
+        "read_page"
+      ],
+      "totalSchemaChars": 1779,
+      "estTokens": 445
+    },
+    "piWebSearchLite": {
+      "toolCount": 2,
+      "totalSchemaChars": 742,
+      "estTokens": 186
+    },
+    "piWebAccess": {
+      "toolCount": 4,
+      "tools": [
+        "web_search",
+        "source_check",
+        "fetch_content",
+        "get_search_content"
+      ],
+      "totalSchemaChars": 4208,
+      "estTokens": 1052
+    }
+  },
+  "liveSearch": {
+    "piSearchAuto": {
+      "summary": {
+        "n": 6,
+        "passed": 6,
+        "errors": 0,
+        "requests": 7,
+        "httpFailures": 0,
+        "retries": 1,
+        "elapsedMs": 2535,
+        "avgMs": 423,
+        "chars": 7809,
+        "tokens": 1954
+      },
+      "cases": [
+        {
+          "id": "py-taskgroup",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 2,
+          "httpFailures": 0,
+          "retries": 1,
+          "elapsedMs": 1017,
+          "chars": 1379,
+          "tokens": 345
+        },
+        {
+          "id": "node-abortsignal-any",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 557,
+          "chars": 1351,
+          "tokens": 338
+        },
+        {
+          "id": "rust-let-else",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 238,
+          "chars": 1233,
+          "tokens": 309
+        },
+        {
+          "id": "node-fs-cp",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 281,
+          "chars": 1300,
+          "tokens": 325
+        },
+        {
+          "id": "py-itertools-batched",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 224,
+          "chars": 1347,
+          "tokens": 337
+        },
+        {
+          "id": "mdn-url-canparse",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 218,
+          "chars": 1199,
+          "tokens": 300
+        }
+      ]
+    },
+    "piSearchParallel2": {
+      "summary": {
+        "n": 6,
+        "passed": 6,
+        "errors": 0,
+        "requests": 12,
+        "httpFailures": 0,
+        "retries": 0,
+        "elapsedMs": 3840,
+        "avgMs": 640,
+        "chars": 7708,
+        "tokens": 1929
+      },
+      "cases": [
+        {
+          "id": "py-taskgroup",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 2,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 930,
+          "chars": 1379,
+          "tokens": 345
+        },
+        {
+          "id": "node-abortsignal-any",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 2,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 608,
+          "chars": 1313,
+          "tokens": 329
+        },
+        {
+          "id": "rust-let-else",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 2,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 628,
+          "chars": 1326,
+          "tokens": 332
+        },
+        {
+          "id": "node-fs-cp",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 2,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 600,
+          "chars": 1314,
+          "tokens": 329
+        },
+        {
+          "id": "py-itertools-batched",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 2,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 557,
+          "chars": 1036,
+          "tokens": 259
+        },
+        {
+          "id": "mdn-url-canparse",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 2,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 517,
+          "chars": 1340,
+          "tokens": 335
+        }
+      ]
+    },
+    "piWebSearchLiteKeyless": {
+      "summary": {
+        "n": 6,
+        "passed": 0,
+        "errors": 6,
+        "requests": 0,
+        "httpFailures": 0,
+        "retries": 0,
+        "elapsedMs": 0,
+        "avgMs": 0,
+        "chars": 732,
+        "tokens": 186
+      },
+      "cases": [
+        {
+          "id": "py-taskgroup",
+          "ok": false,
+          "error": "provider \"tavily\" is missing an API key: set the TAVILY_API_KEY env var, or fill config.apiKeys.tavily in the config fil",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 0,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 0,
+          "chars": 122,
+          "tokens": 31
+        },
+        {
+          "id": "node-abortsignal-any",
+          "ok": false,
+          "error": "provider \"tavily\" is missing an API key: set the TAVILY_API_KEY env var, or fill config.apiKeys.tavily in the config fil",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 0,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 0,
+          "chars": 122,
+          "tokens": 31
+        },
+        {
+          "id": "rust-let-else",
+          "ok": false,
+          "error": "provider \"tavily\" is missing an API key: set the TAVILY_API_KEY env var, or fill config.apiKeys.tavily in the config fil",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 0,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 0,
+          "chars": 122,
+          "tokens": 31
+        },
+        {
+          "id": "node-fs-cp",
+          "ok": false,
+          "error": "provider \"tavily\" is missing an API key: set the TAVILY_API_KEY env var, or fill config.apiKeys.tavily in the config fil",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 0,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 0,
+          "chars": 122,
+          "tokens": 31
+        },
+        {
+          "id": "py-itertools-batched",
+          "ok": false,
+          "error": "provider \"tavily\" is missing an API key: set the TAVILY_API_KEY env var, or fill config.apiKeys.tavily in the config fil",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 0,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 0,
+          "chars": 122,
+          "tokens": 31
+        },
+        {
+          "id": "mdn-url-canparse",
+          "ok": false,
+          "error": "provider \"tavily\" is missing an API key: set the TAVILY_API_KEY env var, or fill config.apiKeys.tavily in the config fil",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 0,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 0,
+          "chars": 122,
+          "tokens": 31
+        }
+      ]
+    },
+    "piWebAccessExaAnon": {
+      "summary": {
+        "n": 6,
+        "passed": 4,
+        "errors": 2,
+        "requests": 6,
+        "httpFailures": 2,
+        "retries": 0,
+        "elapsedMs": 1228,
+        "avgMs": 205,
+        "chars": 10696,
+        "tokens": 2676
+      },
+      "cases": [
+        {
+          "id": "py-taskgroup",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 239,
+          "chars": 2432,
+          "tokens": 608
+        },
+        {
+          "id": "node-abortsignal-any",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 255,
+          "chars": 2532,
+          "tokens": 633
+        },
+        {
+          "id": "rust-let-else",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 217,
+          "chars": 2226,
+          "tokens": 557
+        },
+        {
+          "id": "node-fs-cp",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 264,
+          "chars": 2398,
+          "tokens": 600
+        },
+        {
+          "id": "py-itertools-batched",
+          "ok": false,
+          "error": "**Provider:** exa\n\nError: Exa MCP rate limit reached (429). Add \"exaApiKey\" to /tmp/tmp.wmg0Yr0tua/home/agent/web-search",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 1,
+          "retries": 0,
+          "elapsedMs": 127,
+          "chars": 554,
+          "tokens": 139
+        },
+        {
+          "id": "mdn-url-canparse",
+          "ok": false,
+          "error": "**Provider:** exa\n\nError: Exa MCP rate limit reached (429). Add \"exaApiKey\" to /tmp/tmp.wmg0Yr0tua/home/agent/web-search",
+          "pass": false,
+          "hits": 0,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 1,
+          "retries": 0,
+          "elapsedMs": 126,
+          "chars": 554,
+          "tokens": 139
+        }
+      ]
+    }
+  },
+  "liveFetch": {
+    "piSearchReadPage": {
+      "summary": {
+        "n": 4,
+        "passed": 3,
+        "errors": 0,
+        "requests": 4,
+        "httpFailures": 0,
+        "retries": 0,
+        "elapsedMs": 832,
+        "avgMs": 208,
+        "chars": 15935,
+        "tokens": 3985
+      },
+      "cases": [
+        {
+          "id": "py-itertools",
+          "ok": true,
+          "pass": true,
+          "hits": 3,
+          "total": 3,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 239,
+          "chars": 6070,
+          "tokens": 1518
+        },
+        {
+          "id": "py-pathlib-walk",
+          "ok": true,
+          "pass": false,
+          "hits": 2,
+          "total": 3,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 213,
+          "chars": 4056,
+          "tokens": 1014
+        },
+        {
+          "id": "mdn-abortsignal-timeout",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 191,
+          "chars": 2717,
+          "tokens": 680
+        },
+        {
+          "id": "mdn-url-canparse",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 189,
+          "chars": 3092,
+          "tokens": 773
+        }
+      ]
+    },
+    "piWebSearchLiteFetch": {
+      "summary": {
+        "n": 4,
+        "passed": 3,
+        "errors": 0,
+        "requests": 4,
+        "httpFailures": 0,
+        "retries": 0,
+        "elapsedMs": 353,
+        "avgMs": 88,
+        "chars": 11224,
+        "tokens": 2808
+      },
+      "cases": [
+        {
+          "id": "py-itertools",
+          "ok": true,
+          "pass": true,
+          "hits": 3,
+          "total": 3,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 141,
+          "chars": 2981,
+          "tokens": 746
+        },
+        {
+          "id": "py-pathlib-walk",
+          "ok": true,
+          "pass": false,
+          "hits": 2,
+          "total": 3,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 33,
+          "chars": 4480,
+          "tokens": 1120
+        },
+        {
+          "id": "mdn-abortsignal-timeout",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 148,
+          "chars": 2242,
+          "tokens": 561
+        },
+        {
+          "id": "mdn-url-canparse",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 31,
+          "chars": 1521,
+          "tokens": 381
+        }
+      ]
+    },
+    "piWebAccessFetch": {
+      "summary": {
+        "n": 4,
+        "passed": 2,
+        "errors": 0,
+        "requests": 4,
+        "httpFailures": 0,
+        "retries": 0,
+        "elapsedMs": 1578,
+        "avgMs": 395,
+        "chars": 67039,
+        "tokens": 16761
+      },
+      "cases": [
+        {
+          "id": "py-itertools",
+          "ok": true,
+          "pass": true,
+          "hits": 3,
+          "total": 3,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 518,
+          "chars": 29696,
+          "tokens": 7424
+        },
+        {
+          "id": "py-pathlib-walk",
+          "ok": true,
+          "pass": false,
+          "hits": 2,
+          "total": 3,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 460,
+          "chars": 30137,
+          "tokens": 7535
+        },
+        {
+          "id": "mdn-abortsignal-timeout",
+          "ok": true,
+          "pass": true,
+          "hits": 2,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 358,
+          "chars": 3420,
+          "tokens": 855
+        },
+        {
+          "id": "mdn-url-canparse",
+          "ok": true,
+          "pass": false,
+          "hits": 1,
+          "total": 2,
+          "requests": 1,
+          "httpFailures": 0,
+          "retries": 0,
+          "elapsedMs": 242,
+          "chars": 3786,
+          "tokens": 947
+        }
+      ]
+    }
+  },
+  "syntheticProviderOrder": [
+    {
+      "name": "healthy parallel w=2 (exa-lite, exa-mcp, parallel, keenable)",
+      "calls": [
+        "exa-lite",
+        "parallel"
+      ],
+      "requests": 2,
+      "distinctEntriesReturned": [
+        "exa-lite",
+        "parallel"
+      ],
+      "elapsedMs": 0,
+      "chars": 100
+    },
+    {
+      "name": "primary exa-lite 503 -> same-provider exa-mcp backup w=2",
+      "calls": [
+        "exa-lite",
+        "parallel",
+        "exa-mcp"
+      ],
+      "requests": 3,
+      "distinctEntriesReturned": [
+        "exa-mcp",
+        "parallel"
+      ],
+      "elapsedMs": 0,
+      "chars": 97
+    },
+    {
+      "name": "wave 1 total failure -> advances to keenable w=2",
+      "calls": [
+        "exa-lite",
+        "parallel",
+        "exa-mcp",
+        "keenable"
+      ],
+      "requests": 4,
+      "distinctEntriesReturned": [
+        "keenable"
+      ],
+      "elapsedMs": 0,
+      "chars": 51
+    },
+    {
+      "name": "sequential w=1 preserves strict interleaved order",
+      "calls": [
+        "exa-lite",
+        "parallel",
+        "exa-mcp"
+      ],
+      "requests": 3,
+      "distinctEntriesReturned": [
+        "exa-mcp"
+      ],
+      "elapsedMs": 0,
+      "chars": 48
+    }
+  ]
+}

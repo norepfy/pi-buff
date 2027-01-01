@@ -224,50 +224,147 @@ class PiWakeTests(unittest.TestCase):
         self.run_cli("cancel", event["id"])
         self.assertEqual(self.run_cli("list")["events"], [])
 
+    def test_external_manager_metadata_is_discoverable_and_never_killed(self):
+        running = self.base / "running/session_a"
+        running.mkdir(parents=True)
+        now = int(time.time())
+        cases = [
+            ("ext_valid", "agent-delegation", "agent-delegation"),
+            ("ext_other", "custom-manager_1", "custom-manager_1"),
+            ("ext_bad_space", "bad manager", None),
+            ("ext_bad_len", "m" * 65, None),
+            ("ext_bad_type", 123, None),
+        ]
+        for key, raw_manager, _ in cases:
+            (running / f"{key}.json").write_text(json.dumps({
+                "source": "external-task", "kind": "watch_lost", "count": 1,
+                "time": now, "started": now * 1000, "pid": os.getpid(), "manager": raw_manager,
+            }))
+        tasks = {t["id"]: t for t in self.run_cli("list")["tasks"]}
+        for key, _, expected_manager in cases:
+            self.assertEqual(tasks[key]["manager"], expected_manager)
+            self.assertTrue(tasks[key]["reminder"])
+            self.run_cli("stop", key, expect_ok=False)
+        # Cancelling an external/independent entry only mutes its reminder, never kills the PID.
+        self.assertEqual(self.run_cli("cancel", "ext_valid")["status"], "reminder_cancelled")
+        tasks = {t["id"]: t for t in self.run_cli("list")["tasks"]}
+        self.assertFalse(tasks["ext_valid"]["reminder"])
+        self.assertEqual(tasks["ext_valid"]["manager"], "agent-delegation")
+
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
-    def test_cancel_leaves_task_alive_then_suppresses_exit(self):
-        gate = self.home / "go"
-        proof = self.home / "done"
-        code = f"""import pathlib, time
-for _ in range(500):
-    if pathlib.Path({str(gate)!r}).exists():
-        pathlib.Path({str(proof)!r}).touch()
-        break
-    time.sleep(.02)
-"""
-        task = self.run_cli("watch", "--background", "--label", "构建", "--", sys.executable, "-c", code)
-        key = task["id"]
-        try:
-            listed, = self.run_cli("list")["tasks"]
-            self.assertEqual((listed["id"], listed["label"], listed["manager"]), (key, "构建", "pi-wake"))
-            self.assertTrue(listed["reminder"])
-            self.assertNotIn(str(self.home), str(listed))
-            self.run_cli("cancel", key, env={"PI_WAKE_SESSION_ID": "other"}, expect_ok=False)
-            self.assertEqual(self.run_cli("cancel", key)["status"], "reminder_cancelled")
-            self.assertFalse(self.run_cli("list")["tasks"][0]["reminder"])
-        finally:
-            gate.touch()
-        for _ in range(100):
-            if not list((self.base / "running/session_a").iterdir()):
-                break
-            time.sleep(.02)
-        self.assertTrue(proof.exists())
+    def test_cancel_stops_managed_watch_and_suppresses_exit(self):
+        code = "import time; time.sleep(10)"
+        a, b = [self.run_cli("watch", "--background", "--label", "same", "--", sys.executable, "-c", code)
+                for _ in range(2)]
+        self.run_cli("cancel", a["id"], env={"PI_WAKE_SESSION_ID": "other"}, expect_ok=False)
+        result = self.run_cli("cancel", a["id"])
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["stop"], "stopped")
+        self.assertEqual([r["id"] for r in self.run_cli("list")["tasks"]], [b["id"]])
+        self.assertEqual(self.run_cli("list")["events"], [])
+        self.run_cli("cancel", a["id"], expect_ok=False)
+        result_b = self.run_cli("cancel", b["id"])
+        self.assertEqual(result_b["status"], "cancelled")
         self.assertEqual(self.run_cli("list")["tasks"], [])
         self.assertEqual(self.run_cli("list")["events"], [])
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
-    def test_stop_only_own_background_group_even_after_mute(self):
-        code = "import time; time.sleep(10)"
-        a, b = [self.run_cli("watch", "--background", "--label", "same", "--", sys.executable, "-c", code)
-                for _ in range(2)]
-        self.run_cli("stop", a["id"], env={"PI_WAKE_SESSION_ID": "other"}, expect_ok=False)
-        self.run_cli("cancel", a["id"])
-        self.assertEqual(self.run_cli("stop", a["id"])["status"], "stopped")
-        self.assertEqual([r["id"] for r in self.run_cli("list")["tasks"]], [b["id"]])
-        self.assertEqual(self.run_cli("stop", b["id"])["status"], "stopped")
-        self.assertEqual(self.wait_exit(b)["kind"], "exit_143")
-        self.assertEqual([e["id"] for e in self.run_cli("list")["events"]], [b["id"]])
-        self.run_cli("stop", b["id"], expect_ok=False)
+    def test_continuous_listener_emits_matches_ignores_nonmatches_and_stops_without_killing_producer(self):
+        feed = self.home / "feed.log"
+        feed.touch()
+        producer = self.enterContext(subprocess.Popen(
+            [sys.executable, "-c", "import sys, time; [time.sleep(0.05) for _ in range(400)]"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ))
+        self.addCleanup(producer.kill)
+        observer_code = f"""
+import pathlib, subprocess, sys, time
+path = pathlib.Path({str(feed)!r})
+cli = {str(SCRIPT)!r}
+seen = 0
+while True:
+    lines = path.read_text().splitlines()
+    for line in lines[seen:]:
+        seen += 1
+        if line.startswith("match:"):
+            subprocess.run([cli, "emit", "--source", "event_watch", "--kind", "match"], check=True)
+    time.sleep(0.05)
+"""
+        task = self.run_cli("watch", "--background", "--label", "event_watch",
+                            "--", sys.executable, "-c", observer_code)
+        listed, = self.run_cli("list")["tasks"]
+        self.assertEqual((listed["id"], listed["label"], listed["manager"], listed["reminder"]),
+                         (task["id"], "event_watch", "pi-wake", True))
+
+        def wait_events(count):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                events = self.run_cli("list")["events"]
+                if len(events) >= count:
+                    return events
+                time.sleep(0.05)
+            self.fail(f"Expected {count} events, got {self.run_cli('list')['events']!r}")
+
+        with feed.open("a") as f:
+            f.write("ignore: noise\n")
+            f.flush()
+        time.sleep(0.2)
+        self.assertEqual(self.run_cli("list")["events"], [])
+
+        with feed.open("a") as f:
+            f.write("match: first\n")
+            f.flush()
+        first = wait_events(1)
+        self.assertEqual(first[0]["kind"], "match")
+
+        with feed.open("a") as f:
+            f.write("ignore: more noise\nmatch: second\n")
+            f.flush()
+        both = wait_events(2)
+        self.assertEqual(len({e["id"] for e in both}), 2)
+        self.assertTrue(all(e["source"] == "event_watch" and e["kind"] == "match" for e in both))
+
+        # Cancelling stops listening (no exit_143 or future match), leaves producer alive.
+        res = self.run_cli("cancel", task["id"])
+        self.assertEqual((res["status"], res["stop"]), ("cancelled", "stopped"))
+        self.assertEqual(self.run_cli("list")["tasks"], [])
+        self.assertIsNone(producer.poll())
+
+        with feed.open("a") as f:
+            f.write("match: after_cancel\n")
+            f.flush()
+        time.sleep(0.3)
+        after = self.run_cli("list")["events"]
+        self.assertEqual({e["id"] for e in after}, {e["id"] for e in both})
+        self.assertIsNone(producer.poll())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_cancel_killed_before_handshake_never_mutes_active_monitor(self):
+        gate = self.home / "go"
+        code = f"""
+import pathlib, time
+while not pathlib.Path({str(gate)!r}).exists():
+    time.sleep(0.02)
+"""
+        task = self.run_cli("watch", "--background", "--label", "safe_cancel",
+                            "--", sys.executable, "-c", code)
+        for method in ("connect", "sendall"):
+            hook = """
+import os, runpy, signal, socket, sys
+method = sys.argv.pop(1)
+def crash(self, *args):
+    os.kill(os.getpid(), signal.SIGKILL)
+setattr(socket.socket, method, crash)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+            p = subprocess.run([sys.executable, "-c", hook, method, str(SCRIPT), "cancel", task["id"]],
+                               env=self.env, timeout=4)
+            self.assertEqual(p.returncode, -signal.SIGKILL)
+            self.assertFalse((self.base / "running/session_a" / (task["id"] + ".muted")).exists())
+            self.assertTrue(self.run_cli("list")["tasks"][0]["reminder"])
+        gate.touch()
+        self.assertEqual(self.wait_exit(task)["kind"], "exit_0")
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
     def test_socket_collision_neither_launches_nor_unlinks_another_monitor(self):
@@ -309,83 +406,96 @@ setattr(socket.socket, method, crash)
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
-                p = subprocess.run([sys.executable, "-c", hook, method, str(SCRIPT), "stop", task["id"]],
+                p = subprocess.run([sys.executable, "-c", hook, method, str(SCRIPT), "cancel", task["id"]],
                                    env=self.env, timeout=4)
                 self.assertEqual(p.returncode, -signal.SIGKILL)
-            self.assertEqual(self.run_cli("stop", task["id"], expect_ok=False)["status"], "unconfirmed")
+            res = self.run_cli("cancel", task["id"], expect_ok=False)
+            self.assertEqual(res["status"], "unconfirmed")
+            self.assertTrue(self.run_cli("list")["tasks"][0]["reminder"])
         finally:
             os.kill(task["pid"], signal.SIGCONT)
         time.sleep(.4)
-        self.assertEqual(self.run_cli("stop", task["id"])["status"], "stopped")
+        self.assertEqual(self.run_cli("cancel", task["id"])["status"], "cancelled")
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
     def test_concurrent_stops_share_one_signal_even_if_first_requester_dies(self):
-        log = self.home / "signals"
-        code = """
-import signal, time
+        sentinel = self.home / "signals"
+        code = r"""
+import pathlib, signal, sys, time
+sentinel = pathlib.Path(sys.argv[1])
+def record(line):
+    with sentinel.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+        fh.flush()
 def finish(*_):
-    print("term", flush=True)
+    record("term")
     time.sleep(1)
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, finish)
-print("ready", flush=True)
+record("ready")
 time.sleep(12)
 """
-        task = self.run_cli("watch", "--background", "--log", str(log), "--label", "trap",
-                            "--", sys.executable, "-c", code)
+        task = self.run_cli("watch", "--background", "--label", "trap",
+                            "--", sys.executable, "-c", code, str(sentinel))
         def expect(line):
             for _ in range(200):
-                if line in log.read_text():
+                if sentinel.exists() and line in sentinel.read_text():
                     return
                 time.sleep(.01)
-            self.fail(log.read_text())
+            self.fail(sentinel.read_text() if sentinel.exists() else "<missing>")
         expect("ready")
-        with subprocess.Popen([str(SCRIPT), "stop", task["id"]], env=self.env) as caller:
+        with subprocess.Popen([str(SCRIPT), "cancel", task["id"]], env=self.env) as caller:
             expect("term")
             caller.kill()
             caller.wait()
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(2) as pool:
-            answers = list(pool.map(lambda _: self.run_cli("stop", task["id"], expect_ok=False), range(2)))
+            answers = list(pool.map(lambda _: self.run_cli("cancel", task["id"]), range(2)))
         self.assertEqual(answers[0], answers[1])
-        self.assertEqual((answers[0]["status"], answers[0]["exit"]), ("exited", 0))
-        self.assertEqual(log.read_text().splitlines(), ["ready", "term"])
-        self.assertEqual(self.wait_exit(task)["kind"], "exit_0")
+        self.assertEqual((answers[0]["status"], answers[0]["stop"], answers[0]["exit"]), ("cancelled", "exited", 0))
+        self.assertEqual(sentinel.read_text().splitlines(), ["ready", "term"])
+        self.assertEqual(self.run_cli("list")["tasks"], [])
+        self.assertEqual(self.run_cli("list")["events"], [])
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
     def test_stop_waits_for_the_rest_of_the_group(self):
-        log = self.home / "child"
-        code = """
-import os, signal, time
+        sentinel = self.home / "child"
+        code = r"""
+import os, pathlib, signal, sys, time
+sentinel = pathlib.Path(sys.argv[1])
+def record(line):
+    with sentinel.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+        fh.flush()
 if not os.fork():
     def delayed(*_):
         time.sleep(.4)
-        print("done", flush=True)
+        record("done")
         os._exit(0)
     signal.signal(signal.SIGTERM, delayed)
-    print("ready", flush=True)
+    record("ready")
 time.sleep(12)
 """
-        task = self.run_cli("watch", "--background", "--log", str(log), "--label", "group",
-                            "--", sys.executable, "-c", code)
+        task = self.run_cli("watch", "--background", "--label", "group",
+                            "--", sys.executable, "-c", code, str(sentinel))
         for _ in range(200):
-            if log.read_text():
+            if sentinel.exists() and sentinel.read_text():
                 break
             time.sleep(.01)
-        self.assertEqual(self.run_cli("stop", task["id"])["status"], "stopped")
-        self.assertEqual(log.read_text().splitlines(), ["ready", "done"])
+        self.assertEqual(self.run_cli("cancel", task["id"])["status"], "cancelled")
+        self.assertEqual(sentinel.read_text().splitlines(), ["ready", "done"])
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
-    def test_ignored_stop_is_not_success(self):
-        code = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready',flush=True); time.sleep(3.5)"
-        log = self.home / "ready"
-        task = self.run_cli("watch", "--background", "--log", str(log), "--label", "ignore",
-                            "--", sys.executable, "-c", code)
+    def test_ignored_cancel_is_not_success_and_keeps_reminder_active(self):
+        ready = self.home / "ready"
+        code = "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(sys.argv[1]).touch(); time.sleep(3.5)"
+        task = self.run_cli("watch", "--background", "--label", "ignore",
+                            "--", sys.executable, "-c", code, str(ready))
         for _ in range(100):
-            if log.read_text():
+            if ready.exists():
                 break
             time.sleep(.01)
-        self.assertEqual(self.run_cli("stop", task["id"], expect_ok=False)["status"], "unconfirmed")
+        self.assertEqual(self.run_cli("cancel", task["id"], expect_ok=False)["status"], "unconfirmed")
         self.assertTrue(self.run_cli("list")["tasks"][0]["reminder"])
         self.assertEqual(self.wait_exit(task)["kind"], "exit_0")
 
@@ -407,6 +517,7 @@ time.sleep(12)
         for path in files:
             data = json.loads(path.read_text())
             self.run_cli("stop", path.stem, expect_ok=False)
+            self.assertIsNone(tasks[0].poll())
             self.assertNotIn("private arg", path.read_text())
             self.assertEqual(data["source"], "experiment")
             self.assertEqual(data["kind"], "watch_lost")
@@ -470,13 +581,17 @@ time.sleep(12)
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
     def test_background_start_ack_precedes_exit_and_releases_pipes(self):
-        log = self.home / "test output.log"
         gate = self.home / "release"
         code = """
 import os, signal, sys, time
 from pathlib import Path
 assert os.getsid(0) == os.getppid()
 assert sys.stdin.read() == ''
+null_id = (os.stat(os.devnull).st_dev, os.stat(os.devnull).st_ino)
+for fd in (0, 1, 2):
+    st = os.fstat(fd)
+    assert (st.st_dev, st.st_ino) == null_id
+assert sys.argv[1] == 'one argument; $HOME'
 signal.raise_signal(signal.SIGHUP)
 for _ in range(500):
     if Path('release').exists():
@@ -489,7 +604,7 @@ print('done', file=sys.stderr)
 sys.exit(7)
 """
         arg = "one argument; $HOME"
-        proc = subprocess.run([str(SCRIPT), "watch", "--background", "--log", log.name, "--label",
+        proc = subprocess.run([str(SCRIPT), "watch", "--background", "--label",
                                "build", "--", sys.executable, "-c", code, arg], cwd=self.home,
                               env=self.env, input="not forwarded", capture_output=True, text=True, timeout=4)
         try:
@@ -498,19 +613,17 @@ sys.exit(7)
             task = json.loads(proc.stdout)
             self.assertTrue(task["ok"])
             self.assertEqual(task["status"], "started")
-            self.assertEqual(task["log"], str(log))
+            self.assertNotIn("log", task)
             self.assertRegex(task["id"], r"^[0-9a-f]{16}$")
             marker = self.base / "running/session_a" / (task["id"] + ".json")
             data = json.loads(marker.read_text())
             self.assertEqual((data["source"], data["pid"]), ("build", task["pid"]))
             self.assertNotIn(arg, marker.read_text())
-            self.assertNotIn(log.name, marker.read_text())
             self.assertFalse((self.base / "inbox/session_a").exists())
         finally:
             gate.touch()
         self.assertEqual(self.wait_exit(task)["kind"], "exit_7")
-        self.assertEqual(log.read_text(), arg + "\ndone\n")
-        self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+        self.assertEqual({p.name for p in self.home.iterdir()}, {"wake", "release"})
         self.assertEqual(len(list((self.base / "inbox/session_a").glob("*.json"))), 1)
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
@@ -519,7 +632,7 @@ sys.exit(7)
             task = self.run_cli("watch", "--label", "fast", "--background", "--", sys.executable,
                                 "-c", f"print('not part of ack'); raise SystemExit({status})")
             self.assertEqual(task["status"], "started")
-            self.assertIsNone(task["log"])
+            self.assertNotIn("log", task)
             self.assertEqual(self.wait_exit(task)["kind"], f"exit_{status}")
 
     @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
@@ -531,22 +644,20 @@ sys.exit(7)
         # The requested destination is session_a, even when a nested session has its own listener.
         for current, marker in (("session_a", None), ("session_a", "other"), ("other", "other"), (None, None)):
             env = dict(PI_CODING_AGENT="true", PI_SESSION_ID=current, PI_WAKE_ACTIVE_SESSION=marker)
-            failure = self.run_cli(*cmd, "--log", str(log), *argv, env=env, expect_ok=False)
+            failure = self.run_cli(*cmd, *argv, env=env, expect_ok=False)
             self.assertIn("/reload", failure["error"])
         self.run_cli(*cmd, "--", expect_ok=False)
-        self.run_cli("watch", "--log", str(log), "--label", "test", *argv, expect_ok=False)
+        for bad in ((*cmd, "--log", str(log), *argv), ("watch", "--log", str(log), "--label", "test", *argv)):
+            self.run_cli(*bad, expect_ok=False)
         self.assertFalse(self.base.exists())
         self.assertFalse(log.exists())
-        log.write_text("preserve")
-        link = self.home / "other.log"
-        link.symlink_to(log)
-        for path in (log, link):
-            self.run_cli(*cmd, "--log", str(path), *argv, expect_ok=False)
-        self.assertEqual(log.read_text(), "preserve")
-        for exe in (self.home / "absent", log):
+        nonexec = self.home / "not_exec"
+        nonexec.write_text("preserve")
+        for exe in (self.home / "absent", nonexec):
             outcome = self.run_cli(*cmd, "--", str(exe), expect_ok=False)
             self.assertFalse(outcome["ok"])
             self.assertNotEqual(outcome.get("status"), "unknown")
+            self.assertNotIn("log", outcome)
         self.assertFalse(proof.exists())
         self.assertEqual(list(self.base.rglob("*.json")), [])
 
@@ -570,6 +681,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         result = json.loads(p.stdout)
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "unknown")
+        self.assertNotIn("log", result)
         marker, = (self.base / "running/session_a").glob("*.json")
         self.assertEqual(marker.stem, result["id"])
         self.assertEqual(json.loads(marker.read_text())["kind"], "watch_lost")

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { chmod, mkdtemp, rm, stat, readFile, writeFile, symlink, mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -6,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireLock, inspectLock, loadConfig, prepareState, readPrivateJson, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 
-const config = { version: 2, allowlist: [], commands: {}, pushTarget: null, brand: "feishu", appId: "cli_test", appSecret: "super-secret" };
+const config = { version: 2, allowlist: [], commands: {}, brand: "feishu", appId: "cli_test", appSecret: "super-secret" };
 test("credentials and ignore are project-local with private permissions; no global fallback", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-storage-"));
   try {
@@ -51,6 +52,21 @@ test("exclusive lock prevents duplicate project listeners and releases idempoten
     await assert.rejects(acquireLock(root), /ownership unverified/);
     assert.deepEqual(await readPrivateJson(lockPath), { pid: 0 });
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a controller crash releases its reservation for one new listener", async t => {
+  const root = await mkdtemp(join(tmpdir(), "lark-owner-crash-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = `import { acquireLock } from "${import.meta.resolve("../../../../packages/pi-lark/src/storage.ts")}";
+    const owner = await acquireLock(process.argv[1]);
+    process.kill(process.pid, "SIGKILL");`;
+  const child = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script, root],
+    { encoding: "utf8", timeout: 10000 });
+  assert.equal(child.signal, "SIGKILL", child.stderr);
+  assert.equal((await inspectLock(root)).state, "stale");
+  const unlock = await acquireLock(root);
+  await assert.rejects(acquireLock(root), /ownership unverified/);
+  await unlock();
 });
 
 test("dead owner is recovered once; unresponsive socket is never reclaimed", async () => {
@@ -104,12 +120,7 @@ test("user and group grants are validated independently", () => {
   }
 });
 
-test("config rejects malformed push targets and allowlists", () => {
-  const target = { version: 1, appId: config.appId, chatId: "oc_team", chatType: "group" };
-  for (const pushTarget of [undefined, {}, { ...target, chatId: "../escape" }, { ...target, version: 2 }])
-    assert.throws(() => validateConfig({ ...config, pushTarget }), /pushTarget/);
-  assert.deepEqual(validateConfig({ ...config, pushTarget: { ...target, extra: "dropped" } }).pushTarget,
-    { ...target, setBy: "", setAt: "" });
+test("config rejects malformed allowlists", () => {
   for (const allowlist of [undefined, ["ou_a", 7]])
     assert.throws(() => validateConfig({ ...config, allowlist }), /allowlist/);
 });

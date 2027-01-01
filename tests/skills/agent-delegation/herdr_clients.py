@@ -170,18 +170,11 @@ def exercise_pi():
             check_recursive(call, panes, panes())
             # A real child Pi invokes the native CLI; the root never launches Codex.
             before = panes()
-            assert call("grant", "--kind", "codex")["status"] == "granted" and panes() == before
             review = call("run", "--task", "tree-review", "--", "--tools", "bash")
             assert json.loads(review["result"])["result"] == "first-ok", review
             second = call("ask", review["receipt"], "--task", "tree-review")
-            assert json.loads(second["result"])["result"] == "first-ok", second
-            assert call("revoke", "--kind", "codex")["status"] == "revoked"
-            denied = call("ask", second["receipt"], "--task", "tree-review")
-            assert json.loads(denied["result"])["reason"] == "root_grant_revoked", denied
-            call("grant", "--kind", "codex")
-            resumed = call("ask", denied["receipt"], "--task", "tree-review")
-            assert json.loads(resumed["result"])["result"] == "first-ok" and panes() == before, resumed
-            print("PASS: Pi → Pi → Codex root grant, ask, revoke and re-grant", flush=True)
+            assert json.loads(second["result"])["result"] == "first-ok" and panes() == before, second
+            print("PASS: Pi → Pi → Codex delegated invocation and ask", flush=True)
             prior = set(agent.glob("sessions/*/*.jsonl"))
             first = call("run", "--task", "original")
             session, = set(agent.glob("sessions/*/*.jsonl")) - prior
@@ -256,12 +249,12 @@ def exercise(kind):
         if not ok:
             raise RuntimeError(f"{kind}: {detail}")
 
-    refusal = run("run", "--authorized", "session", "--kind", kind, "--task", "QuotaProbe-" + uuid4().hex, code=1)
+    refusal = run("run", "--kind", kind, "--task", "QuotaProbe-" + uuid4().hex, code=1)
     reason = "quota_exhausted" if kind == "codex" else "insufficient_balance"
     check(refusal["status"] == "failed" and refusal["reason"] == reason and refusal["cleanup"] == "closed"
           and "private loopback error" not in json.dumps(refusal), "wrong refusal or cleanup")
     check(all(p["pane_id"] != refusal["pane"] for p in herdr("pane", "list")["panes"]), "refused pane left open")
-    job = run("run", "--authorized", "session", "--kind", kind, "--task", "Verify-" + uuid4().hex)
+    job = run("run", "--kind", kind, "--task", "Verify-" + uuid4().hex)
     check(job["cleanup"] == "closed" and job["result"] == "first-ok", "first turn or cleanup failed")
     check(all(p["pane_id"] != job["pane"] for p in herdr("pane", "list")["panes"]), "pane left after return")
     if kind == "codex":
@@ -284,7 +277,7 @@ def exercise(kind):
     for who in ("dispatcher", "user", "both"):
         probe = "SteerProbe-" + uuid4().hex
         woken = wake_probe(env, root / ("wake-" + probe))
-        job = run("run", "--authorized", "session", "--kind", kind, "--async", "--task", probe)
+        job = run("run", "--kind", kind, "--async", "--task", probe)
         pane = job["pane"]
         try:
             deadline = time.monotonic() + 30
@@ -297,7 +290,13 @@ def exercise(kind):
                 if who == "dispatcher" or (who == "both" and update == "Add-two"):
                     if who == "both":
                         herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
-                    check(run("steer", job["receipt"], "--task", update)["status"] == "queued", "not queued")
+                    if who == "both" and kind != "codex":
+                        check(run("steer", job["receipt"], "--task", update, code=1)["reason"] == "draft_unsafe",
+                              "expected draft_unsafe after user focus")
+                        herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
+                        continue
+                    queued = run("steer", job["receipt"], "--task", update)
+                    check(queued["status"] == "queued" and queued["verified"] is False, "not queued")
                     herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
                 else:
                     herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
@@ -316,7 +315,7 @@ def exercise(kind):
                 herdr("pane", "close", pane)
     for key in ("PI_SESSION_ID", "PI_WAKE_ACTIVE_SESSION", "PI_WAKE_ROOT"):
         env.pop(key)
-    job = run("run", "--authorized", "session", "--kind", kind, "--keep", "--async", "--task", "First-" + uuid4().hex)
+    job = run("run", "--kind", kind, "--keep", "--async", "--task", "First-" + uuid4().hex)
     pane = job["pane"]
     try:
         deadline = time.monotonic() + 30

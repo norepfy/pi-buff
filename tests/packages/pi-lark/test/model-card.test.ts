@@ -16,4 +16,6 @@ test("model picker emits callback buttons and parses only valid actions", () => 
   assert.equal(parseModelCardAction({ action: "set_model", key: "openai/fast" })?.action, "set_model");
   assert.equal(parseModelCardAction({ action: "models", provider: "openai", page: 0 })?.action, "models");
   assert.equal(parseModelCardAction({ action: "set_model" }), undefined);
+  for (const page of [null, "", undefined, true, false, {}, [], "00", "0.5", "-1", " 0", "1e2", "9007199254740992"])
+    assert.equal(parseModelCardAction({ action: "models", provider:"demo", page }), undefined);
 });

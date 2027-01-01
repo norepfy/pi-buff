@@ -211,3 +211,17 @@ test("refuses ambiguous or empty searches", async () => {
   for (const args of [{}, { query: " " }, { query: "x".repeat(1000) }, { query: "x", id: "a" }, { query: "x", offset: 1 }])
     await assert.rejects(recall([], args), /query/);
 });
+
+test("a matched call does not quote its neighbors; the source and cross-call queries remain available", async () => {
+  const entry = message("batch", "") as Extract<SessionEntry, {type:"message"}>;
+  entry.message = {role:"assistant",content:["first","middle","last"].map(id =>
+    ({type:"toolCall", name:"read", id, arguments:{path:id}}))} as typeof entry.message;
+  const source = await recall([entry], {id:"batch"});
+  assert.match(source, /first.*middle.*last/s);
+  for (const args of [{query:"middle"}, {search:"middle"}]) {
+    const hit = await recall([entry], args);
+    assert.match(hit, /middle/);
+    assert.doesNotMatch(hit, /first|last/);
+  }
+  assert.match(await recall([entry], {query:"(call=first)\nread"}), /first.*middle/s);
+});

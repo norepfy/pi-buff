@@ -6,7 +6,7 @@ import { events, exit } from "./event-fixture.mjs";
 const source = process.argv[2]
   ? pathToFileURL(resolve(process.argv[2], "extensions/checkpoint.ts"))
   : new URL("../../../packages/pi-compact/extensions/checkpoint.ts", import.meta.url);
-const { checkpoint } = await import(source.href);
+const { handoff } = await import(source.href);
 
 // Replay the reviewer's seeded mix of observations, notes, corrections and
 // tool traffic. Reuse job labels to exercise both recoveries and regressions.
@@ -44,7 +44,7 @@ function probe(seed, cap) {
     }
   }
   const branch = sm.getBranch();
-  const s = checkpoint(branch, branch.length, cap) ?? "";
+  const s = handoff(branch, branch.length, cap)?.summary ?? "";
   let right = 0, stale = 0, fail = 0, failKept = 0;
   for (const [name, code] of jobs) {
     const current = s.includes(exit(name, code).text);

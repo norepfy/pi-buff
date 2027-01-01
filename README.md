@@ -46,7 +46,7 @@ Choose a scope, confirm, then run `/reload` in Pi. Delegation needs Herdr or Ter
 
 - **Paths:** Skills → `.agents/skills/` or `~/.agents/skills/`. Prompts & extensions → `.pi/` or `~/.pi/agent/` (override: `PI_CODING_AGENT_DIR`).
 - **Examples:** `npx pibuff --help` · `npx pibuff@latest check` · `npx pibuff@latest update`
-- **Interactive:** Install and uninstall confirmation defaults to No. `update` preselects pending skill and extension updates, but not prompts unless specified with `--prompt`. Press Space to toggle items or Enter to apply the selection immediately.
+- **Interactive:** Manage preselects the chosen scope’s installed items, lets you uncheck all, previews exact actions and paths, and confirms before applying (default: No). `update` preselects pending skill and extension updates (prompts only when selected or passed via `--prompt`); Space toggles, Enter applies directly, and deselecting only skips (never removes).
 - **Non-TTY:** `update` needs `-y`; installs need `-p`/`--project` or `-g`/`--global`, `-y`, and selectors.
 - **Scopes & updates:** `check` is read-only. `update` checks first and lists only available or interrupted updates. Both scan Project and Global unless narrowed with `-p`, `-g`, or selectors.
 - **Pinned CLI vs upstream:** Even `--help` refreshes the catalog via Git. Pinning `pibuff` pins the CLI, not resources. If refresh fails, the CLI warns and uses a verified local cache, skipping prompt updates. Without a usable cache it reports an error.
@@ -123,11 +123,12 @@ The bot uses `pi-peer` to send this message to `super`. Send another message if 
 <details>
 <summary>Managed sessions: <code>pi:session-entry</code></summary>
 
-`pi-lark` offers this event in authorized DMs and groups. Access follows the sender’s individual or group grant; only the admin can change access and the project push target. `pi-peer` can use any trusted provider that follows the same contract. Local peer messaging and ordinary bot replies work independently.
+`pi-lark` offers this event in authorized DMs and groups. Access follows the sender’s individual or group grant; only the admin can change access. `pi-peer` can use any trusted provider that follows the same contract. Local peer messaging and ordinary bot replies work independently.
 
 - **Bind.** The host sets `PI_SESSION_ENTRY=managed` before launching Pi. On each `session_start`, the provider calls `pi.events.emit("pi:session-entry", { ctx, current })`. Match by `ctx.sessionManager` in either load order. Without a matching event, managed sessions (including delegated Pi sessions) have no peer access. They never fall back to local privileges.
 - **Optional actions.** `await current().command(name, input?, signal?)` invokes a tool through the current session, independently of slash commands. A provider opts in with `offer(handler, { model: true })`. It validates `input` and returns the result. The caller supplies no identity, binding, approval or executable. No local fallback in managed sessions.
 - **Check access.** Call `current()` before any asynchronous work. It throws outside a live request. The returned object exposes a cancellation `signal`. Call `await authorize(signal?)` on it to recheck access without prompting. Do not act after rejection, cancellation or a request change.
+- **Background correlation.** During a single incoming request, Wake offers `pi:background-launch` with `{ ctx }`. If a consumer sets `register(id, launch, pending?)`, Wake gives the Bash call a private `PI_WAKE_LAUNCH` directory. A trusted producer registers each new job by creating an empty file named for its ID there and including the directory basename as `launch` in the event. An optional `pending()` lets the consumer release cancelled returns. No stdout parsing. This correlates same-account tools, not a sandbox against malicious shell code. Before queuing a notification, emit `pi:background-events` with `{ ctx, details, ids, launch, tick? }`. Match the live session, original details object, job ID and launch receipt. Only a repeating timer supplies `tick` (scheduled Unix milliseconds); accept each increasing occurrence once while `pending()` holds. To separate private returns, first emit `pi:background-batch` with `{ ctx, ids, isolate: new Set() }` and queue IDs added to that set individually. Notifications confer no authority. Never infer a task from event text or restore a grant from history.
 
 </details>
 

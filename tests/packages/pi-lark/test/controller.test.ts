@@ -7,18 +7,15 @@ import { join } from "node:path";
 import { ui } from "../../../../packages/pi-lark/src/i18n.ts";
 import { BotController, ProgressMessage, splitText } from "../../../../packages/pi-lark/src/controller.ts";
 import { readConfigSnapshot, updateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotConfig, BotTransport, IncomingMessage, PushTarget, Sender, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
-
-const teamTarget: PushTarget = {
-  version: 1, appId: "cli_test", chatId: "oc_team", chatType: "group", setBy: "ou_admin", setAt: "2026-01-01T00:00:00Z",
-};
+import { splitSendText } from "../../../../packages/pi-lark/src/send.ts";
+import type { BotConfig, BotTransport, IncomingMessage, Sender, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
 
 async function fixture(prefix: string, overrides: Partial<BotConfig> = {}) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   const config: BotConfig = {
     version: 2, locale: "en", brand: "feishu", appId: "cli_test", appSecret: "secret",
     adminId: "ou_admin", allowlist: ["ou_a", "ou_b", "ou_x", "ou_other", "ou_allowed"],
-    groups: [], pushTarget: null, commands: {}, ...overrides,
+    groups: [], commands: {}, ...overrides,
   };
   await writePrivateJson(join(dir, "config.json"), config);
   return { dir, config };
@@ -69,53 +66,6 @@ function settingsHarness() {
   return { transport, workers, calls, change };
 }
 
-test("deferred answers preserve exact text, stop on uncertain delivery and check access between parts", async () => {
-  const { dir, config } = await fixture("deferred-");
-  const { transport, workers } = settingsHarness();
-  const bot = new BotController({ config, transport, workers, stateDir: dir });
-  const origin = { action: "entry" as const, senderId: "ou_a", chatId: "chat_ou_a" };
-  const answer = (replyText: string) => bot.handleWorkerRequest("ou_a", { ...origin, replyText });
-  try {
-    await bot.start(); await bot.receive(msg("question")); await bot.drain();
-    transport.sends.length = 0;
-    for (const value of ["测".repeat(4001), "🐣".repeat(32000)]) {
-      assert.equal((await answer(value)).ok, true);
-      assert.equal(transport.sends.map(m => m.text).join(""), value);
-      assert(transport.sends.every(m => m.chat === origin.chatId && Buffer.byteLength(m.text) <= 12000));
-      transport.sends.length = 0;
-    }
-    const pair = ["a".repeat(25000), "b".repeat(25000)];
-    const sent = await Promise.all(pair.map(answer));
-    assert(sent.every(result => result.ok));
-    const combined = transport.sends.map(m => m.text).join("");
-    assert(combined === pair.join("") || combined === pair.reverse().join(""));
-    transport.sends.length = 0;
-    assert.equal((await answer("x".repeat(256001))).ok, false);
-    const send = transport.send.bind(transport);
-    let tries = 0;
-    transport.send = async (...args) => {
-      if (++tries === 2) throw Error("private diagnostic");
-      return send(...args);
-    };
-    const failed = await answer("测".repeat(9000));
-    assert.equal(failed.ok, false);
-    assert.match(failed.text, /1\/3 parts confirmed.*unknown.*notified/i);
-    assert.doesNotMatch(failed.text, /private diagnostic/);
-    assert.equal(tries, 3);
-    assert.equal(transport.sends.length, 2);
-    assert.match(transport.sends[1].text, /incomplete/);
-    transport.sends.length = 0;
-    transport.send = async (...args) => {
-      const id = await send(...args);
-      await updateConfig(dir, c => { c.allowlist = []; });
-      return id;
-    };
-    assert.equal((await answer("测".repeat(9000))).ok, false);
-    assert.equal(transport.sends.length, 1);
-    assert.equal((await bot.handleWorkerRequest("ou_a", origin)).ok, false);
-  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
-});
-
 test("a live chat switches UI language without replacing the worker or altering replies", async () => {
   const { dir, config } = await fixture("lark-locale-", { locale: undefined });
   const transport = new FakeTransport();
@@ -134,8 +84,8 @@ test("a live chat switches UI language without replacing the worker or altering 
       assert.match(transport.sends.at(-1)!.text, locale === "en" ? /Current model/ : /当前模型/);
       await bot.receive({ ...msg("prompt-" + locale), text: "Test 原文" });
       await bot.drain();
-      assert.match(transport.sends.at(-1)!.text, locale === "en" ? /Working/ : /处理/);
-      assert.equal(transport.updates.at(-1), "Test 原文");
+      assert.equal(transport.sends.at(-1)!.text, "Test 原文");
+      assert.equal(transport.updates.length, 0);
     }
   } finally {
     await bot.stop();
@@ -345,7 +295,7 @@ test("controller deduplicates across restart, reuses per-user worker and sends s
 });
 
 test("each commentary bubble stays in the source chat and later tools and final answer use fresh cards", async () => {
-  const { dir, config } = await fixture("lark-milestones-", { groups: ["oc_shared"], pushTarget: teamTarget });
+  const { dir, config } = await fixture("lark-milestones-", { groups: ["oc_shared"] });
   const transport = new FakeTransport();
   const last = new Map<string, string>();
   transport.update = async (id, text) => { last.set(id, text); };
@@ -385,13 +335,14 @@ test("messages are handed off without model completion; output and stop are chat
     assert.equal(transport.sends.length, 0, "handoff creates no placeholder reply tied to an input");
     sink!({ type: "done", text: "combined answer" }); await bot.drain();
     sink!({ type: "done", text: "background follow-up" }); await bot.drain();
-    assert.deepEqual(transport.updates, ["combined answer", "background follow-up"]);
+    assert.deepEqual(transport.sends.map(s => s.text), ["combined answer", "background follow-up"]);
+    assert.deepEqual(transport.updates, []);
     assert(transport.sends.every((s) => s.reply === undefined));
     await bot.receive({ ...msg("stop"), text: "/stop" }); await bot.drain();
     assert.equal(interrupts, 1, "stop reaches Pi even when no handoff is pending");
     assert.deepEqual(deliveries, ["first", "second"]);
     await bot.stop(); sink!({ type: "done", text: "late" });
-    assert(!transport.updates.includes("late"));
+    assert(!transport.sends.some(s => s.text === "late"));
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -589,8 +540,8 @@ test("handoffs preserve per-chat order without blocking other chats during start
     await bot.receive(msg("two")); await bot.receive(msg("other", "ou_b"));
     // Admission barrier via a standalone user job finishing, without a sleep.
     const otherDone = deferred();
-    const original = transport.update.bind(transport);
-    transport.update = async (...args) => { await original(...args); if (args[1] === "other") otherDone.resolve(); };
+    const original = transport.startStream.bind(transport);
+    transport.startStream = async (chat, text) => { const s = await original(chat, text); if (text === "other") otherDone.resolve(); return s; };
     await otherDone.promise;
     assert.deepEqual(order, ["one", "other"]);
     assert.equal(transport.sends.filter((x) => x.reply === "two").length, 0, "queued messages stay silent until execution");
@@ -606,7 +557,7 @@ test("group members share ordered handoffs, isolated from DMs and other groups",
   const calls: string[] = [], senders: unknown[] = [];
   const workers: WorkerFactory = { async open(key) { return { async run(text, emit, _signal, sender?: Pick<IncomingMessage, "userId" | "chatType" | "chatId">) {
     calls.push(`${key}|${text}`);
-    if (key === "group:oc_x") senders.push(sender);
+    if (key === "group:oc_x") senders.push({ userId: sender?.userId, chatType: sender?.chatType, chatId: sender?.chatId });
     if (text === "first") { began.resolve(); await gate.promise; }
     if (text === "other") otherDone.resolve();
     emit({ type: "done", text });
@@ -667,7 +618,7 @@ for (const locale of ["en", "zh"] as const) {
       };
       const bot = new BotController({ config, stateDir: dir, transport, workers: {
         async open() { return {
-          async isIdle() {
+          async readyForInput() {
             if (calls.length !== 1) return true;
             await busy.promise;
             return false;
@@ -745,7 +696,7 @@ test("/stop bypasses a full FIFO, checks authorization, isolates chats and never
     assert.equal(calls.length, 21, "only the active group turn stops; queued messages still run");
     assert.equal(calls.filter((s) => s.endsWith("|first")).length, 1);
     assert.equal(bot.status.queued, 0, "handoff accounting is released");
-    assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "reply", text: "late" })).ok, false);
+    assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "send", senderId: "ou_b", to: "oc_room", text: "late" })).ok, false);
     await bot.receive({ ...msg("idle-stop"), text: "/stop" }); await bot.drain();
     assert(transport.sends.some((s) => s.reply === "idle-stop" && s.text === "No active session."));
     assert.deepEqual(errors, []);
@@ -865,9 +816,11 @@ test("stop during completion update prevents subsequent final answer sends", asy
   const { dir, config } = await fixture("lark-final-stop-");
   const began = deferred(); const gate = deferred();
   const transport = new FakeTransport();
-  transport.update = async (_id, text) => {
+  const origStart = transport.startStream.bind(transport);
+  transport.startStream = async (chat, text) => {
+    const stream = await origStart(chat, text);
     if (text === "should-not-send") { began.resolve(); await gate.promise; }
-    transport.updates.push(text);
+    return stream;
   };
   const workers: WorkerFactory = { async open() { return { async run(_text, emit) {
     emit({ type: "done", text: "should-not-send" });
@@ -876,8 +829,8 @@ test("stop during completion update prevents subsequent final answer sends", asy
   try {
     await bot.start(); await bot.receive(msg("one")); await began.promise;
     const stopping = bot.stop(); gate.resolve(); await stopping;
-    assert(!transport.sends.some((x) => x.text === "should-not-send"));
-    assert(transport.updates.includes("should-not-send"));
+    assert.equal(transport.sends.filter((x) => x.text === "should-not-send").length, 1);
+    assert.equal(transport.updates.length, 0);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -891,7 +844,7 @@ test("worker failures are reported, next message still runs", async () => {
   const bot = new BotController({ config, stateDir: dir, transport, workers, onError: () => { errors++; } });
   try {
     await bot.start(); await bot.receive(msg("bad")); await bot.receive(msg("good")); await bot.drain();
-    assert(errors > 0); assert(transport.updates.includes("success"));
+    assert(errors > 0); assert(transport.sends.some(x => x.text === "success"));
     assert(!transport.sends.some((x) => x.text.includes("secret")));
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
@@ -1072,54 +1025,53 @@ test("file delivery is routed to the originating chat and reports failures witho
   try {
     await bot.start();
     await bot.receive({ ...msg("input", "ou_a"), chatId: "oc_user" }); await bot.drain();
-    const sent = await bot.handleWorkerRequest("ou_a", { action: "reply", path: "/tmp/result.xlsx", name: "result.xlsx" });
+    const sent = await bot.handleWorkerRequest("ou_a", { action: "send", to: "oc_user", path: "/tmp/result.xlsx", name: "result.xlsx" });
     assert.deepEqual(files, [{ chat: "oc_user", path: "/tmp/result.xlsx", name: "result.xlsx" }]);
     assert.equal(sent.ok, true);
     transport.sendFile = async () => { throw new Error("upload failed"); };
-    const failed = await bot.handleWorkerRequest("ou_a", { action: "reply", path: "/tmp/result.xlsx" });
+    const failed = await bot.handleWorkerRequest("ou_a", { action: "send", to: "oc_user", path: "/tmp/result.xlsx" });
     assert.equal(failed.ok, false);
     assert.equal(files.length, 1, "failed sends are not retried");
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("reply uses only the authorized bound chat, with independent file/text outcomes and no fallback", async () => {
-  const { dir, config } = await fixture("lark-reply-", { pushTarget: teamTarget });
+test("send delivers to explicit target with independent file/text outcomes and no fallback", async () => {
+  const { dir, config } = await fixture("lark-reply-");
   const transport = new FakeTransport(), files: string[] = [];
   const bot = new BotController({ config, stateDir: dir, transport, workers: {
     async open() { return { async run() {}, async close() {} }; }, async close() {}, async reset() {},
   } });
   const ask = async (text: string) => { await bot.receive(msg(text)); await bot.drain(); };
-  const reply = (text = "result") => bot.handleWorkerRequest("ou_a", { action: "reply", text });
-  const both = () => bot.handleWorkerRequest("ou_a", { action: "reply", path: "report", text: "delivered" });
+  const reply = (text = "result") => bot.handleWorkerRequest("ou_a", { action: "send", to: "oc_user", text });
+  const both = () => bot.handleWorkerRequest("ou_a", { action: "send", to: "oc_user", path: "report", text: "delivered" });
   try {
     await bot.start();
-    assert.equal((await reply()).ok, false);
     await ask("first");
-    assert.deepEqual(await reply(), { ok: true, text: "Sent" });
-    assert.deepEqual(transport.sends.map(s => [s.chat, s.text]), [["chat_ou_a", "result"]]);
-    assert.equal((await reply("x".repeat(12001))).ok, false);
+    assert.match((await reply()).text, /Sent to group oc_user/);
+    assert.deepEqual(transport.sends.map(s => [s.chat, s.text]), [["oc_user", "result"]]);
     transport.sendFile = async chat => { files.push(chat); return "file"; };
     assert.equal((await both()).ok, true);
     const send = transport.send;
     transport.send = async () => { throw new Error("ambiguous"); };
     assert.match((await both()).text, /File sent.*Text: Delivery unknown.*Check chat/);
     transport.send = send;
-    assert.deepEqual(files, ["chat_ou_a", "chat_ou_a"]);
+    assert.deepEqual(files, ["oc_user", "oc_user"]);
     transport.sendFile = async () => { throw new Error("upload failed"); };
     assert.match((await both()).text, /Text not sent/);
     assert.equal(transport.sends.length, 2);
-    for (const cmd of ["/stop", "/new"]) {
-      await ask(cmd);
-      assert.equal((await reply()).ok, false);
-      await ask("after " + cmd);
-      assert.equal((await reply()).ok, true);
-    }
+    await ask("/stop");
+    assert.equal((await reply()).ok, true, "/stop acts like native Esc and keeps valid reports live");
+    const report = (text = "result") => bot.handleWorkerRequest("ou_a", { action: "send", senderId: "ou_a", to: "ou_a", text });
+    await ask("/new");
+    assert.equal((await report()).ok, false, "/new closes old bound report route");
+    await ask("after /new");
+    assert.equal((await report()).ok, true);
     const file = join(dir, "config.json");
     await writePrivateJson(file, { ...config, allowlist: [] });
-    assert.equal((await reply()).ok, false);
+    assert.equal((await report()).ok, false);
     await writePrivateJson(file, config);
-    assert.equal((await reply()).ok, false, "regrant alone is not a fresh input");
-    assert(transport.sends.every(s => s.chat === "chat_ou_a"));
+    assert.equal((await report()).ok, false, "regrant alone is not a fresh input");
+    assert(transport.sends.some(s => s.chat === "oc_user"));
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -1145,20 +1097,21 @@ for (const wholeGroup of [false, true]) {
     }
     try {
       await bot.start(); await ask("ou_a");
-      const pending = bot.handleWorkerRequest("group:oc_room", { action: "reply", senderId: "ou_a", path: "report" });
+      const pending = bot.handleWorkerRequest("group:oc_room", { action: "send", senderId: "ou_a", to: "oc_room", path: "report" });
       await uploading.promise;
       await ask("ou_b");
       if (!wholeGroup) {
         await writePrivateJson(join(dir, "config.json"), { ...config, allowlist: ["ou_a"] });
-        const denied = await bot.handleWorkerRequest("group:oc_room", { action: "reply", senderId: "ou_b", path: "other" });
+        const denied = await bot.handleWorkerRequest("group:oc_room", { action: "send", senderId: "ou_b", to: "oc_room", path: "other" });
         assert.equal(denied.ok, false);
-        assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "reply", text: "stale" })).ok, false);
+        assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "send", senderId: "ou_b", to: "oc_room", text: "stale" })).ok, false);
       }
       proceed.resolve();
       assert.equal((await pending).ok, true);
       assert.equal(delivered, true);
       output({ type: "done", text: "answer for A" }); await bot.drain();
-      assert.deepEqual(transport.updates, ["answer for A"]);
+      assert(transport.sends.some(s => s.text === "answer for A"));
+      assert.deepEqual(transport.updates, []);
     } finally { proceed.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
   });
 }
@@ -1179,84 +1132,12 @@ test("group replies recheck access after upload; revocation blocks the file and 
   try {
     await bot.start();
     await bot.receive({ ...msg("ask", "ou_member"), chatId: "oc_room", chatType: "group", mentionedBot: true }); await bot.drain();
-    assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "reply", text: "ok" })).ok, true);
-    const result = await bot.handleWorkerRequest("group:oc_room", { action: "reply", path: "p", text: "caption" });
+    assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "send", senderId: "ou_member", to: "oc_room", text: "ok" })).ok, true);
+    const result = await bot.handleWorkerRequest("group:oc_room", { action: "send", senderId: "ou_member", to: "oc_room", path: "p", text: "caption" });
     assert.equal(result.ok, false);
     assert.equal(delivered, false);
     assert.deepEqual(transport.sends.map(s => [s.chat, s.text]), [["oc_room", "ok"]]);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test("only the admin can set, replace and clear the persisted push target in chat", async () => {
-  const { dir, config } = await fixture("lark-push-");
-  const { transport, workers, change } = settingsHarness();
-  const notices: string[] = [];
-  const bot = new BotController({ config, stateDir: dir, transport, workers, onNotice: (text) => notices.push(text) });
-  const restored = new BotController({ config, stateDir: dir, transport, workers });
-  const set = "version_control 项目 on_hold_long 和 oc_example 通知 (@scope/pkg) 以后推送到这里", clear = "清除推送目标";
-  try {
-    await bot.start();
-    assert.equal((await bot.push("nothing yet")).ok, false, "no target means no pushing");
-    await change(bot, management("not-admin", set, "ou_a"), "set-here", false);
-    assert.equal(bot.status.pushTarget, undefined);
-    await change(bot, management("dm", set), "set-here");
-    assert.deepEqual(bot.status.pushTarget, { chatId: "chat_ou_admin", chatType: "p2p" });
-    await change(bot, { ...management("group", set), chatId: "oc_team", chatType: "group", mentionedBot: true }, "set-here");
-    assert.equal(notices.length, 2);
-    assert(notices.every((text) => text.includes("push target")));
-    const target = (await readConfigSnapshot(dir))?.config.pushTarget;
-    assert.equal(target?.chatId, "oc_team");
-    assert.equal(target?.setBy, "ou_admin");
-    assert.deepEqual(bot.status.pushTarget, { chatId: "oc_team", chatType: "group" });
-    await change(bot, management("unauthorized-clear", clear, "ou_a"), "clear-target", false);
-
-    transport.sends.length = 0;
-    assert.equal((await bot.push("build finished")).ok, true);
-    assert.deepEqual(transport.sends, [{ chat: "oc_team", text: "build finished", reply: undefined }],
-      "a push is a plain message, never a reply");
-    assert.equal((await bot.push("   ")).ok, false);
-    await bot.stop();
-
-    await restored.start();
-    assert.deepEqual(restored.status.pushTarget, { chatId: "oc_team", chatType: "group" });
-    await change(restored, management("clear", clear), "clear-target");
-    assert.equal(restored.status.pushTarget, undefined);
-    assert.equal((await readConfigSnapshot(dir))?.config.pushTarget, null);
-    assert.equal((await restored.push("after clear")).ok, false);
-  } finally { await bot.stop(); await restored.stop(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test("a concurrent replacement survives a stale push change waiting for the config lock", async t => {
-  const { dir, config } = await fixture("lark-target-race-", { pushTarget: teamTarget });
-  const { transport, workers } = settingsHarness();
-  const bot = new BotController({ config, stateDir: dir, transport, workers });
-  const mkdir = fs.mkdir;
-  const replacement = { ...teamTarget, chatId: "oc_replacement" };
-  let replaced = false;
-  const mock = t.mock.method(fs, "mkdir", async (...args: Parameters<typeof mkdir>) => {
-    if (!replaced && args[0] === join(dir, ".config.lock")) {
-      replaced = true;
-      await writePrivateJson(join(dir, "config.json"), { ...config, pushTarget: replacement });
-    }
-    return mkdir(...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    await bot.start();
-    const source = management("clear", "Clear the project target.");
-    await bot.receive(source); await bot.drain();
-    const result = await bot.handleWorkerRequest(source.userId, { action: "manage", operation: "clear-target",
-      senderId: source.userId, chatId: source.chatId, management: source });
-    assert.equal(replaced, true);
-    assert.equal(result.ok, false);
-    assert.match(result.text, /changed concurrently/);
-    assert.deepEqual((await readConfigSnapshot(dir))?.config.pushTarget, replacement);
-    assert.equal((await bot.push("after race")).ok, true);
-    assert.equal(transport.sends.at(-1)?.chat, replacement.chatId);
-  } finally {
-    mock.mock.restore(); syncBuiltinESMExports();
-    await bot.stop(); await rm(dir, { recursive: true, force: true });
-  }
 });
 
 test("newer management decisions win across chats, including no-op revocations and overlapping batches", async () => {
@@ -1275,8 +1156,6 @@ test("newer management decisions win across chats, including no-op revocations a
     await bot.start();
     await bot.receive(first); await bot.receive(second); await bot.drain();
     assert.ok((await propose(second, "deny-user", "@_user_2")).ok);
-    assert.ok((await propose(second, "clear-target")).ok);
-    assert.equal((await propose(first, "set-here")).ok, false);
     assert.equal((await propose(first, "allow-user", "@_user_3", "@_user_2")).ok, false);
     assert.ok((await propose(first, "allow-user", "@_user_4")).ok);
     assert.ok((await propose(second, "allow-user", "@_user_2", "@_user_3")).ok);
@@ -1284,13 +1163,11 @@ test("newer management decisions win across chats, including no-op revocations a
     assert.equal((await propose(second, "allow-user", "@_user_3")).ok, false);
     const saved = (await readConfigSnapshot(dir))!.config;
     assert.deepEqual(saved.allowlist, ["ou_member2", "ou_member4"]);
-    assert.equal(saved.pushTarget, null);
 
     await bot.receive({ ...msg("stop", "ou_admin"), text: "/stop" });
     await bot.drain();
-    await bot.receive(management("resume", "current target?")); await bot.drain();
-    assert.equal((await propose(second, "set-here")).ok, false);
-    assert.equal((await propose(second, "target-status")).ok, false);
+    await bot.receive(management("resume", "help?")); await bot.drain();
+    assert.equal((await propose(second, "help")).ok, false);
     // A demoted admin can remain a regular bot user. Rebinding must not
     // reactivate the old delivery, even in a still-authorized conversation.
     await updateConfig(dir, c => { c.adminId = "ou_member2"; c.allowlist.push("ou_admin"); });
@@ -1302,89 +1179,11 @@ test("newer management decisions win across chats, including no-op revocations a
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("a persisted push target never carries over to another app", async () => {
-  const { dir, config } = await fixture("lark-push-other-", { appId: "cli_other", pushTarget: teamTarget });
-  const bot = new BotController({ config, stateDir: dir, transport: new FakeTransport(), workers: {
-    async open() { throw new Error("unused"); }, async close() {},
-  } });
-  try {
-    await bot.start();
-    assert.equal(bot.status.pushTarget, undefined);
-    assert.equal((await bot.push("wrong app")).ok, false);
-  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test("push reads the current target before sending and never reroutes a partial push", async () => {
-  const { dir, config } = await fixture("lark-push-current-", { pushTarget: teamTarget });
-  const transport = new FakeTransport(), file = join(dir, "config.json");
-  const bot = new BotController({ config, stateDir: dir, transport, workers: {
-    async open() { throw new Error("unused"); }, async close() {},
-  } });
-  try {
-    await bot.start();
-    await writePrivateJson(file, { ...config, pushTarget: null });
-    assert.equal((await bot.push("cleared")).ok, false);
-    assert.equal(transport.sends.length, 0);
-    const target = { ...teamTarget, chatId: "oc_next" };
-    await writePrivateJson(file, { ...config, pushTarget: target });
-    const send = transport.send.bind(transport);
-    transport.send = async (...args) => {
-      const id = await send(...args);
-      await writePrivateJson(file, config);
-      return id;
-    };
-    assert.equal((await bot.push("x".repeat(15_000))).ok, false);
-    assert.deepEqual(transport.sends.map(s => s.chat), ["oc_next"]);
-    await writePrivateJson(file, { ...config, adminId: undefined });
-    assert.equal((await bot.push("disabled")).ok, false);
-    assert.equal(transport.sends.length, 1);
-  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test("pushes are rate limited and truncated, and stop with the listener", async () => {
-  const { dir, config } = await fixture("lark-push-limit-", { pushTarget: teamTarget });
-  try {
-    const transport = new FakeTransport();
-    const workers: WorkerFactory = { async open() { return { async run() {}, async close() {} }; }, async close() {} };
-    const bot = new BotController({ config, stateDir: dir, transport, workers });
-    await bot.start();
-
-    const long = "x".repeat(200_000);
-    transport.sends.length = 0;
-    assert.equal((await bot.push(long)).ok, true);
-    assert.equal(transport.sends.length, 4, "an oversized push is capped at four cards");
-    assert(transport.sends.at(-1)!.text.endsWith("(Message truncated)"));
-
-    for (let i = 0; i < 15; i++) assert.equal((await bot.push(`n${i}`)).ok, true);
-    assert.equal(transport.sends.length, 19);
-    const wholePush = await bot.push(long);
-    assert.equal(wholePush.ok, false, "a multi-card push is rejected rather than half sent");
-    assert.equal(transport.sends.length, 19, "nothing was sent for the rejected push");
-    assert.equal((await bot.push("last one")).ok, true, "a single card still fits the remaining budget");
-    const blocked = await bot.push("one too many");
-    assert.equal(blocked.ok, false);
-    assert(blocked.text.includes("rate limit"));
-
-    await bot.stop();
-    assert.equal((await bot.push("after stop")).ok, false);
-    assert.equal((await bot.handleWorkerRequest("ou_a", { action: "push", text: "after stop" })).ok, false);
-  } finally { await rm(dir, { recursive: true, force: true }); }
-});
-
-test("push splits before the fifth Markdown table and ignores examples in code fences", async () => {
-  const { dir, config } = await fixture("lark-push-tables-", { pushTarget: teamTarget });
-  const transport = new FakeTransport();
-  const bot = new BotController({ config, stateDir: dir, transport, workers: {
-    async open() { throw new Error("unused"); }, async close() {},
-  } });
-  try {
-    await bot.start();
-    const table = "|a|b|\n|---|:---:|\n|1|2|\n\n";
-    const first = "```md\n" + table + "```\n\n" + table.repeat(4);
-    const last = "a | b\n--- | ---\n3 | 4";
-    assert.equal((await bot.push(first + last)).ok, true);
-    assert.deepEqual(transport.sends.map(s => s.text), [first, last]);
-  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+test("splitSendText splits before the fifth Markdown table and ignores examples in code fences", () => {
+  const table = "|a|b|\n|---|:---:|\n|1|2|\n\n";
+  const first = "```md\n" + table + "```\n\n" + table.repeat(4);
+  const last = "a | b\n--- | ---\n3 | 4";
+  assert.deepEqual(splitSendText(first + last), [first, last]);
 });
 
 test("a message addressed to the bot is always answered, even when it cannot be run", async () => {
@@ -1423,7 +1222,7 @@ test("long final replies are delivered losslessly in bounded cards", async () =>
   } });
   try {
     await bot.start(); await bot.receive(msg("question")); await bot.drain();
-    const parts = [...transport.updates, ...transport.sends.slice(1).map((send) => send.text)];
+    const parts = transport.sends.map((send) => send.text);
     assert.equal(parts.join(""), answer);
     assert(parts.length > 1 && parts.every((part) => Buffer.byteLength(part) <= 12_000));
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
@@ -1432,9 +1231,10 @@ test("long final replies are delivered losslessly in bounded cards", async () =>
 test("close failure does not discard continuation cards or send false failures", async () => {
   const { dir, config } = await fixture("lark-close-failure-");
   const transport = new FakeTransport(), answer = "x".repeat(30_000);
-  transport.startStream = async () => ({
-    async update(value) { transport.updates.push(value); }, async close() { throw new Error("close failed"); },
-  });
+  transport.startStream = async (_chat, text) => {
+    transport.updates.push(text);
+    return { async update(value) { transport.updates.push(value); }, async close() { throw new Error("close failed"); } };
+  };
   const bot = new BotController({ config, stateDir: dir, transport, workers: {
     async open() { return { async run(_text, emit) { emit({ type: "done", text: answer }); }, async close() {} }; }, async close() {},
   } });
@@ -1468,7 +1268,7 @@ test("failed final delivery is reported to the chat without resending the answer
   const transport = new FakeTransport(); let errors = 0, attempts = 0;
   transport.update = async () => { attempts++; throw new Error("private SDK error"); };
   const bot = new BotController({ config, stateDir: dir, transport, onError: () => { errors++; }, workers: {
-    async open() { return { async run(_text, emit) { emit({ type: "done", text: "answer" }); }, async close() {} }; }, async close() {},
+    async open() { return { async run(_text, emit) { emit({ type: "progress", text: "working" }); emit({ type: "done", text: "answer" }); }, async close() {} }; }, async close() {},
   } });
   try {
     await bot.start(); await bot.receive(msg("question")); await bot.drain();
@@ -1481,14 +1281,19 @@ test("failed final delivery is reported to the chat without resending the answer
 test("stopping during final delivery prevents continuation cards", async () => {
   const { dir, config } = await fixture("lark-long-output-stop-");
   const transport = new FakeTransport(), began = deferred(), gate = deferred();
-  transport.update = async () => { began.resolve(); await gate.promise; };
+  const origStart = transport.startStream.bind(transport);
+  transport.startStream = async (chat, text) => {
+    const stream = await origStart(chat, text);
+    began.resolve(); await gate.promise;
+    return stream;
+  };
   const bot = new BotController({ config, stateDir: dir, transport, workers: {
     async open() { return { async run(_text, emit) { emit({ type: "done", text: "x".repeat(30_000) }); }, async close() {} }; }, async close() {},
   } });
   try {
     await bot.start(); await bot.receive(msg("question")); await began.promise;
     const stopping = bot.stop(); gate.resolve(); await stopping;
-    assert.equal(transport.sends.length, 1, "only the initial placeholder was sent");
+    assert.equal(transport.sends.length, 1, "only the first card was sent");
   } finally { gate.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -1512,52 +1317,6 @@ test("expanded quotes and attachment metadata are checked before opening a worke
     await bot.receive({ ...msg("valid"), text: "x".repeat(64_000) }); await bot.drain();
     assert.equal(opens, 1); assert.equal(Buffer.byteLength(prompts[0]!), 64_000);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test("concurrent pushes reserve their whole card budget before sending", async () => {
-  const { dir, config } = await fixture("lark-push-concurrent-", { pushTarget: teamTarget });
-  const transport = new FakeTransport(), gate = deferred();
-  const bot = new BotController({ config, stateDir: dir, transport, workers: {
-    async open() { throw new Error("unused"); }, async close() {},
-  } });
-  try {
-    await bot.start();
-    for (let i = 0; i < 15; i++) await bot.push("one card");
-    const send = transport.send.bind(transport);
-    transport.send = async (...args) => { await gate.promise; return send(...args); };
-    const first = bot.push("a".repeat(36_000));
-    assert.equal((await bot.push("b".repeat(36_000))).ok, false);
-    gate.resolve(); assert.equal((await first).ok, true);
-    assert.equal(transport.sends.length, 18);
-    assert.equal((await bot.push("remaining one")).ok, true);
-    assert.equal((await bot.push("remaining two")).ok, true);
-    assert.equal((await bot.push("over budget")).ok, false);
-  } finally { gate.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test("push reservations survive slow sends and are released after failed attempts age out", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
-  const { dir, config } = await fixture("lark-push-slow-", { pushTarget: teamTarget }), transport = new FakeTransport(), gate = deferred();
-  const bot = new BotController({ config, stateDir: dir, transport, workers: {
-    async open() { throw new Error("unused"); }, async close() {},
-  } });
-  try {
-    await bot.start();
-    const send = transport.send.bind(transport), text = "a".repeat(36_000);
-    transport.send = async (...args) => { if (args[1].length === 12_000) await gate.promise; return send(...args); };
-    const slow = bot.push(text);
-    t.mock.timers.tick(61_000);
-    for (let i = 0; i < 17; i++) assert.equal((await bot.push("one card")).ok, true);
-    assert.equal((await bot.push("over budget")).ok, false, "the slow push still owns its three reservations");
-    gate.resolve(); assert.equal((await slow).ok, true);
-    t.mock.timers.tick(61_000);
-    transport.send = async () => { throw new Error("network failed"); };
-    assert.equal((await bot.push(text)).ok, false);
-    t.mock.timers.tick(61_000);
-    transport.send = send;
-    for (let i = 0; i < 20; i++) assert.equal((await bot.push("one card")).ok, true);
-    assert.equal((await bot.push("over budget")).ok, false, "no failed reservation remains pending forever");
-  } finally { gate.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("model failures never cause automatic re-delivery, even in a cold session", async () => {
@@ -1585,7 +1344,7 @@ test("model failures never cause automatic re-delivery, even in a cold session",
     await bot.receive(msg("cold"));
     await bot.drain();
     assert.deepEqual(runs, ["cold"], "delivery cannot be retried based on model results");
-    assert.equal(transport.updates.at(-1), "Processing failed. Try again later.");
+    assert.equal(transport.sends.at(-1)?.text, "Processing failed. Try again later.");
 
     // The same rule applies to every later message.
     failNext = true;
@@ -1593,7 +1352,7 @@ test("model failures never cause automatic re-delivery, even in a cold session",
     await bot.receive(msg("warm"));
     await bot.drain();
     assert.deepEqual(runs, ["warm"], "a warmed session never re-runs a request");
-    assert.equal(transport.updates.at(-1), "Processing failed. Try again later.");
+    assert.equal(transport.sends.at(-1)?.text, "Processing failed. Try again later.");
     await bot.stop();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

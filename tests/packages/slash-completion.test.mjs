@@ -57,7 +57,7 @@ function complete(input, suggestions, value, expected) {
 
 const subcommands = {
   codex: ["credits", "fast", "reset"],
-  lark: ["link", "push", "help"],
+  lark: ["link", "help"],
   peer: ["name ", "leave"],
 };
 
@@ -84,7 +84,7 @@ for (const [name, values] of Object.entries(subcommands)) {
 
 test("Pi leaves free text, aliases and inline slash commands alone", async () => {
   for (const input of [
-    "/peer name Alice", "/codex fast mode", "/lark push message", "请解释 /peer le",
+    "/peer name Alice", "/codex fast mode", "/lark link extra", "请解释 /peer le",
   ]) {
     assert.equal(await suggest(input), null, input);
   }

@@ -23,7 +23,9 @@ export default function delegation(pi: ExtensionAPI) {
     const server = createServer(client => {
       client.on('error', () => client.destroy());
       const lines = createInterface({ input: client });
-      client.write(JSON.stringify({ pane: process.env.HERDR_PANE_ID || process.env.TERN_PANE, pid: process.pid, path,
+      const paneEnv = process.env.PI_DELEGATION_PANE_ENV;
+      const pane = paneEnv && process.env[paneEnv];
+      client.write(JSON.stringify({ pane, pid: process.pid, path,
         id: ctx.sessionManager.getSessionId(), model: ctx.model && ctx.model.provider + '/' + ctx.model.id,
         thinking: pi.getThinkingLevel() }) + '\n');
       lines.on('line', line => {
@@ -56,7 +58,7 @@ export default function delegation(pi: ExtensionAPI) {
               (statSync(path, { throwIfNoEntry: false })?.size ?? 0) !== size) throw Error();
           if (close) {
             client.end('closing\n');
-            // Tern owns the process; Herdr owns the shell and its pane.
+            // Exit mode lets hosts that own process exit close the pane afterward.
             if (close === 'exit') ctx.shutdown();
             return;
           }

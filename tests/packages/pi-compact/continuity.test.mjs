@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 import { history } from "../../../packages/pi-compact/extensions/history.ts";
 
 const user = (sm, content) => sm.appendMessage({ role: "user", content });
 const tool = (sm, text, id="r", isError=false) => sm.appendMessage({ role:"toolResult", toolName:"bash",
   toolCallId:id, isError, content: text ? [{type:"text", text}] : [] });
-const read = sm => checkpoint(sm.getBranch(), sm.getBranch().length, 11000);
+const read = sm => handoff(sm.getBranch(), sm.getBranch().length, 11000)?.summary;
 
 test("a permission never survives alone after revocation, approvals can change again", () => {
   const sm = SessionManager.inMemory();
@@ -38,7 +38,7 @@ test("receipt retention under routine logs does not depend on a status phrase", 
     }
     const branch = sm.getBranch();
     for (const budget of [1300, 1800, 2600]) {
-      const summary = checkpoint(branch, branch.length, budget);
+      const summary = handoff(branch, branch.length, budget)?.summary;
       assert.ok(summary.length <= budget);
       assert.ok(summary.includes(phrase + "：合同记录 ABCD1234"), summary);
     }

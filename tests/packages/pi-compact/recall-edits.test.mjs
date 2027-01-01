@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import compact from "../../../packages/pi-compact/extensions/index.ts";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 
 const txt = text => ({type:"text",text});
 const user = content => ({role:"user",content,timestamp:1});
@@ -45,7 +45,7 @@ for (const mode of ["direct","nested","incomplete"]) {
       const id=sm.appendMessage(user([txt("OLD-AUTH"),{type:"image",data:"PRIVATE-IMAGE",mimeType:"image/png"}]));
       if(useCut) {
         const keep=sm.appendMessage(user("next"));
-        sm.appendCompaction(checkpoint(sm.getBranch(),1,11000),keep,30000,{piCompact:1,limit:11000},true);
+        sm.appendCompaction(handoff(sm.getBranch(),1,11000).summary,keep,30000,{piCompact:1,limit:11000},true);
       }
       const h=host(sm);
       append(sm,"one",await h.read({id}),mode);
@@ -67,7 +67,7 @@ for (const mode of ["direct","nested","incomplete"]) {
         assert.match(JSON.stringify(results[3]),/LIVE-VALUE/);
         if(replacement) assert.match(JSON.stringify(sent),/REVISED/);
         const b=session.getBranch();
-        assert.doesNotMatch(checkpoint(b,b.length,11000,"OLD-AUTH"),/OLD-AUTH|PRIVATE-IMAGE/);
+        assert.doesNotMatch(handoff(b,b.length,11000).summary,/OLD-AUTH|PRIVATE-IMAGE/);
         assert.doesNotMatch(JSON.stringify(await ctx.read({query:"OLD-AUTH"})),/OLD-AUTH/);
       }
       sm.branch(before);

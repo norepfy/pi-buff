@@ -5,21 +5,22 @@ import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
 import { wakeId, wakeMuted } from './wake.mts';
 import { nativeTargets, parentKind } from './parent.mts';
-import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, sameGrant, setSessionGrant, type Grant } from './policy.mts';
+import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, sameGrant, validateThinking, type Grant } from './policy.mts';
+import { queryModels } from './models.mts';
 import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running } from './pi-recovery.mts';
 import { controlPi, collect, dispatch, submit } from './pi-task.mts';
-import { host, type NativeJob } from './host.mts';
+import { host, type HostPane, type NativeJob } from './host.mts';
 
 const nativeReceipt = /^native\.[a-z]+\.[0-9a-f]{32}$/;
 const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f0-9]{24}(?:\.[\w-]{1,342})?$/;
 const { terminal } = host;
-const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const help = `submitted ≠ done. Verify replies; never resend uncertain work or approve prompts.
 Use the original parent. Check or collect in the dispatch directory. delegate status | delegate cancel RECEIPT.
 Still running: delegate steer RECEIPT --task "Correction" (same receipt; queued ≠ done). Don't type into its tab.
 --keep only on request; delegate close RECEIPT for kept Pi.
+models: --kind NAME [--provider PROVIDER] (one lightweight native query; no static inventory).
 run/batch: --label TITLE (public; all or none), --model ID (Pi: exact provider/id from pi --no-extensions --list-models).
-Pi run/batch: --thinking ${thinkingLevels.join('|')} or omit for default.`;
+run/batch: --thinking LEVEL or omit for default (pi: --thinking; claude/agy: --effort; codex: model_reasoning_effort; opencode: unsupported).`;
 const consumed = new Map<string, boolean>();
 
 function recordDelivery(receipt: string, answer: { status: string; cleanup?: string }, pi: boolean) {
@@ -41,7 +42,9 @@ function piArgs(args: string[], thinking: string[] = []) {
   for (let i = 0; i < options.length; i++) {
     if (['--no-mcp', '--no-tools', '--no-builtin-tools', '--no-skills', '--no-prompt-templates'].includes(options[i])) continue;
     if (options[i] === '--thinking') {
-      check(!hasThinking && thinkingLevels.includes(options[++i]), 'invalid_thinking');
+      const level = options[++i];
+      check(!hasThinking && typeof level === 'string', 'invalid_thinking');
+      validateThinking('pi', level);
       hasThinking = true;
       continue;
     }
@@ -62,10 +65,10 @@ async function main() {
     ({ argv, grant: expected } = JSON.parse(raw));
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
-  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
+  if (argv[0] === '--help' || (argv[1] === '--help' && ['models', 'run', 'batch', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait'].includes(argv[0]))) {
     const options = argv[1] === '--help' && (argv[0] === 'run' || argv[0] === 'batch')
       ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
-    return await host.help() + '\n' + help + options;
+    return host.help() + '\n' + help + options;
   }
   const supervising = argv.length === 1 && argv[0] === 'internal-native';
   const original = argv.slice();
@@ -76,25 +79,24 @@ async function main() {
     args: argv, allowPositionals: true, options: {
       thinking: { type: 'string', multiple: true },
       task: { type: 'string' }, name: { type: 'string' }, async: { type: 'boolean' }, keep: { type: 'boolean' },
-      authorized: { type: 'string', multiple: true }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
+      kind: { type: 'string' }, model: { type: 'string' }, provider: { type: 'string' }, label: { type: 'string', multiple: true },
     },
   });
-  const scope = values.authorized?.[0];
-  check(scope === undefined || ((scope === 'once' || scope === 'session') && values.authorized?.length === 1), 'invalid_authorization');
-  check(supervising || ['batch', 'run', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
+  check(supervising || ['models', 'batch', 'run', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'pending'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
+  if (command === 'models') {
+    check(token === undefined && !extra.length && !native.length &&
+      Object.keys(values).every(k => k === 'kind' || k === 'provider'), 'invalid_models');
+    const kind = values.kind ?? parentKind(await host.parent());
+    return queryModels(kind, values.provider);
+  }
   const parent = await host.parent();
   const session = parent.agent_session?.value;
   bindParent(session, parent.pane_id, parent.agent_session?.agent === 'pi', command !== 'status');
   if (supervising) {
     check(host.native, 'not_wrapped');
-    const { supervise } = await host.native!();
-    return supervise(parent);
-  }
-  if (command === 'grant' || command === 'revoke') {
-    check(host.native, 'not_wrapped');
-    check(token === undefined && !native.length && Object.keys(values).length === 1 && typeof values.kind === 'string', 'invalid_' + command);
-    return setSessionGrant(values.kind, parent, command === 'grant');
+    const { supervise } = await import('./native.mts');
+    return supervise(host.native, parent);
   }
   if (command === 'status' || command === 'pending') {
     check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_' + command);
@@ -120,13 +122,13 @@ async function main() {
     };
     return Array.isArray(sent) ? Promise.all(sent.map(result)) : result(sent);
   }
-  async function confirm(task: string, grant: Grant, model?: string) {
-    return confirmGrant({ task, model, kind: 'pi', grant }, host.readPane, true);
+  async function confirm(task: string, grant: Grant, model?: string, thinking?: string) {
+    return confirmGrant({ task, model, thinking, kind: 'pi', grant }, host.readPane);
   }
   async function send(task: string, name: string, grant: Grant, model?: string, receipt?: string,
     title?: string, options: string[] = [], cwd?: string) {
     try {
-      check(expected && sameGrant(expected, grant), 'authorization_changed');
+      check(expected && sameGrant(expected, grant), 'caller_changed');
       const args = [...options];
       if (piNeedsTrustFallback(cwd)) args.unshift('--no-approve');
       if (model) args.unshift('--model', model);
@@ -137,28 +139,28 @@ async function main() {
   if (command === 'steer') {
     const other = nativeReceipt.test(token);
     check((other || receiptPattern.test(token)) && values.task?.trim() && !extra.length && !native.length &&
-      Object.keys(values).every(k => k === 'task' || k === 'authorized'), 'invalid_receipt');
+      Object.keys(values).every(k => k === 'task'), 'invalid_receipt');
     if (other) {
-      check(host.native, 'not_wrapped');
       const kind = token.split('.')[1];
       check(nativeTargets.has(kind), 'invalid_receipt');
+      check(host.native && host.supportedTargets.has(kind), 'not_wrapped');
       const task = promptFor(values.task!.trim());
       check(Buffer.byteLength(task) <= 65536, 'invalid_task');
       const { model } = running(token, parent.workspace_id);
-      const { grant } = authorize(kind, model, parent, scope);
+      const { grant } = authorize(kind, model, parent);
       try {
-        const { steerNative } = await host.native!();
-        return await steerNative(parent, token, { kind, task, grant, model });
+        const { steerNative } = await import('./native.mts');
+        return await steerNative(host.native, parent, token, { kind, task, grant, model });
       } catch (error) { return failure(error, { receipt: token }); }
     }
     const saved = running(token, parent.workspace_id);
     const task = promptFor(values.task!);
-    const { grant } = authorize('pi', saved.target.model, parent, scope);
+    const { grant } = authorize('pi', saved.target.model, parent);
     await controlPi(terminal, saved, { task, confirm: () => confirm(task, grant, saved.target.model) });
-    return { status: 'queued', receipt: token, pane: saved.target.pane };
+    return { status: 'queued', receipt: token, pane: saved.target.pane, channel: 'bridge', draftSafe: true, verified: false };
   }
   if (['collect', 'ask', 'close', 'cancel', 'wait'].includes(command)) {
-    const keys = command === 'ask' ? ['task', 'async', 'keep', 'authorized'] : command === 'collect' ? ['async'] : [];
+    const keys = command === 'ask' ? ['task', 'async', 'keep'] : command === 'collect' ? ['async'] : [];
     // Resolve only this parent's pending work. A public event ID cannot
     // address a saved conversation, authorize a new task or change its scope.
     const requested = [token, ...extra];
@@ -179,32 +181,33 @@ async function main() {
       check(type === 'pi' ? receiptPattern.test(receipt) : nativeTargets.has(type), 'invalid_receipt');
       if (command === 'cancel') {
         try {
-          check(type === 'pi' || host.native, 'not_wrapped');
+          check(type === 'pi' || (host.native && host.supportedTargets.has(type)), 'not_wrapped');
           return await cancelReceipt(receipt, parent.workspace_id, saved => controlPi(terminal, saved));
         } catch (error) { return failure(error, { receipt }); }
       }
       if (command === 'wait' || (command === 'collect' && values.async)) {
         try {
+          if (type !== 'pi') check(host.native && host.supportedTargets.has(type), 'not_wrapped');
           const state = await observeReceipt(receipt, command === 'wait');
           if (command === 'wait' || state.status !== 'ready') return state;
         } catch (error) { return failure(error, { receipt }); }
       }
       const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
       if (type !== 'pi') {
-        check(host.native && !worker, 'not_wrapped');
+        check(host.native && host.supportedTargets.has(type) && !worker, 'not_wrapped');
         const isPi = parentKind(parent) === 'pi';
-        if (command === 'collect') return nativeJob(receipt, session, undefined, values.async, isPi);
-        const { continuation } = await host.native!();
+        if (command === 'collect') return nativeJob(receipt, parent, undefined, values.async, isPi);
+        const { continuation } = await import('./native.mts');
         const prior = continuation(parentState(parent.pane_id, session), receipt, type);
         const task = promptFor(values.task!);
-        const { grant, model } = authorize(type, prior.model, parent, scope);
-        return nativeJob('native.' + type + '.' + randomBytes(16).toString('hex'), session,
+        const { grant, model } = authorize(type, prior.model, parent);
+        return nativeJob('native.' + type + '.' + randomBytes(16).toString('hex'), parent,
           { kind: type, task, grant, model, prior: receipt, keep: values.keep }, values.async, isPi);
       }
       if (command !== 'ask') return collectPi(receipt, command === 'close');
       const task = promptFor(values.task!);
-      // Recheck the current scope, not the authorization used for the previous turn.
-      const { grant } = authorize(type, model, parent, scope);
+      // Recheck the current caller before resuming the previous turn.
+      const { grant } = authorize(type, model, parent);
       if (!worker) return handoff(grant);
       const { resume, pi } = pointer(receipt, true);
       check(resume, 'not_resumable');
@@ -228,13 +231,14 @@ async function main() {
   check(!titles || (titles.length === tasks.length && titles.every(s =>
     s && !s.startsWith('-') && [...s].length <= 48 && !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(s))), 'invalid_label');
   const kind = values.kind ?? parentKind(parent);
-  // A batch uses an existing session grant; never turn one authorization into N submissions.
-  check(!scope || (!batch && values.kind), 'invalid_authorization');
+  check(!values.thinking || values.thinking.length === 1, 'invalid_thinking');
+  const requestedThinking = values.thinking?.[0];
   const prompts = tasks.map(promptFor);
-  const { model, grant } = authorize(kind, values.model, parent, scope);
-  check(kind === 'pi' || (!native.length && values.name === undefined && !values.thinking), 'invalid_native_options');
+  const { model, thinking, grant } = authorize(kind, values.model, parent, requestedThinking);
+  check(kind === 'pi' || (!native.length && values.name === undefined), 'invalid_native_options');
   const isPiParent = parentKind(parent) === 'pi';
   if (kind === 'pi') {
+    check(host.supportedTargets.has('pi'), 'not_wrapped');
     if (!worker) return handoff(grant);
     const args = piArgs(native, values.thinking);
     if (model !== undefined) await checkPiModel(model);
@@ -242,17 +246,17 @@ async function main() {
       grant, model, undefined, titles?.[i] ?? values.name, args));
     return batch ? Promise.all(jobs) : jobs[0];
   }
-  check(host.native && !worker, 'not_wrapped');
-  const jobs = prompts.map((task, i) => nativeJob('native.' + kind + '.' + randomBytes(16).toString('hex'), session,
-    { kind, model, task, grant, keep: values.keep, title: titles?.[i] }, values.async, isPiParent));
+  check(host.native && host.supportedTargets.has(kind) && !worker, 'not_wrapped');
+  const jobs = prompts.map((task, i) => nativeJob('native.' + kind + '.' + randomBytes(16).toString('hex'), parent,
+    { kind, model, thinking, task, grant, keep: values.keep, title: titles?.[i] }, values.async, isPiParent));
   return batch ? Promise.all(jobs) : jobs[0];
 }
 
-async function nativeJob(receipt: string, session?: string,
+async function nativeJob(receipt: string, parent: HostPane,
   job?: NativeJob, background?: boolean, parentIsPi = true) {
   try {
-    const { nativeResult } = await host.native!();
-    const answer = await nativeResult(receipt, session, job, background, parentIsPi);
+    const { nativeResult } = await import('./native.mts');
+    const answer = await nativeResult(receipt, parent, job, background, parentIsPi);
     recordDelivery(receipt, answer, false);
     if (answer.status === 'unconfirmed' || answer.status === 'failed') process.exitCode = 1;
     return answer;
@@ -278,9 +282,14 @@ function failure(error: unknown, { pane, receipt }: { pane?: string; receipt?: s
   const reason = error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'invalid_request_or_response';
   if (error instanceof Error && 'pane' in error && typeof error.pane === 'string') pane = error.pane;
   const documented = ['not_wrapped', 'interactive_adapter_required', 'pi_parent_required', 'pi_session_required',
-    'authorization_required', 'invalid_authorization', 'root_grant_required', 'root_grant_revoked', 'delegation_root_unknown'];
+    'caller_changed', 'thinking_unsupported', 'invalid_thinking', 'draft_unsafe'];
+  const detail = reason === 'draft_unsafe'
+    ? `This executor has no draft-safe steering channel under ${host.name}; refusing to type into a focused or visited pane to avoid submitting or overwriting a user draft. Focus alone is not takeover.`
+    : reason === 'not_wrapped'
+      ? `Host "${host.name}" does not support this target or native host operation.`
+      : undefined;
   const reference = documented.includes(reason) ? host.reference : undefined;
-  return { status: 'unconfirmed', reason, pane, receipt, reference };
+  return { status: 'unconfirmed', reason, ...(detail && { detail }), pane, receipt, reference };
 }
 
 const output = await main().catch(error => failure(error, {}));

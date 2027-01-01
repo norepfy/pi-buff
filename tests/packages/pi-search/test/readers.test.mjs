@@ -120,3 +120,35 @@ test("Exa fetch uses anonymous MCP, not Exa API credentials", async (t) => {
   assert.equal(JSON.parse(options.body).params.name, "web_fetch_exa");
   assert.doesNotMatch(JSON.stringify(options), /SECRET/);
 });
+
+test("deposit links and fragment credentials are direct-only even on fallback, opt-in and cache hits", async t => {
+  const lookup = t.mock.method(dns, "lookup", async () => [{ address:"93.184.216.34", family:4 }]);
+  syncBuiltinESMExports();
+  t.after(() => { lookup.mock.restore(); syncBuiltinESMExports(); });
+  const remote = t.mock.method(globalThis, "fetch", async () => new Response("Wrong destination"));
+  const files = { save: t.mock.fn() };
+  const secret = "Ab9".repeat(8);
+  const invite = "https://test.trycloudflare.com/" + secret;
+  for (const link of [invite, invite + "/message", url + "#access_token=" + secret, url + "?pwd=" + secret]) {
+    const origin = link.split("#")[0];
+    const options = { ...config, publicUrls: [origin] };
+    const load = t.mock.fn(async u => { assert.equal(u.href, origin); return "Article " + secret; });
+    const cache = pageCache(load);
+    if (link.includes("#")) await cache(new URL(origin)); // an existing fragmentless hit must not be reused
+    const before = load.mock.callCount();
+    for (const params of [{}, { limit: 3 }, { match: ["Article", secret] }]) {
+      const result = await readPage({ url: link, ...params }, options, null, cache, files);
+      assert.doesNotMatch(result, new RegExp(secret));
+    }
+    assert.equal(load.mock.callCount(), before + 3);
+    await assert.rejects(readPage({url:link}, options, null, pageCache(async () => { throw Error(); })));
+    await assert.rejects(readPage({url:link,reader:"jina"}, options), /No applicable/);
+  }
+  const text = await readPage({url,links:true}, config, null, async () => ({
+    html: '<body><a href="' + invite + '">Inbox</a> ' + invite + '</body>', url,
+  }));
+  assert.match(text, /Inbox/);
+  assert.ok(!text.includes(secret));
+  assert.equal(files.save.mock.callCount(), 0);
+  assert.equal(remote.mock.callCount(), 0);
+});

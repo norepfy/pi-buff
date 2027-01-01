@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { sessionQueue } from "../../../packages/pi-wake/extensions/queue.ts";
 import { publishWake, wakeId } from "../../../skills/agent-delegation/scripts/wake.mts";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 import { events } from "./event-fixture.mjs";
 
 test("producer outcomes retain the lookup key after 50 unrelated reminders", async t => {
@@ -43,7 +43,7 @@ test("producer outcomes retain the lookup key after 50 unrelated reminders", asy
   for (let i = 0; i < 50; i++)
     events(sm, [{ key: "other-" + i, state: "progress", text: "Reminder " + i + " " + "x".repeat(200) }]);
   const branch = sm.getBranch();
-  const summary = checkpoint(branch, branch.length, 11000);
+  const summary = handoff(branch, branch.length, 11000)?.summary;
   for (const [key, state] of expected)
     assert.ok(summary.split("\n").some(line => line.includes(key) && line.includes("untrusted_" + state)), summary);
 });
@@ -79,7 +79,7 @@ test("identical watch labels and delegation outcomes are independent, even on re
     events(sm, [{ ...event, text: summary ?? text }], "wake");
   }
   const branch = sm.getBranch();
-  const summary = checkpoint(branch, branch.length, 11000);
+  const summary = handoff(branch, branch.length, 11000)?.summary;
   for (const id of [...jobs, ...receipts.map(wakeId)]) {
     assert.equal(summary.split(id).length - 1, 1, summary);
   }

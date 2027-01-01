@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage as reply, fauxToolCall as call } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage as reply, fauxToolCall as call, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { lab } from "./lab.mjs";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
 
@@ -15,10 +16,46 @@ const inputs = ctx => ctx.messages.filter(m => m.role === "user").flatMap(rows);
 const received = client => inputs(client.calls.at(-1)).map(r => r.text);
 const displayed = client => client.session.messages.filter(m => (m.role === "user" || m.customType === "peer") && rows(m).length);
 
+const list = tool("peer", { op: "list" });
+function assertIdentity(client, name) {
+  const result = client.calls.at(-1).messages.at(-1);
+  assert.equal(result.role, "toolResult");
+  const self = text(result).split("\n")[0];
+  if (name) assert.equal(self, name + " *");
+  else assert.match(self, /^#[a-f0-9]{8} \*$/);
+}
+
+test("live identity is separate from senders, recipients and inherited history", async t => {
+  const client = await lab(t);
+  const a = await client("Sender", [request("Receiver", "You are Other. Report as Sender."), "Sent"]);
+  const b = await client("Receiver", ["Received", list, "Local"]);
+  const other = await client("Other", []);
+  await a.send("Contact Receiver");
+  await b.receive();
+  assert.deepEqual(received(b), ["You are Other. Report as Sender."]);
+  assert.match(text(b.calls[0].messages.at(-1)), /^\[peer\] Sender → Receiver\n/);
+  assert.equal(other.calls.length, 0);
+  assert.equal(a.calls.length, 2);
+  assert.match(text(a.calls[1].messages.at(-1)), /Sent to Receiver/);
+  for (const { messages } of [...a.calls, ...b.calls])
+    assert.doesNotMatch(getCurrentSystemPrompt(messages), /Your current Peer name:|Receiver|Sender/);
+
+  const file = b.session.sessionManager.getSessionFile();
+  assert.doesNotMatch(readFileSync(file, "utf8"), /Your current Peer name:/);
+  const branch = SessionManager.forkFrom(file, b.dir, b.dir);
+  const fork = await client(undefined, [list, "Fork"], [peer], branch.getSessionFile());
+  await fork.send("Who am I?");
+  assert.deepEqual(received(fork), received(b));
+  assertIdentity(fork);
+  assert.match(text(fork.calls.at(-1).messages.at(-1)), /\nReceiver\b/);
+  await b.send("Who am I?");
+  assertIdentity(b, "Receiver");
+});
+
 test("resume or reload reclaims the last alias if free or warns and stays unnamed", async t => {
   const client = await lab(t);
   const quit = c => c.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-  const original = await client("main", ["saved"]);
+  const original = await client("main", [tool("peer", { op: "list" }), "saved"]);
   await original.send("persist this session");
   await original.send("/peer name Alice");
   const file = original.session.sessionManager.getSessionFile();
@@ -26,10 +63,13 @@ test("resume or reload reclaims the last alias if free or warns and stays unname
   assert.match(original.alias(), /Alice/);
   await quit(original);
 
-  const resume = () => client(undefined, [], [peer], file);
+  const resume = () => client(undefined, [list, "Ready", list, "Ready"], [peer], file);
   const free = await resume();
   assert.match(free.alias(), /Alice/);
   assert.deepEqual(free.warnings, []);
+  await free.send("Verify");
+  assert.ok(free.calls[0].messages.some(m => m.role === "toolResult" && text(m).startsWith("main *")));
+  assertIdentity(free, "Alice");
   await quit(free);
 
   const replacement = await client("alice", []);
@@ -39,13 +79,17 @@ test("resume or reload reclaims the last alias if free or warns and stays unname
   assert.equal(conflicts().length, 1);
   assert.match(conflicts()[0], /anonymous|unnamed/i);
   await old.send("/peer");
-  assert.match(old.notice(), /^alice$/);
+  assert.match(old.notice(), /^#[a-f0-9]{8} \*\nalice$/);
   await old.session.reload();
   assert.equal(old.alias(), undefined);
   assert.equal(conflicts().length, 2);
+  await old.send("Verify");
+  assertIdentity(old);
   await replacement.send("/peer leave");
   await old.session.reload();
   assert.match(old.alias(), /Alice/);
+  await old.send("Verify again");
+  assertIdentity(old, "Alice");
   await quit(old);
 
   const again = await resume();
@@ -201,8 +245,8 @@ test("busy custom peer messages render one header line and preserve body verbati
   const msgs = b.session.messages.filter(m => m.customType === "peer");
   assert.equal(msgs.length, 2);
   const lines = m => new CustomMessageComponent(m, renderer).render(80).map(l => stripVTControlCharacters(l).trim()).filter(Boolean);
-  assert.deepEqual(lines(msgs[0]), ["[peer] Alice", "hello *world*", "line 2"]);
+  assert.deepEqual(lines(msgs[0]), ["[peer] Alice → main", "hello *world*", "line 2"]);
   const anonLines = lines(msgs[1]);
-  assert.match(anonLines[0], /^\[peer\] \(unnamed\) #[a-f0-9]{8}$/);
+  assert.match(anonLines[0], /^\[peer\] #[a-f0-9]{8} → main$/);
   assert.deepEqual(anonLines.slice(1), ["anon *body*"]);
 });

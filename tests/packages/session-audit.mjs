@@ -6,12 +6,12 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { stripVTControlCharacters as plain } from "node:util";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { Text, visibleWidth } from "@earendil-works/pi-tui";
+import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import browse from "../../packages/pi-browse/src/index.ts";
 import { operations, validate } from "../../packages/pi-browse/chrome/protocol.js";
 import { serviceTier } from "../../packages/pi-codex/src/speed.ts";
-import { checkpoint, MAX_CHARS } from "../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff, MAX_CHARS } from "../../packages/pi-compact/extensions/checkpoint.ts";
 import { registerRecall } from "../../packages/pi-compact/extensions/recall.ts";
 import footer from "../../packages/pi-footer/extensions/index.ts";
 import { visible } from "../../packages/pi-peer/extensions/copy.ts";
@@ -44,11 +44,22 @@ function reflow(sessionManager, model, thinkingLevel) {
     ui: { theme, setFooter: create => { component = create({}, theme, data); } },
   };
   footer({ on: (_, start) => start({}, ctx), getSettings: () => ({}) });
-  const wide = compact(component.render(512).join(""));
-  return wide.includes(compact(model.id)) && !wide.includes("NaN") &&
+  const wide = component.render(512);
+  const full = compact(wide.join(""));
+  const [usage, label] = wide.at(-1).split(/ {2,}/u);
+  const location = compact(wide.slice(0, -1).join(""));
+  return !!label && label.includes(model.id) && !full.includes("NaN") &&
     [20, 44, 80, 132, 512].every(width => {
       const rows = component.render(width);
-      return rows.every(row => visibleWidth(row) <= width) && compact(rows.join("")) === wide;
+      if (!rows.every(row => visibleWidth(row) <= width)) return false;
+      const rendered = compact(rows.join(""));
+      if (width === 512) return rendered === full;
+      // Only usage and the model label may shrink. The provider is
+      // omitted before truncating the model on its own full-width row.
+      const stats = truncateToWidth(usage, width, "...");
+      const base = label.slice(label.indexOf(model.id));
+      const expected = location + compact(stats + truncateToWidth(base, width, ""));
+      return rendered === full || rendered === expected;
     });
 }
 
@@ -64,8 +75,10 @@ const pageErrors = [
 ];
 
 // Observe outcomes, not addressees, payloads or claims about delivery.
+// Keep retired tools separate for the published historical cohort.
+const observedTools = ["peer", "lark_send", "lark_reply", "lark_push", "lark_manage", "session_recall"];
 function observed(name, failed, row) {
-  if (!["peer", "lark_reply", "lark_push", "lark_manage", "session_recall"].includes(name)) return;
+  if (!observedTools.includes(name)) return;
   add(row, name);
   if (failed) add(row, name + "Errors");
 }
@@ -131,7 +144,7 @@ function checkpoints(branch, row) {
     if (end < 0 || end > i) { add(row, "invalidCut"); continue; }
     last = end;
     const prefix = branch.slice(0, i);
-    const summary = checkpoint(prefix, end, MAX_CHARS);
+    const summary = handoff(prefix, end, MAX_CHARS)?.summary;
     if (!summary || summary.length > MAX_CHARS) add(row, "badCheckpoint");
     const current = latestEdits(prefix);
     const user = prefix.slice(0, end).findLast(e => e.message?.role === "user" && current.get(e.id) !== null);
@@ -146,7 +159,7 @@ function checkpoints(branch, row) {
       // Negative control: can another source (e.g. a tool echo or
       // repeated request) get the same credit without this user entry?
       const hidden = { type: "context_edit", targetId: user.id, replacement: null };
-      if (checkpoint([...prefix, hidden], end, MAX_CHARS)?.includes(text)) add(row, "alsoWithoutSource");
+      if (handoff([...prefix, hidden], end, MAX_CHARS)?.summary.includes(text)) add(row, "alsoWithoutSource");
     } else if (text.length > MAX_CHARS) add(row, "oversizeMiss");
     else if (text.split(/\r?\n/u).every(line => summary?.includes(line))) add(row, "linesPresent");
     else add(row, "otherMiss");
@@ -275,8 +288,7 @@ function report(sessions) {
   for (const [key, outcome] of Object.entries({
     responses: "responsesAPI", browse: "browseErrors", search: "searchErrors", read_page: "read_pageErrors",
     incoming: "peerIntact", wake: null, cuts: null, archived: "verbatim", receipts: "byPrefix",
-    peer: "peerErrors", lark_reply: "lark_replyErrors", lark_push: "lark_pushErrors",
-    lark_manage: "lark_manageErrors", session_recall: "session_recallErrors",
+    ...Object.fromEntries(observedTools.map(name => [name, name + "Errors"])),
   })) {
     const active = sessions.filter(s => s.row[key]);
     if (!active.length) continue;

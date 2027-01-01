@@ -28,7 +28,7 @@ async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), "lark-defaults-"));
   const stateDir = join(root, ".pi", "lark");
   const config = { version: 2, locale: "en", brand: "lark", appId: "cli_fake", appSecret: "fake",
-    adminId: "ou_a", allowlist: ["ou_b"], groups: ["oc_group"], pushTarget: null, commands: {} };
+    adminId: "ou_a", allowlist: ["ou_b"], groups: ["oc_group"], commands: {} };
   const save = () => writePrivateJson(join(stateDir, "config.json"), config);
   await save();
   const events = createEventBus(), sent = [], cards = [], updated = [], changed = [], resets = [];

@@ -155,7 +155,7 @@ def file_identity(path: Path) -> dict[str, object]:
 
 
 def check_output(output: Path, original: dict | None, rendered: bytes | None = None) -> bool:
-    """Allow a missing output or the draft authorized for replacement; skip an identical result."""
+    """Allow a missing output or the draft recorded for replacement; skip an identical result."""
     if not output.exists():
         return True
     current = file_identity(output)
@@ -567,7 +567,7 @@ def format_timestamp(seconds: int) -> str:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         allow_abbrev=False,
-        description="Upload audio to Doubao IME only with user consent. Reruns use the saved segment plan and skip completed work.",
+        description="Extract audio locally and upload it to Doubao IME cloud. Reruns use the saved segment plan and skip completed work.",
     )
     parser.add_argument("media", type=Path, help="Path to an audio or video file readable by ffmpeg")
     parser.add_argument("--output", type=Path, help="Transcript path (default: .txt next to the input)")
@@ -588,7 +588,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--from-scratch",
         action="store_true",
-        help="Start over, rebuild the checkpoint and overwrite the transcript on success",
+        help="Discard prior progress, re-upload audio, and overwrite the transcript on success",
     )
     return parser.parse_args()
 

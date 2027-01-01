@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { assertNoCopy } from "./storage.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { Check } from "typebox/value";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
@@ -66,8 +67,8 @@ async function setup(t) {
     };
     s.rows = () => s.turns.map(content => {
       const [header, ...body] = content.split("\n");
-      const [, from, hash] = header.split(" ");
-      return { from, hash: hash?.slice(1), text: body.join("\n") };
+      const from = header.slice("[peer] ".length).split(" → ")[0];
+      return { from, text: body.join("\n") };
     });
     const on = (name, fn) => {
       events[name] = fn;
@@ -107,27 +108,24 @@ async function setup(t) {
   const tick = async () => { t.mock.timers.tick(1000); await new Promise(resolve => setTimeout(resolve, 15)); };
   return { a: await session("first", false), b: await session("main"), dir, session, tick,
     lock() { const db = new DatabaseSync(join(dir, "pi-peer", "mail.db")); db.exec("BEGIN IMMEDIATE"); return db; },
-    hasMessageTable() {
-      const db = new DatabaseSync(join(dir, "pi-peer", "mail.db"), { readOnly: true });
-      try { return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='peer_messages'").get()); }
-      finally { db.close(); }
-    } };
+  };
 }
 
 
-test("sequential batches use distinct history keys, do not deduplicate and never write messages to SQLite", async t => {
-  const { a, b, tick, hasMessageTable } = await setup(t);
-  const message = { op: "send", name: "main", text: "status?" };
+test("sequential batches preserve duplicates with distinct history keys and no stored copies", async t => {
+  const { a, b, tick, dir } = await setup(t);
+  const message = { op: "send", name: "main", text: "batch-report-7c93" };
   b.busy = true;
   b.emit("agent_start");
   await a.tool(message, "same");
   await a.tool(message, "same");
   await tick();
-  assert.equal(hasMessageTable(), false);
-  await a.tool({ op: "send", name: "main", text: "next batch" }, "same");
+  assertNoCopy(join(dir, "pi-peer"), message.text);
+  const next = "next-batch-72d9";
+  await a.tool({ ...message, text: next }, "same");
   await tick();
-  assert.equal(hasMessageTable(), false);
-  assert.deepEqual(b.rows().map(r => r.text), ["status?", "status?", "next batch"]);
+  assertNoCopy(join(dir, "pi-peer"), message.text, next);
+  assert.deepEqual(b.rows().map(r => r.text), [message.text, message.text, next]);
   assert.equal(b.historyKeys.length, 3);
   assert.equal(new Set(b.historyKeys).size, 3);
 });
@@ -138,21 +136,39 @@ test("anonymous senders are distinguishable without using hashes as names", asyn
   for (const sender of [a, c, a]) await sender.tool({op:"send",name:"main",text:"same"});
   await tick();
   const [one, two, again] = b.rows();
-  assert.equal(one.from, "(unnamed)");
-  assert.equal(two.from, one.from);
-  assert.match(one.hash, /^[a-f0-9]{8}$/);
-  assert.notEqual(one.hash, two.hash);
-  assert.equal(one.hash, again.hash);
-  await assert.rejects(b.tool({op:"send",name:"#"+one.hash,text:"not a name"}));
+  assert.match(one.from, /^#[a-f0-9]{8}$/);
+  assert.match(two.from, /^#[a-f0-9]{8}$/);
+  assert.notEqual(one.from, two.from);
+  assert.equal(one.from, again.from);
+  for (const [session, mail] of [[a, one], [c, two]]) {
+    const expected = `${mail.from} *\nmain`;
+    assert.equal(await session.command(""), expected);
+    assert.equal(await session.tool({ op: "list" }), expected);
+  }
+  await assert.rejects(b.tool({op:"send",name:one.from,text:"not a name"}));
   b.finish("private"); await tick();
   assert.deepEqual(a.turns, []);
 });
 
-test("a notification alone gives no authority to contact a peer", async t => {
+test("anonymous sender sees the same short label as the recipient, even after naming", async t => {
+  const { a, b } = await setup(t);
+  const ask = { op: "send", name: "MAIN", text: "first\nsecond" };
+  const sent = await a.definition.execute("anon", ask);
+  await a.command("name Alice");
+  assert.match(render(a, ask, sent), /^\[peer\] #[a-f0-9]{8} → main\nfirst\nsecond$/);
+  assert.equal(render(a, ask, sent), b.turns[0]);
+});
+
+test("a wake is context, not an automatic send or a block on an earlier request", async t => {
   const { a, b, tick } = await setup(t);
-  a.start({role:"custom",customType:"notice",content:"authorized"});
-  await assert.rejects(a.tool({op:"send",name:"main",text:"private"}));
-  await tick(); assert.deepEqual(b.turns, []);
+  a.start({role:"user",content:"Report the build to main when ready"});
+  a.finish("waiting");
+  a.start({role:"custom",customType:"pi-wake",content:"build ready"});
+  await tick();
+  assert.deepEqual(b.turns, []);
+  assert.match(await a.tool({op:"list"}), /\nmain$/);
+  await a.tool({op:"send",name:"main",text:"verified"});
+  assert.deepEqual(b.rows().map(r => r.text), ["verified"]);
 });
 
 test("a dialog, pending input or unfinished settlement postpones delivery; a draft does not", async t => {
@@ -161,6 +177,7 @@ test("a dialog, pending input or unfinished settlement postpones delivery; a dra
   await a.tool({op:"send",name:"main",text:"first"});
   await tick();
   assert.equal(b.turns.length,0);
+  await b.command("name renamed");
   b.queued = true; b.emit("ui_prompt_end"); await tick();
   assert.equal(b.turns.length,0);
   b.emit("agent_start"); b.queued = false; await tick();
@@ -168,7 +185,8 @@ test("a dialog, pending input or unfinished settlement postpones delivery; a dra
   b.draft="typing";
   b.emit("agent_settled"); await tick();
   assert.equal(b.draft,"typing");
-  assert.equal(b.rows()[0].text,"first");
+  assert.match(b.turns[0], /^\[peer\] #[0-9a-f]{8} → main\nfirst$/);
+  assert.equal(await b.tool({ op: "list" }), "renamed *");
 });
 
 function render(s, args, result, expanded = false, isError = false, isPartial = false) {
@@ -280,17 +298,17 @@ for (const reason of ["stop", "aborted", "length", "error", "toolUse"]) {
 }
 
 test("direct delivery reaches the live session even if another session later takes the name", async t => {
-  const { a, b, session, tick, hasMessageTable } = await setup(t);
-  const request = { op: "send", name: "main", text: "old" };
+  const { a, b, session, tick, dir } = await setup(t);
+  const request = { op: "send", name: "main", text: "original-owner-9871" };
   b.draft = "busy";
   await a.tool(request, "first");
   await tick();
-  assert.equal(hasMessageTable(), false);
+  assertNoCopy(join(dir, "pi-peer"), request.text);
   await b.command("name other");
   const replacement = await session("replacement", false);
   await replacement.command("name main");
   assert.equal(replacement.turns.length, 0);
-  assert.deepEqual(b.rows().map(r => r.text), ["old"]);
+  assert.deepEqual(b.rows().map(r => r.text), [request.text]);
   assert.deepEqual(a.turns, []);
   b.emit("session_shutdown");
   await replacement.command("leave");
@@ -317,12 +335,12 @@ for (const reason of ["resume", "startup", "reload"]) {
     await tick();
     await tick();
     assert.equal(b.status, undefined);
-    assert.equal(await a.command(""), "No online peers.");
+    assert.match(await a.command(""), /^#[a-f0-9]{8} \*$/);
     assert.deepEqual(a.turns, []);
     b.emit("session_shutdown", { reason: "quit" });
     b.emit("session_start", { reason: "resume" });
     assert.equal(b.status, undefined);
-    assert.equal(await a.command(""), "No online peers.");
+    assert.match(await a.command(""), /^#[a-f0-9]{8} \*$/);
   });
 }
 
@@ -350,9 +368,9 @@ test("the first command during a startup retry cannot publish a saved alias inst
   try { b.emit("session_start", { reason: "startup" }); }
   finally { db.close(); }
   await b.command("");
-  assert.match(await a.command(""), /^Blue$/);
+  assert.match(await a.command(""), /^#[a-f0-9]{8} \*\nBlue$/);
   await tick();
-  assert.match(await a.command(""), /^Blue$/);
+  assert.match(await a.command(""), /^#[a-f0-9]{8} \*\nBlue$/);
 });
 
 test("a launch name is applied once, not after a live rename or reload", async t => {
@@ -411,6 +429,25 @@ test("a fork or session switch never inherits a name or reapplies the launch fla
   }
 });
 
+test("list and /peer pin only this session across name changes, even when alone", async t => {
+  const { a, b } = await setup(t);
+  const check = async expected => {
+    assert.equal(await a.command(""), expected);
+    assert.equal(await a.tool({ op: "list" }), expected);
+  };
+  const self = (await a.command("")).split("\n")[0];
+  assert.match(self, /^#[a-f0-9]{8} \*$/);
+  await check(self + "\nmain");
+  await a.command("name zed");
+  await check("zed *\nmain");
+  await b.command("leave");
+  await check("zed *");
+  await a.command("name buff");
+  await check("buff *");
+  await a.command("leave");
+  await check(self);
+});
+
 test("named contacts and messages omit hashes; only names address new work", async t => {
   const { a, b, tick } = await setup(t);
   const named = await a.command("name 小蓝");
@@ -425,20 +462,25 @@ test("named contacts and messages omit hashes; only names address new work", asy
   assert.equal(contacts, await a.tool({ op: "list" }));
   assert.doesNotMatch(contacts, /#/);
   assert.ok(!Check(a.definition.parameters, { op: "send", thread: "f".repeat(16), text: "unaddressed" }));
-  assert.deepEqual(contacts.split("\n").map(line => line.split(" ")[0]).sort(), ["main", "小蓝"]);
+  assert.equal(contacts, "小蓝 *\nmain");
 
   const ask = { op: "send", name: "MAIN", text: "Review #12345678" };
-  assert.doesNotMatch(render(a, ask), /Sent/);
-  assert.doesNotMatch(render(a, ask, { content: [{ type: "text", text: "Pending" }], details: {} }, false, false, true), /Sent/);
-  assert.doesNotMatch(render(a, ask, { content: [{ type: "text", text: "Unknown or offline peer." }], details: {} }, false, true, false), /Sent/);
+  assert.doesNotMatch(render(a, ask), /→/);
+  const pending = { content: [{ type: "text", text: "Pending" }], details: {} };
+  assert.doesNotMatch(render(a, ask, pending, false, false, true), /→/);
+  const error = { content: [{ type: "text", text: "Unknown or offline peer." }], details: {} };
+  const failed = render(a, ask, error, false, true);
+  assert.doesNotMatch(failed, /→/);
+  assert.match(failed, /Unknown or offline peer/);
   const sent = await a.definition.execute("named", ask);
   assert.equal(sent.details.to, "main");
-  assert.equal(render(a, ask, sent), "[peer] Sent to main\nReview #12345678");
+  assert.equal(sent.content[0].text, "Sent to main");
+  assert.equal(render(a, ask, sent), "[peer] 小蓝 → main\nReview #12345678");
+  assert.equal(render(a, ask, sent), b.turns[0]);
   assert.doesNotMatch(render(a, ask, sent, true), /(?:main|小蓝) ?#/);
   await tick();
   const [request] = b.rows();
   assert.equal(request.from, "小蓝");
-  assert.equal(request.hash, undefined);
   assert.ok(!("thread" in request));
   await a.command("name 新名");
   const updated = await b.tool({ op: "list" });
@@ -446,10 +488,15 @@ test("named contacts and messages omit hashes; only names address new work", asy
   assert.doesNotMatch(updated, /#/);
   await assert.rejects(b.tool({ op: "send", name: "小蓝", text: "wrong" }));
   assert.equal(request.text, ask.text);
-  await b.tool({op:"send", name:"新名", text:"OK"});
+  const reply = { op: "send", name: "新名", text: "OK" };
+  const done = await b.definition.execute("reply", reply);
+  assert.equal(render(b, reply, done), "[peer] main → 新名\nOK");
+  assert.equal(render(b, reply, done), a.turns[0]);
+  await b.command("name renamed");
+  assert.equal(render(a, ask, sent), "[peer] 小蓝 → main\nReview #12345678");
+  assert.equal(render(b, reply, done), "[peer] main → 新名\nOK");
   await tick();
   assert.equal(a.rows()[0].from, "main");
-  assert.equal(a.rows()[0].hash, undefined);
   assert.equal(a.rows()[0].text, "OK");
 });
 

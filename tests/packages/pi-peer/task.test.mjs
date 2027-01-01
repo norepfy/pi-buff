@@ -15,8 +15,8 @@ test("both directions use send, no automatic return", async t => {
   await a.send("Check"); await b.receive(); await a.receive(); await b.receive();
   assert.equal(messages(a).length, 1);
   assert.equal(messages(b).length, 1);
-  assert.match(messages(b)[0], /^\[peer\] Alice\nstatus\?$/);
-  assert.match(messages(a)[0], /^\[peer\] Bob\nworking$/);
+  assert.match(messages(b)[0], /^\[peer\] Alice → Bob\nstatus\?$/);
+  assert.match(messages(a)[0], /^\[peer\] Bob → Alice\nworking$/);
 });
 
 test("a change of mind arrives as user input; no output is forwarded", async t => {
@@ -46,7 +46,7 @@ test("anonymous messages carry distinct stable labels in real model input", asyn
   for (const sender of [a,c,a]) { await sender.send("Go"); await b.receive(); }
   const labels = messages(b).map(m => m.split("\n")[0]);
   assert.equal(labels.length, 3);
-  for (const label of labels) assert.match(label, /^\[peer\] \(unnamed\) #[0-9a-f]{8}$/);
+  for (const label of labels) assert.match(label, /^\[peer\] #[0-9a-f]{8} → Bob$/);
   assert.notEqual(labels[0], labels[1]);
   assert.equal(labels[0], labels[2]);
 });

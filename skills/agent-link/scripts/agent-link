@@ -76,7 +76,7 @@ def iso_from_ts(ts: float | None) -> str | None:
 def default_out_root() -> Path:
     if root := os.environ.get("AGENT_LINK_OUT"):
         return Path(root)
-    root = Path("/tmp/agent-link")
+    root = Path.home() / ".local/state/agent-link"
     private_dir(root)
     return root
 
@@ -222,28 +222,6 @@ def publish_receipt(channel: str, kind: str, count: int, seq: int) -> None:
         tmp.replace(path)
     except OSError as exc:
         log(f"session notification unavailable: {exc}")
-
-
-def notify_arrival(kind: str, count: int) -> None:
-    """Best-effort local desktop alert; never include peer text, filenames or a link."""
-    if not count or os.environ.get("AGENT_LINK_NOTIFY") == "0":
-        return
-    title = "agent-link"
-    body = f"Files received: {count}" if kind == "file" else "New message"
-    if shutil.which("notify-send"):
-        cmd = ["notify-send", title, body]
-    elif sys.platform == "darwin" and shutil.which("osascript"):
-        cmd = ["osascript", "-e", f'display notification "{body}" with title "{title}"']
-    elif os.environ.get("DBUS_SESSION_BUS_ADDRESS") and shutil.which("busctl"):
-        cmd = ["busctl", "--user", "call", "org.freedesktop.Notifications",
-               "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
-               "susssasa{sv}i", title, "0", "", title, body, "0", "0", "5000"]
-    else:
-        return
-    try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=True)
-    except (OSError, subprocess.SubprocessError) as exc:
-        log(f"desktop notification unavailable: {exc}")
 
 
 def expiry_reason(now: float, absolute: float | None, idle: float | None) -> str | None:
@@ -673,7 +651,7 @@ def make_handler(state: Session):
             cc = self.headers.get("Cf-Ipcountry")
             return f"{ip}" + (f" [{cc}]" if cc else "")
 
-        def save_arrivals_locked(self, kind: str, entries: list[dict]) -> int:
+        def save_arrivals_locked(self, kind: str, entries: list[dict]) -> None:
             # No host writes over HTTP. Headers and sender labels carry no authority.
             for entry in entries:
                 state.incoming_seq += 1
@@ -684,13 +662,12 @@ def make_handler(state: Session):
                 state.incoming_seq -= len(entries)
                 raise
             queue_receipt(state.token, kind, len(entries), state.incoming_seq)
-            return len(entries)
 
-        def publish_files_locked(self, entries: list[dict]) -> int:
+        def publish_files_locked(self, entries: list[dict]) -> None:
             # Keep checkpoints and reservations until the session owns the files.
             state.saved.extend(entries)
             try:
-                arrivals = self.save_arrivals_locked("file", entries)
+                self.save_arrivals_locked("file", entries)
             except OSError:
                 del state.saved[-len(entries):]
                 for entry in entries:
@@ -709,7 +686,6 @@ def make_handler(state: Session):
                     except OSError as exc:
                         log(f"cannot remove checkpoint for {fid}: {exc}")
                 log(f"saved: {entry['path']}  ({human(entry['size'])})")
-            return arrivals
 
         def do_GET(self):
             sub, q, _ = self.route()
@@ -818,14 +794,13 @@ def make_handler(state: Session):
                 }
                 state.messages.append(msg)
                 try:
-                    arrivals = self.save_arrivals_locked("message", [msg])
+                    self.save_arrivals_locked("message", [msg])
                 except OSError as exc:
                     state.messages.pop()
                     state.next_seq -= 1
                     log(f"cannot save message: {exc}")
                     return self.json(500, {"error": "cannot save message"}, close=True)
             self.json(200, {"ok": True})
-            notify_arrival("message", arrivals)
 
         def upload_simple(self, q):
             if state.done.is_set():
@@ -882,7 +857,7 @@ def make_handler(state: Session):
                 state.received += written
                 try:
                     entry = state.move_file_locked(tmp, name, length, sender, digest.hexdigest())
-                    arrivals = self.publish_files_locked([entry])
+                    self.publish_files_locked([entry])
                 except OSError as exc:
                     state.received -= written
                     state.reserved -= length
@@ -890,7 +865,6 @@ def make_handler(state: Session):
                     log(f"cannot save {name}: {exc}")
                     return self.json(500, {"error": "cannot save upload"}, close=True)
             self.json(200, {"ok": True})
-            notify_arrival("file", arrivals)
 
         def status_chunks(self):
             body = self.read_json() or {}
@@ -1039,7 +1013,6 @@ def make_handler(state: Session):
             # Completed chunks are immutable. Hash outside the session lock: a
             # large file must not block other uploads or messages.
             new_entries = []
-            arrivals = 0
             try:
                 hashes = {}
                 for k, f in pending.items():
@@ -1062,7 +1035,7 @@ def make_handler(state: Session):
                     finally:
                         # Persist even a partial batch before allowing a retry.
                         if new_entries:
-                            arrivals = self.publish_files_locked(new_entries)
+                            self.publish_files_locked(new_entries)
             except OSError as exc:
                 log(f"cannot finish upload: {exc}")
                 with state.lock:
@@ -1071,8 +1044,6 @@ def make_handler(state: Session):
             finally:
                 with state.lock:
                     state.finishing.difference_update(pending)
-                if arrivals:
-                    notify_arrival("file", arrivals)
             self.json(200, {"ok": True, "fids": keep})
 
     return Handler
@@ -1648,9 +1619,7 @@ def poll_inbox(path: Path, timeout: float, interval: float, ready) -> tuple[dict
 
 
 def cmd_recv(args) -> dict:
-    path = resolve_state_path(args.target)
-    if not path:
-        path = local_path(load_pair(pair_path(args.target))["token"])
+    path = local_path(args.target)
     after, after_files = max(0, args.after), max(0, args.after_files)
 
     def ready(data):
@@ -1987,22 +1956,23 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", *, reserve
     raise DeliveryFailure("incomplete", f"Upload not finalized ({error}); chunks may be staged")
 
 
-def pair_path(name: str) -> Path:
+def pair_path(token: str, *, create: bool = True) -> Path:
     session = receipt_session()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
         raise ValueError("use the original session or set a stable AGENT_LINK_SESSION_ID outside Pi")
-    if not re.fullmatch(r"[^\W\d_][\w-]{0,31}", name) or TOKEN_RE.fullmatch(name):
-        raise ValueError("expected a temporary name, not a token or URL")
+    if not TOKEN_RE.fullmatch(token):
+        raise ValueError("expected a local inbox token")
     directory = state_dir() / "pairs" / session
-    private_dir(directory)
-    return directory / f"{name}.json"
+    if create:
+        private_dir(directory)
+    return directory / f"{token}.json"
 
 
 def load_pair(path: Path) -> dict:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise ValueError("no such pairing in this session") from None
+        raise ValueError("no pairing for this token in this session") from None
 
 
 def check_peer(link: str) -> None:
@@ -2017,15 +1987,18 @@ def check_peer(link: str) -> None:
 
 
 def cmd_pair(args) -> dict:
-    path = pair_path(args.name)
+    if args.command == "unpair":
+        path = pair_path(args.token, create=False)
+        if path.is_file():
+            with locked(path):
+                path.unlink(missing_ok=True)
+        return {"ok": True, "token": args.token, "channel": args.token[:8], "paired": False}
+    path = pair_path(args.token)
     with locked(path):
-        if args.command == "unpair":
-            path.unlink(missing_ok=True)
-            return {"ok": True, "name": args.name, "paired": False}
         if args.turns is not None and not 1 <= args.turns <= 100:
             raise ValueError("--turns must be between 1 and 100")
         if path.exists() and not args.replace:
-            raise ValueError("name already paired; confirm before using --replace")
+            raise ValueError("already paired; confirm before using --replace")
         inbox = read_state(local_path(args.token))
         if not inbox["active"] or inbox["receipt_session"] != receipt_session():
             raise ValueError("pair an active deposit-only inbox in its original session")
@@ -2037,10 +2010,11 @@ def cmd_pair(args) -> dict:
         # A changed address cannot resolve a missing acknowledgement.
         last = previous.get("last", {})
         remaining = args.turns if args.turns is not None else previous.get("remaining")
-        pair = {"token": args.token, "peer": link, "remaining": remaining,
+        pair = {"peer": link, "remaining": remaining,
                 "last": last if last.get("delivery") == "unknown" else {}}
         write_state(path, pair)
-        return {"ok": True, "name": args.name, "paired": True, "remaining": remaining}
+        return {"ok": True, "token": args.token, "channel": args.token[:8],
+                "paired": True, "remaining": remaining}
 
 
 def startup_command(start_id: str, cancel: bool) -> dict:
@@ -2062,21 +2036,27 @@ def startup_command(start_id: str, cancel: bool) -> dict:
 
 
 def cmd_status(args) -> dict:
-    path = local_path(None) if args.session is None else resolve_state_path(args.session)
-    if path:
-        return inbox_view(read_state(path))
-    pair = load_pair(pair_path(args.session))
-    inbox = read_state(local_path(pair["token"]))
+    path = local_path(args.session)
+    data = read_state(path)
+    summary = inbox_view(data)
+    if not summary.get("token"):
+        return summary
+    try:
+        pair_file = pair_path(data["token"], create=False)
+    except ValueError:
+        return summary
+    if not pair_file.is_file():
+        return summary
+    pair = load_pair(pair_file)
     try:
         check_peer(pair["peer"])
         reachable = True
     except ValueError:
         reachable = False
     return {
-        "ok": True, "name": args.session,
-        "incoming": {k: inbox.get(k) for k in ("status", "active", "last_activity_at", "incoming_seq", "expires_at")},
+        **summary,
+        "paired": True,
         "outgoing": {"reachable": reachable, "last": pair["last"], "remaining": pair["remaining"]},
-        "notifications": notifications(inbox),
     }
 
 
@@ -2102,7 +2082,9 @@ def dispatch(args, link: str, reserve) -> dict:
 def cmd_outbound(args) -> dict:
     if args.target.startswith(("http://", "https://")):
         return dispatch(args, args.target.rstrip("/"), lambda: None)
-    path = pair_path(args.target)
+    path = pair_path(args.target, create=False)
+    if not path.is_file():
+        raise ValueError("no pairing for this token in this session")
     with locked(path):
         pair = load_pair(path)
         if pair["last"].get("delivery") == "unknown" and not args.ack_unknown:
@@ -2140,7 +2122,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, metavar="CMD")
 
     receive = sub.add_parser("receive", help="open an inbox")
-    receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token prefix>)")
+    receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: ~/.local/state/agent-link/<token prefix>)")
     receive.add_argument("-e", "--expire", type=nonnegative, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
     receive.add_argument("-i", "--idle", type=nonnegative, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
     receive.add_argument("-m", "--max-gb", type=nonnegative, default=0,
@@ -2155,7 +2137,7 @@ def build_parser() -> argparse.ArgumentParser:
     receive.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
 
     status = sub.add_parser("status", help="show inbox/pair summary; use recv for messages and files")
-    status.add_argument("session", nargs="?", help="temporary name, local token or startup ID (default: latest inbox)")
+    status.add_argument("session", nargs="?", help="local token or startup ID (default: latest inbox)")
 
     stop = sub.add_parser("stop", help="pause inbox (URL changes on resume)")
     stop.add_argument("session", nargs="?", help="local token or startup ID (default: latest inbox)")
@@ -2170,27 +2152,26 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("--timeout", type=nonnegative, default=300, help="seconds to wait (default: 300)")
     wait.add_argument("--interval", type=nonnegative, default=1.0, help="poll interval in seconds")
 
-    pair = sub.add_parser("pair", help="link local inbox to peer URL")
-    pair.add_argument("name")
+    pair = sub.add_parser("pair", help="pair local inbox token with peer URL")
     pair.add_argument("token", help="your local inbox token")
     pair.add_argument("peer", help="the other person's deposit-only link")
-    pair.add_argument("--turns", type=int, help="limit named send and upload calls to 1..100")
+    pair.add_argument("--turns", type=int, help="limit paired send and upload calls to 1..100")
     pair.add_argument("--replace", action="store_true", help="explicitly replace an existing pairing")
 
     unpair = sub.add_parser("unpair", help="drop route; keep inbox/history")
-    unpair.add_argument("name")
+    unpair.add_argument("token", help="your local inbox token")
 
     send = sub.add_parser("send", help="deposit a message")
     upload = sub.add_parser("upload", help="deposit files")
     for command in (send, upload):
-        command.add_argument("target", help="temporary name or guest link")
+        command.add_argument("target", help="paired local token or guest link")
         command.add_argument("--sender", default="agent")
         command.add_argument("--ack-unknown", action="store_true", help="previous unknown delivery reconciled")
     send.add_argument("text", nargs="+")
     upload.add_argument("files", nargs="+")
 
     recv = sub.add_parser("recv", help="read messages and file paths")
-    recv.add_argument("target", help="temporary name or local inbox token")
+    recv.add_argument("target", help="local inbox token")
     recv.add_argument("--after", type=int, default=0, help="last message cursor (next)")
     recv.add_argument("--after-files", type=int, default=0, help="last file cursor (next_files)")
     recv.add_argument("--wait", type=nonnegative, default=0, help="poll up to SECONDS for new messages or files")

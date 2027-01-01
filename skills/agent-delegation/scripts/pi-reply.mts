@@ -1,7 +1,6 @@
 // A receipt identifies one appended Pi turn. Never open history to hunt for a matching answer.
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { hookSource } from './host-identity.mts';
 import { isAbsolute } from 'node:path';
 
 const maxRecord = 16 * 1024 * 1024;
@@ -35,9 +34,9 @@ export function piAnchor(path: string, prompt: string, expectedSize?: number): s
   return `p${size}-${promptHash(prompt)}`;
 }
 
-export function piPath(session: { kind: string; source: string; value: string }, pane?: string): string {
+export function piPath(session: { kind: string; source: string; value: string }, expected: string | undefined): string {
   const path = session.value;
-  if (session.kind !== 'path' || session.source !== hookSource('pi', pane) || !isAbsolute(path) || !path.endsWith('.jsonl')) {
+  if (session.kind !== 'path' || !expected || session.source !== expected || !isAbsolute(path) || !path.endsWith('.jsonl')) {
     throw new Error('pi_session_required');
   }
   return path;
@@ -134,7 +133,7 @@ function answer(rows: Iterable<any>, expected: string, model?: string) {
     // Input from the user or the dispatcher adds to the task, even after a
     // provisional stop or Esc. Only a later complete answer counts.
     if (started && type === 'message' && message.role === 'user') {
-      const { content } = message;
+      const content: string | { type: string; text?: string }[] = message.content;
       inputs.push(typeof content === 'string' ? content : content.filter(p => p.type === 'text').map(p => p.text).join(''));
       result = retry = undefined;
       continue;
@@ -147,7 +146,11 @@ function answer(rows: Iterable<any>, expected: string, model?: string) {
       continue;
     }
     if (metadata.has(type)) continue;
-    if (type === 'custom_message') throw new PiReplyError('pi_custom_message');
+    // Extension input can extend a turn, but cannot prove a steer or user intervention.
+    if (started && type === 'custom_message') {
+      result = undefined;
+      continue;
+    }
     requireTurn(type === 'message');
     const { role, content, stopReason } = message;
     requireTurn(result === undefined);

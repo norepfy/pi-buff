@@ -1,5 +1,5 @@
 // Experimental sidecar: exercise real model tool arguments, never patch installed tools.
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 
 import { history } from "../../../packages/pi-compact/extensions/history.ts";
 
@@ -7,12 +7,12 @@ import { history } from "../../../packages/pi-compact/extensions/history.ts";
 // records fit, never their text. The repair arm can expand a clipped base
 // record in place, charging only the length difference against the same cap.
 export function fill(branch, end, budget, maxRecord = Infinity, priority = [], repair = false) {
-  let summary = checkpoint(branch, end, budget);
+  let summary = handoff(branch, end, budget).summary;
   const cap = Math.min(11000, budget);
   const extra = [];
   let left = cap - summary.length;
   const pool = [];
-  for (const item of history(branch, end, (role) => role === "toolResult")) {
+  for (const item of history(branch, end)) {
     if (left < 48) break;
     if (!item.role.startsWith("tool:") && !item.role.startsWith("error:")) continue;
     if (item.text.length > maxRecord) continue;
@@ -81,6 +81,6 @@ export function compose(branch, end, limit) {
     break;
   }
   if (extra.length > budget / 4) extra = "";
-  const history = checkpoint(branch, end, budget - extra.length);
-  return history && history + extra;
+  const base = handoff(branch, end, budget - extra.length)?.summary;
+  return base && base + extra;
 }

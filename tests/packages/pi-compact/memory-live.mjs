@@ -15,7 +15,7 @@ import { cases as old } from "./holdout.mjs";
 import { cases as novel } from "./novel.mjs";
 import { noteType, split, compose, sidecar, fill } from "./memory.mjs";
 import { selection, instruction, references } from "./select.mjs";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 
 const [flag, arm, id] = process.argv.slice(2);
 const offline = flag === "--coverage" && arm === "pin";
@@ -189,7 +189,9 @@ for (const [i, events] of stream.phases.entries()) {
     let summary =
       arm === "short" || arm === "fill" || pin
         ? fill(branch, end, 11000, arm === "fill" ? Infinity : 480, priority)
-        : (hasNote ? compose : checkpoint)(branch, end, 11000);
+        : hasNote
+          ? compose(branch, end, 11000)
+          : handoff(branch, end, 11000)?.summary;
     assert.ok(summary && summary.length <= 11000);
     const selected = priority.filter((id) => summary.includes("[" + id + " "));
     const changed = pin && summary !== fill(branch, end, 11000, 480);

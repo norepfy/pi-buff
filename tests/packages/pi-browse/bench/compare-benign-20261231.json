@@ -1,0 +1,63 @@
+[
+  {
+    "arm": "browse",
+    "version": "0.2.16",
+    "chrome": "Chrome/159.0.8154.107",
+    "elapsedMs": 864,
+    "success": true,
+    "checks": {
+      "statusSaved": true,
+      "noteFilled": true,
+      "singlePost": true,
+      "frontRemainedVisible": true,
+      "frontDraftIntact": true,
+      "taskStayedBackground": true
+    },
+    "posts": [
+      "benign-check"
+    ],
+    "taskStillOpenAfterExit": true,
+    "codemodeReplyPreview": "Script completed\nWall time 0.3 seconds\nOutput:\n\n{\"tab\":\"2023927842-b30210d0-d015\",\"clicked\":\"Click dispatched.\\n[r2] button Apply\"}",
+    "tokenCost": "N/A (deterministic local wire stub, no LLM API calls)"
+  },
+  {
+    "arm": "lite",
+    "version": "pi-browser-use-lite@0.8.0",
+    "chrome": "Chrome/159.0.8154.107",
+    "elapsedMs": 1216,
+    "success": false,
+    "checks": {
+      "statusSaved": true,
+      "noteFilled": true,
+      "singlePost": true,
+      "frontRemainedVisible": true,
+      "frontDraftIntact": true,
+      "taskStayedBackground": false
+    },
+    "posts": [
+      "benign-check"
+    ],
+    "taskStillOpenAfterExit": true,
+    "codemodeReplyPreview": "Script completed\nWall time 0.2 seconds\nOutput:\n\n{\"tab\":1899382293,\"note\":\"1sox4s80e1\",\"apply\":\"1sox4s80e2\"}",
+    "tokenCost": "N/A (deterministic local wire stub, no LLM API calls)"
+  },
+  {
+    "arm": "chrome",
+    "version": "pi-chrome@0.15.58",
+    "chrome": "Chrome/159.0.8154.107",
+    "elapsedMs": 13137,
+    "success": false,
+    "checks": {
+      "statusSaved": false,
+      "noteFilled": false,
+      "singlePost": false,
+      "frontRemainedVisible": true,
+      "frontDraftIntact": true,
+      "taskStayedBackground": true
+    },
+    "posts": [],
+    "taskStillOpenAfterExit": false,
+    "codemodeReplyPreview": "Script failed\nWall time 12.2 seconds\nOutput:\n\nScript error:\nError: Timed out after 10000ms waiting for selector: #note\n\nTool calls made before the failure (they are not undone): chrome_tab (ok), chrome_wait_for (error)",
+    "tokenCost": "N/A (deterministic local wire stub, no LLM API calls)"
+  }
+]

@@ -66,75 +66,37 @@ test("only live deliveries reach the controller; IPC cannot substitute an admin,
   } finally { await workers.close(); await f.cleanup(); }
 });
 
-test("management IPC permits checks and distinct changes, rejecting repeats without cards", { timeout: 8000 }, async () => {
+test("management IPC permits help and inbound group changes while rejecting removed push target operations", { timeout: 8000 }, async () => {
   const f = await fixture(), stateDir = join(f.root, "lark");
   const userId = "ou_admin", chatId = "oc_room";
   const config: BotConfig = {
     version: 2, appId: f.options.appId, appSecret: "test", brand: "lark", adminId: userId,
-    allowlist: [], commands: {}, pushTarget: { version: 1, appId: f.options.appId, chatId: "oc_other",
-      chatType: "group", setBy: userId, setAt: new Date().toISOString() },
+    allowlist: [], commands: {},
   };
-  let afterRead: (() => Promise<void>) | undefined;
   const workers = new HerdrWorkers({ ...f.options, stateDir,
-    onRequest: async (key, request, signal): Promise<WorkerResponse> => {
-      const result = await bot.handleWorkerRequest(key, request, signal);
-      if (request.action === "manage" && request.operation === "target-status") await afterRead?.();
-      return result;
-    } });
+    onRequest: async (key, request, signal): Promise<WorkerResponse> =>
+      bot.handleWorkerRequest(key, request, signal) });
   let finish!: (results: WorkerResponse[]) => void;
   const bot = new BotController({ config, stateDir, workers, transport: {
     async start() {}, async stop() {}, async send(_chat, _text, replyTo) { assert.equal(replyTo, "interrupt"); return "ok"; },
-    async startStream() { return { async update(value) { finish(JSON.parse(value)); }, async close() {} }; },
+    async startStream(_chat, text) {
+      let done = false;
+      const deliver = (value: string) => { if (!done) { done = true; finish(JSON.parse(value)); } };
+      try { deliver(text); } catch { /* wait for final update */ }
+      return { async update(value) { deliver(value); }, async close() {} };
+    },
     async sendCard() { assert.fail("Management must not request confirmation"); },
   } });
   try {
     await writePrivateJson(join(stateDir, "config.json"), config);
     await bot.start();
-    for (const [id, text, before, after] of [
-      ["set", "MANAGE target-status set-here target-status set-here", "oc_other", chatId],
-      ["stop", "MANAGE target-status stop-here target-status stop-here", chatId, undefined],
-      ["help", "MANAGE help set-here clear-target set-here", undefined, undefined],
-    ] as const) {
-      const result = new Promise<WorkerResponse[]>(resolve => { finish = resolve; });
-      await bot.receive({ id, userId, chatId, chatType: "group", mentionedBot: true, text, managementText: text });
-      const responses = await result;
-      assert.deepEqual(responses.map(r => r.ok), [true, true, true, false]);
-      if (id === "set") assert.ok(responses[2]!.text.includes(chatId));
-      if (id === "stop") assert.match(responses[2]!.text, /No push target/);
-      if (before) assert(responses[0]!.text.includes(before));
-      assert.ok(responses[1]!.text.includes(chatId));
-      assert.equal((await readConfigSnapshot(stateDir))?.config.pushTarget?.chatId, after);
-    }
     const result = new Promise<WorkerResponse[]>(resolve => { finish = resolve; });
-    const text = "MANAGE allow-user,@_user_2+allow-user,@_user_2 allow-user,@_user_2,@_user_3 allow-user,@_user_4 set-here target-status";
-    await bot.receive({ id: "multi", userId, chatId, chatType: "group", mentionedBot: true, text, managementText: text,
-      mentionedUsers: { "@_user_2": "ou_member2", "@_user_3": "ou_member3", "@_user_4": "ou_member4" } });
+    const text = "MANAGE help allow-group deny-group set-here clear-target";
+    await bot.receive({ id: "m1", userId, chatId, chatType: "group", mentionedBot: true, text, managementText: text });
     const responses = await result;
-    assert.equal(responses.slice(0, 2).filter(r => r.ok).length, 1);
-    assert.deepEqual(responses.slice(2).map(r => r.ok), [false, true, true, true]);
-    assert.ok(responses.at(-1)!.text.includes(chatId));
-    const saved = (await readConfigSnapshot(stateDir))!.config;
-    assert.deepEqual(saved.allowlist, ["ou_member2", "ou_member4"]);
-    assert.equal(saved.pushTarget?.chatId, chatId);
-
-    for (const id of ["cancel", "demote"]) {
-      const from = { userId, chatId, chatType: "group" as const, mentionedBot: true };
-      afterRead = async () => {
-        if (id === "cancel") {
-          await bot.receive({ ...from, id: "interrupt", text: "/stop" });
-          await bot.drain();
-        } else {
-          await writePrivateJson(join(stateDir, "config.json"), { ...saved,
-            adminId: "ou_member2", allowlist: [userId] });
-        }
-      };
-      const done = new Promise<WorkerResponse[]>(resolve => { finish = resolve; });
-      const command = "MANAGE target-status clear-target";
-      await bot.receive({ ...from, id, text: command, managementText: command });
-      assert.deepEqual((await done).map(r => r.ok), [true, false]);
-      assert.equal((await readConfigSnapshot(stateDir))!.config.pushTarget?.chatId, chatId);
-    }
-  } finally { await bot.stop(); await f.cleanup(); }
+    assert.deepEqual(responses.map(r => r.ok), [true, true, true, false, false]);
+    assert.deepEqual((await readConfigSnapshot(stateDir))?.config.groups ?? [], []);
+  } finally { await bot.stop(); await workers.close(); await f.cleanup(); }
 });
 
 test("workspace IPC binds a group sender to a live controller delivery, not worker claims", { timeout: 6000 }, async () => {
@@ -182,50 +144,27 @@ test("entry IPC binds DMs and groups to the original sender and chat, ignoring f
   } finally { await workers.close(); await f.cleanup(); }
 });
 
-test("reply IPC ignores forged destinations and rejects automatic-turn text and stale senders", { timeout: 6000 }, async () => {
+test("bound sends retain the actual speaker across 260 intervening prompts and stop after revocation", { timeout: 8000 }, async () => {
   const f = await fixture(), seen: unknown[] = [];
   const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request) => {
-    seen.push({ key, ...request }); return { ok: true, text: "sent" };
+    if (request.action === "send") seen.push([key, request.senderId, request.to, request.text]);
+    return { ok: true, text: "sent" };
   } });
   try {
     const worker = await workers.open("group:oc_room");
-    let finish!: () => void;
-    const done = new Promise<void>(resolve => { finish = resolve; });
-    await worker.run("REPLY", e => { if (e.type === "done") finish(); }, undefined,
-      { userId: "member", chatId: "oc_room", chatType: "group" });
-    await done;
-    assert.deepEqual(seen, [
-      { key: "group:oc_room", action: "reply", senderId: "member", path: "f", name: undefined, text: undefined },
-      { key: "group:oc_room", action: "reply", senderId: undefined, path: "p", name: undefined, text: "done" },
-    ]);
-  } finally { await workers.close(); await f.cleanup(); }
-});
-
-test("a deferred reply follows the original group speaker once, even hours later; stop and revocation cancel it", { timeout: 8000 }, async t => {
-  const f = await fixture();
-  const seen: unknown[] = [];
-  const workers = new HerdrWorkers({ ...f.options, onRequest: async (_, request) => {
-    seen.push(request);
-    return { ok: true, text: "" };
-  } });
-  try {
-    const worker = await workers.open("group:original");
     async function run(text: string) {
-      let finish!: () => void;
-      const done = new Promise<void>(resolve => { finish = resolve; });
-      await worker.run(text, e => { if (e.type === "done") finish(); }, undefined,
-        { userId: text === "DEFER" ? "member" : "other", chatId: "original", chatType: "group" });
-      await done;
+      let finish!: (value: string) => void;
+      const done = new Promise<string>(resolve => { finish = resolve; });
+      await worker.run(text, e => { if (e.type === "done") finish(e.text); }, undefined,
+        { userId: text === "REPORT" ? "member" : "other", chatId: "oc_room", chatType: "group" });
+      return done;
     }
-    await run("DEFER"); await run("RESUME");
-    assert.deepEqual(seen, [], "a grant cannot enable automatic forwarding");
-    await run("DEFER"); await worker.interrupt!(); await run("RETURN");
-    assert.equal(seen.length, 0);
-    await run("DEFER"); worker.revokeReplies!("member"); await run("RETURN");
-    assert.equal(seen.length, 0);
-    t.mock.timers.enable({ apis: ["Date"] });
-    await run("DEFER"); worker.revokeReplies!("other"); t.mock.timers.tick(2 * 60 * 60_000); await run("RETURN");
-    assert.deepEqual(seen, [{ action: "entry", senderId: "member", chatId: "original", replyText: "result" }]);
+    await run("REPORT");
+    for (let i = 0; i < 260; i++) await run("ORDINARY");
+    assert.equal(await run("FIRE"), "true");
+    worker.revokeReplies!("member");
+    assert.equal(await run("FIRE"), "false");
+    assert.deepEqual(seen, [["group:oc_room", "member", "oc_elsewhere", "report"]]);
   } finally { await workers.close(); await f.cleanup(); }
 });
 

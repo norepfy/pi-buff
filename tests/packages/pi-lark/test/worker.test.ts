@@ -39,6 +39,12 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   Object.assign(process.env, { PI_LARK_SOCKET: path, PI_LARK_RUN_ID: "run", PI_LARK_TOKEN: "token" });
   if (options.brand) process.env.PI_LARK_BRAND = options.brand;
   const bridges = new Map<string, any>();
+  const events = new Map<string, Function>();
+  function publish(name: string, data: object) {
+    const offer = { ctx: context, ...data };
+    events.get(name)?.(offer);
+    return offer as any;
+  }
   const prompts: { message: any; options: any }[] = [];
   const statuses = new Map<string, string | undefined>();
   let aborts = 0, shutdowns = 0;
@@ -48,7 +54,7 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   const emit = (name: string, event: unknown = {}) => handlers.get(name)?.(event, context);
   const tools = new Map<string, any>();
   workerExtension({ on(name: string, handler: Function) { handlers.set(name, handler); },
-    events: { emit(name: string, data: unknown) { bridges.set(name, data); } },
+    events: { emit(name: string, data: unknown) { bridges.set(name, data); }, on(name: string, fn: Function) { events.set(name, fn); } },
     registerTool(tool: any) { tools.set(tool.name, tool); },
     sendMessage(message: any, opts: any) {
       prompts.push({ message, options: opts });
@@ -60,7 +66,7 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   const until = async (type: string) => { for (;;) { const value = await next(); if (value.type === type) return value; } };
   assert.deepEqual(await next(), { type: "hello", runId: "run", token: "token" });
   assert.deepEqual(await next(), { type: "ready" });
-  return { messages, prompts, tools, statuses, next, until, emit, bridges,
+  return { messages, prompts, tools, statuses, next, until, emit, bridges, publish,
     start(index = prompts.length - 1) { emit("message_start", { message: { role: "custom", ...prompts[index]!.message } }); },
     get aborts() { return aborts; }, get shutdowns() { return shutdowns; },
     send(message: object) { peer!.write(`${JSON.stringify(message)}\n`); },
@@ -73,17 +79,25 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   };
 }
 
-test("busy Pi accepts successive follow-ups without waiting for any answer, even with a dialog open", { timeout: 3000 }, async (t) => {
-  const h = await harness(t); h.emit("ui_prompt_start");
+test("a dialog does not grant authority or consume a correction before tools finish", { timeout: 3000 }, async t => {
+  const h = await harness(t);
+  h.emit("agent_start");
+  h.emit("ui_prompt_start");
+  const sender = { userId: "ou_one", chatId: "oc_dm", chatType: "p2p" };
+  h.send({ type: "prompt", id: "adjust", sender, text: "Use the revised draft" });
+  await h.until("accepted");
+  assert.equal(h.prompts.length, 0);
   assert.throws(() => h.bridges.get("pi:session-entry").current(), /active Lark message/);
-  for (const id of ["first", "second", "/not-a-command"]) {
-    h.send({ type: "prompt", id, text: id });
-    assert.deepEqual(await h.until("accepted"), { type: "accepted", id });
-  }
-  assert.deepEqual(h.prompts, ["first", "second", "/not-a-command"].map((text) => ({
-    message: { customType: "lark", content: text, display: true, details: { history: { kind: "request" } } },
-    options: { triggerTurn: true, deliverAs: "followUp" } })));
-  assert.equal(h.messages.some((m) => m.type === "done"), false);
+  const boundary = h.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+  const check = await h.until("request");
+  assert.equal(check.deliveryId, "adjust");
+  h.send({ type: "response", id: check.id, ok: true });
+  await boundary;
+  assert.equal(h.prompts.length, 1);
+  assert.match(h.prompts[0]!.message.content, /Use the revised draft$/);
+  assert.equal(h.prompts[0]!.options.deliverAs, "steer");
+  assert.equal(h.aborts, 0);
+  assert.equal(h.messages.some(m => m.type === "done"), false);
 });
 
 test("entry authorization forwards cancellation without cancelling the chat", { timeout: 3000 }, async t => {
@@ -107,7 +121,7 @@ test("entry authorization forwards cancellation without cancelling the chat", { 
   assert.equal(h.messages.filter(m => m.type === "request").length, 2);
 });
 
-test("a generic entry binds access to one input and hands off only the final output", async t => {
+test("a generic entry binds access to one input and never forwards local output", async t => {
   const h = await harness(t);
   const entry = h.bridges.get("pi:session-entry");
   assert.throws(() => entry.current(), /active Lark message/);
@@ -119,48 +133,16 @@ test("a generic entry binds access to one input and hands off only the final out
   assert.deepEqual(auth, { type: "request", id: auth.id, action: "entry", deliveryId: "d1" });
   h.send({ type: "response", id: auth.id, ok: true });
   await check;
-  const deliver = origin.defer();
-  const token = (await h.until("defer")).id;
+  assert.equal("defer" in origin, false);
   h.finish(""); await h.until("release");
   assert.deepEqual(h.messages.filter(m => m.type === "done").map(m => m.text), [""]);
-  assert.throws(() => origin.defer(), /ended/);
   await assert.rejects(origin.authorize(), /ended/);
   h.emit("message_start", { message: { role: "user", content: "local" } });
   h.finish("local result");
-  const probe = deliver.check(origin.signal);
-  const checked = await h.until("request");
-  assert.equal(checked.action, "check-return");
-  assert.equal(checked.token, token);
-  h.send({ type: "response", id: checked.id, ok: true });
-  await probe;
-  const returned = deliver("only final", new AbortController().signal);
-  const result = await h.until("request");
-  assert.deepEqual(result, { type: "request", action: "resume", token, text: "only final", id: result.id });
-  h.send({ type: "response", id: result.id, ok: true });
-  await returned;
   assert(!JSON.stringify(h.messages).includes("local result"));
   assert.equal(origin.signal.aborted, false);
   h.send({ type: "abort", id: "stop" }); await h.until("accepted");
   assert.equal(origin.signal.aborted, true);
-});
-
-test("an entrance receipt updates live progress without changing the reply", async t => {
-  const h = await harness(t);
-  const entry = h.bridges.get("pi:session-entry");
-  const sender = { userId: "owner", chatId: "dm", chatType: "p2p" };
-  h.send({ type: "prompt", id: "turn", text: "again", sender });
-  await h.until("accepted"); h.start();
-  const origin = entry.current();
-  origin.receipt("Sent to Alice");
-  assert.match((await h.until("progress")).text, /Alice/);
-  h.finish("ok");
-  const answer = await h.until("done");
-  assert.equal(answer.text, "ok");
-  assert.throws(() => origin.receipt("old"));
-  h.send({ type: "prompt", id: "later", text: "different", sender });
-  await h.until("accepted"); h.start();
-  h.finish("later");
-  assert.equal((await h.until("done")).text, "later");
 });
 
 test("a custom message cannot switch a local turn to automatic forwarding, even with old reply metadata", async t => {
@@ -432,21 +414,22 @@ test("group follow-ups retain their individual senders and cannot choose a push 
 
 test("bot management uses the active remote turn only and forwards only the operation", { timeout: 3000 }, async t => {
   const h = await harness(t), tool = h.tools.get("lark_manage");
-  for (const operation of ["target-status", "help", "set-here", "stop-here", "clear-target",
-    "allow-user", "deny-user", "allow-group", "deny-group"]) {
+  for (const operation of ["help", "allow-user", "deny-user", "allow-group", "deny-group"]) {
     assert(Check(tool.parameters, { operation }), operation);
     assert(!Check(tool.parameters, { operation, confirmed: true, chatId: "oc_elsewhere" }));
   }
-  assert(!Check(tool.parameters, { operation: "unknown" }));
-  const propose = () => tool.execute("call", { operation: "set-here", senderId: "ou_admin", chatId: "oc_wrong", deliveryId: "other" });
+  for (const removed of ["target-status", "set-here", "stop-here", "clear-target", "unknown"]) {
+    assert(!Check(tool.parameters, { operation: removed }), removed);
+  }
+  const propose = () => tool.execute("call", { operation: "allow-group", senderId: "ou_admin", chatId: "oc_wrong", deliveryId: "other" });
   await assert.rejects(propose);
   for (const id of ["first", "other"]) {
-    h.send({ type: "prompt", id, sender: { userId: "ou_" + id, chatType: "group", chatId: "oc_here" }, text: "以后通知发到这个群" });
+    h.send({ type: "prompt", id, sender: { userId: "ou_" + id, chatType: "group", chatId: "oc_here" }, text: "允许本群使用你" });
     await h.until("accepted");
   }
   h.start(0);
   const pending = propose(), request = await h.until("request");
-  assert.deepEqual(request, { type: "request", id: request.id, action: "manage", operation: "set-here", deliveryId: "first" });
+  assert.deepEqual(request, { type: "request", id: request.id, action: "manage", operation: "allow-group", deliveryId: "first" });
   h.send({ type: "response", id: request.id, ok: false, text: "Administrator changed" });
   await assert.rejects(pending, /Administrator changed/);
   h.finish("ok");
@@ -475,41 +458,108 @@ test("workspace tool only acts in remote turns and binds queued senders, not mod
   await assert.rejects(tool.execute("id", args), /current Lark/);
 });
 
-test("lark_reply combines text and files with no recipient; chat answers cannot double-send", { timeout: 3000 }, async t => {
-  const h = await harness(t), tool = h.tools.get("lark_reply");
-  assert.ok(tool); assert(!h.tools.has("lark_send_file"));
-  for (const invalid of [{}, { name: "x" }, { text: " " }, { text: "好".repeat(4001) }, { path: "" }, { text: "hi", name: "f" }])
+test("lark_send is the only outbound tool; deduplicates DM oc_/ou_ and group oc_ while allowing DM from group, media, and other targets", { timeout: 3000 }, async t => {
+  const h = await harness(t), tool = h.tools.get("lark_send");
+  assert.ok(tool);
+  assert(!h.tools.has("lark_reply"));
+  assert(!h.tools.has("lark_push"));
+  assert(!h.tools.has("lark_send_file"));
+  for (const invalid of [{ to: "bad", text: "hi" }, { to: "oc_dm" }, { to: "oc_dm", name: "x" }, { to: "oc_dm", text: " " }, { to: "oc_dm", path: "" }])
     await assert.rejects(tool.execute("id", invalid));
-  h.send({ type: "prompt", id: "d", text: "report", sender: { userId: "owner", chatId: "dm", chatType: "p2p" } });
+  // DM turn: both chatId (oc_dm) and equivalent userId (ou_owner) are blocked for text.
+  h.send({ type: "prompt", id: "d", text: "report", sender: { userId: "ou_owner", chatId: "oc_dm", chatType: "p2p" } });
   await h.until("accepted"); h.start();
-  await assert.rejects(tool.execute("id", { text: "manual" }), /automatic/);
-  await assert.rejects(tool.execute("id", { text: "manual", path: "report" }), /automatic/);
-  const file = tool.execute("id", { path: "report" });
+  await assert.rejects(tool.execute("id", { to: "oc_dm", text: "manual" }), /automatic/);
+  await assert.rejects(tool.execute("id", { to: "ou_owner", text: "manual" }), /automatic/);
+  await assert.rejects(tool.execute("id", { to: "oc_dm", text: "manual", path: "report" }), /automatic/);
+  await assert.rejects(tool.execute("id", { to: "ou_owner", text: "manual", path: "report" }), /automatic/);
+  // Media to the originating DM IS allowed.
+  const file = tool.execute("id", { to: "oc_dm", path: "report" });
   const request = await h.until("request");
-  assert.deepEqual(request, { type: "request", action: "reply", deliveryId: "d", path: "report", id: request.id });
+  assert.deepEqual(request, { type: "request", action: "send", deliveryId: "d", to: "oc_dm", path: "report", id: request.id });
   h.send({ type: "response", id: request.id, ok: true, text: "File sent" });
   assert.match(JSON.stringify(await file), /File sent/);
+  // Text to a DIFFERENT explicit destination IS allowed during a bound DM turn.
+  const other = tool.execute("id", { to: "oc_other", text: "summary" });
+  const otherReq = await h.until("request");
+  assert.deepEqual(otherReq, { type: "request", action: "send", deliveryId: "d", to: "oc_other", text: "summary", id: otherReq.id });
+  h.send({ type: "response", id: otherReq.id, ok: true, text: "Sent" });
+  assert.match(JSON.stringify(await other), /Sent/);
+  // Background task registered during a bound turn carries only source deliveryId (no defer/token/job-send).
+  const register = h.publish("pi:background-launch", {}).register;
+  register("first", "receipt");
   h.finish("auto"); await h.until("release");
-  for (const body of [{ text: "later" }, { text: "done", path: "report", name: "report.pdf" }]) {
-    h.emit("message_start", { message: { role: "custom", customType: "task" } });
-    const pending = tool.execute("id", { ...body, chatId: "not-a-destination" });
-    const call = await h.until("request");
-    assert.deepEqual(call, { type: "request", action: "reply", id: call.id, ...body });
-    h.send({ type: "response", id: call.id, ok: true, text: "sent" });
-    await pending;
-    h.finish("not for automatic forwarding");
-  }
+  // Bound background event uses the ordinary "send" action with source deliveryId (and is repeatable, not one-shot).
+  const details = { keys: ["first"] };
+  h.publish("pi:background-events", { details, ids: ["first"], launch: "receipt" });
+  h.emit("message_start", { message: { role: "custom", customType: "task", details } });
+  const bg = tool.execute("id", { to: "oc_dm", text: "later" });
+  const bgReq = await h.until("request");
+  assert.deepEqual(bgReq, { type: "request", action: "send", deliveryId: "d", to: "oc_dm", text: "later", id: bgReq.id });
+  h.send({ type: "response", id: bgReq.id, ok: true, text: "sent" });
+  await bg;
+  h.finish("not for automatic forwarding");
+  // Unregistered background / peer / independent event uses ordinary "send" with NO deliveryId and NO token.
+  h.emit("message_start", { message: { role: "custom", customType: "peer-event", details: { from: "peer" } } });
+  const indep = tool.execute("id", { to: "ou_bob", text: "hello from background" });
+  const indepReq = await h.until("request");
+  assert.deepEqual(indepReq, { type: "request", action: "send", to: "ou_bob", text: "hello from background", id: indepReq.id });
+  h.send({ type: "response", id: indepReq.id, ok: true, text: "sent" });
+  await indep;
+  h.finish("private background answer");
+  // Group turn: group chatId is blocked for text, but DM (ou_alice) to the group sender IS allowed.
+  h.send({ type: "prompt", id: "g", text: "dm me", sender: { userId: "ou_alice", chatId: "oc_group", chatType: "group" } });
+  await h.until("accepted"); h.start();
+  await assert.rejects(tool.execute("id", { to: "oc_group", text: "dup" }), /automatic/);
+  const dmFromGroup = tool.execute("id", { to: "ou_alice", text: "private reply" });
+  const dmReq = await h.until("request");
+  assert.deepEqual(dmReq, { type: "request", action: "send", deliveryId: "g", to: "ou_alice", text: "private reply", id: dmReq.id });
+  h.send({ type: "response", id: dmReq.id, ok: true, text: "sent" });
+  await dmFromGroup;
+  h.finish("sent you a DM");
   h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
-  assert.deepEqual(h.messages.filter(m => m.type === "done").map(m => m.text), ["auto"]);
-  assert.equal(h.messages.filter(m => m.type === "request").length, 3);
+  assert.deepEqual(h.messages.filter(m => m.type === "done").map(m => m.text), ["auto", "sent you a DM"]);
+  assert.equal(h.messages.some(m => m.action === "job-send" || m.type === "defer" || m.type === "discard"), false);
+  assert.equal(h.messages.filter(m => m.type === "request").length, 5);
+});
+
+test("bound background timer uses ordinary send without one-shot tokens and survives /stop", async t => {
+  const h = await harness(t), tool = h.tools.get("lark_send");
+  h.send({ type: "prompt", id: "d", text: "watch", sender: { userId: "owner", chatId: "oc_dm", chatType: "p2p" } });
+  await h.until("accepted"); h.start();
+  let live = true;
+  h.publish("pi:background-launch", {}).register("timer", "receipt", () => live);
+  h.finish("auto"); await h.until("release");
+  h.send({ type: "abort", id: "stop" }); await h.until("accepted");
+  function start() {
+    const details = {};
+    h.publish("pi:background-events", { details, ids: ["timer"], launch: "receipt", tick: Date.now() });
+    h.emit("message_start", { message: { role: "custom", customType: "task", details } });
+  }
+  start();
+  const first = tool.execute("id", { to: "oc_dm", text: "tick 1" });
+  const call1 = await h.until("request");
+  assert.deepEqual(call1, { type: "request", action: "send", deliveryId: "d", to: "oc_dm", text: "tick 1", id: call1.id });
+  h.send({ type: "response", id: call1.id, ok: true, text: "sent" });
+  await first;
+  h.finish("private");
+  start();
+  const second = tool.execute("id", { to: "oc_dm", text: "tick 2" });
+  const call2 = await h.until("request");
+  assert.deepEqual(call2, { type: "request", action: "send", deliveryId: "d", to: "oc_dm", text: "tick 2", id: call2.id });
+  h.send({ type: "response", id: call2.id, ok: true, text: "sent" });
+  await second;
+  h.finish("private");
+  assert.equal(h.messages.some(m => m.type === "defer" || m.type === "discard" || m.action === "job-send"), false);
+  assert.equal(h.messages.filter(m => m.type === "request").length, 2);
 });
 
 test("file delivery reports its outcome to the tool, not as an automatic text reply", async t => {
   const h = await harness(t);
   for (const ok of [true, false]) {
-    h.send({ type: "prompt", id: String(ok), text: "just the file", sender: {userId: "me", chatId: "dm"} });
+    h.send({ type: "prompt", id: String(ok), text: "just the file", sender: {userId: "me", chatId: "oc_dm"} });
     await h.until("accepted"); h.start();
-    const send = h.tools.get("lark_reply").execute("x", { path: "report.pdf" });
+    const send = h.tools.get("lark_send").execute("x", { to: "oc_dm", path: "report.pdf" });
     const call = await h.until("request");
     h.send({ type: "response", id: call.id, ok, text: ok ? "File sent" : "Unknown" });
     if (ok) assert.match(JSON.stringify(await send), /File sent/);
@@ -519,13 +569,13 @@ test("file delivery reports its outcome to the tool, not as an automatic text re
   }
 });
 
-test("explicit local replies send without a dialog and do not mirror the turn", { timeout: 3000 }, async t => {
-  const h = await harness(t), tool = h.tools.get("lark_reply");
+test("explicit local sends work without a dialog and do not mirror the turn", { timeout: 3000 }, async t => {
+  const h = await harness(t), tool = h.tools.get("lark_send");
   h.emit("message_start", { message: { role: "user", content: "Send the report" } });
-  const message = { text: "Report ready", path: "report.pdf" };
+  const message = { to: "oc_team", text: "Report ready", path: "report.pdf" };
   const pending = tool.execute("id", message);
   const call = await h.until("request");
-  assert.deepEqual(call, { type: "request", action: "reply", id: call.id, ...message });
+  assert.deepEqual(call, { type: "request", action: "send", id: call.id, ...message });
   h.send({ type: "response", id: call.id, ok: false, text: "Delivery uncertain" });
   await assert.rejects(pending, /Delivery uncertain/);
   h.finish("private answer");
@@ -534,13 +584,14 @@ test("explicit local replies send without a dialog and do not mirror the turn", 
   assert(!h.messages.some(m => m.type === "text" || m.type === "done"));
 });
 
-test("push tools use controller IPC and do not carry chat credentials", { timeout: 3000 }, async (t) => {
+test("lark_send validates targets and text limits before IPC and carries no credentials", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
-  await assert.rejects(h.tools.get("lark_push").execute("call", { text: " " }), /empty/i);
-  await assert.rejects(h.tools.get("lark_push").execute("call", { text: "x".repeat(64_001) }), /too long/);
-  const result = h.tools.get("lark_push").execute("call", { text: "notice" });
+  h.emit("message_start", { message: { role: "user", content: "send notice" } });
+  await assert.rejects(h.tools.get("lark_send").execute("call", { to: "oc_team", text: " " }), /nonempty/i);
+  await assert.rejects(h.tools.get("lark_send").execute("call", { to: "oc_team", text: "x".repeat(64_001) }), /at most 64000/);
+  const result = h.tools.get("lark_send").execute("call", { to: "ou_bob", text: "notice" });
   const request = await h.until("request");
-  assert.equal(request.action, "push"); assert.equal(request.text, "notice");
+  assert.equal(request.action, "send"); assert.equal(request.to, "ou_bob"); assert.equal(request.text, "notice");
   h.send({ type: "response", id: request.id, ok: true, text: "sent" });
   assert.match(JSON.stringify(await result), /sent/);
 });

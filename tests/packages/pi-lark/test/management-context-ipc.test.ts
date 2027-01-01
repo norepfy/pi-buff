@@ -20,7 +20,7 @@ test("the worker sees an opaque prefix, not target IDs; a later tool call uses t
   process.env = { PATH: env.PATH, HOME: root, TMPDIR: root, PI_CODING_AGENT_DIR: root,
     HERDR_BIN_PATH: herdr, HERDR_ENV: "1", HERDR_PANE_ID: "w1:p0", TEST_RUN_NOOP: "1", TEST_PROBE_FAIL: "1" };
   const config: BotConfig = { version: 2, appId: "cli_test", appSecret: "test", adminId: "ou_admin",
-    brand: "lark", commands: {}, allowlist: [], pushTarget: null };
+    brand: "lark", commands: {}, allowlist: [] };
   const workers = new HerdrWorkers({ cwd: root, stateDir, appId: config.appId, startupTimeoutMs: 5000,
     onRequest: (key, request, signal): Promise<WorkerResponse> => bot.handleWorkerRequest(key, request, signal) });
   const events = new Map<string, Function>(), prompts: any[] = [];

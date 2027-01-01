@@ -7,17 +7,19 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Grant } from './policy.mts';
-import { digest, guardSession, pendingChildren, sessionMarker } from './state.mts';
+import { digest, guardSession, pendingChildren, markPiSession } from './state.mts';
 import { forget, pointer, remember, replay, spend, verify, type Pointer, type PiTab } from './pi-recovery.mts';
 import { failedTurnEnd, piAnchor, piReply, PiReplyError, piSize } from './pi-reply.mts';
 import { steerMark, updates } from './transcripts.mts';
 import { trackWake, wakeIfPending, wakeSession, withdrawWake } from './wake.mts';
 
 export type PiTerminal = {
+  readonly closeMode?: 'check' | 'exit';
   inUse(path: string, id: string): Promise<boolean>;
   open(session: string, title: string, name: string, id: string, socket: string, envArgs: string[], cwd: string): Promise<PiTab>;
   label?(target: PiTab, title: string): Promise<void>;
   inspect(target: PiTab, path?: string): Promise<number | 'exited' | 'gone'>;
+  awaitExit?(target: PiTab): Promise<'exited' | 'gone'>;
   close(pane: string): Promise<void>;
 };
 type Submission = { name: string; title?: string; model?: string; task: string; native: string[]; options?: string[]; keep?: boolean; receipt?: string };
@@ -109,23 +111,15 @@ async function close(host: PiTerminal, target: PiTab, size?: number) {
   if (typeof status === 'number') {
     check(size !== undefined, 'close_unconfirmed');
     const { client, next } = await channel(host, target);
+    const mode = host.closeMode ?? 'check';
     try {
-      client.write(JSON.stringify({ size, close: target.shell ? 'check' : 'exit' }) + '\n');
+      client.write(JSON.stringify({ size, close: mode }) + '\n');
       const result = await next();
       check(result === 'closing', 'close_unconfirmed');
     } finally { client.destroy(); }
-    // Tern can keep an exited block. Herdr closes the dedicated pane directly.
-    if (!target.shell) {
-      for (let i = 0; i < 40 && typeof status === 'number'; i++) {
-        await sleep(100);
-        try { status = await host.inspect(target); }
-        catch (error) {
-          // Tern can lose the foreground PID before it reports the block exited.
-          // Retry only the observation; this is not permission to close.
-          if (!(error instanceof Error && error.message === 'foreground_unconfirmed')) throw error;
-        }
-      }
-      check(typeof status !== 'number', 'close_unconfirmed');
+    if (mode === 'exit') {
+      check(host.awaitExit, 'close_unconfirmed');
+      status = await host.awaitExit(target);
     }
   }
   if (status !== 'gone') await host.close(target.pane);
@@ -207,7 +201,7 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     const wake = wakeSession(process.env, grant.cross !== true);
     pending = { receipt, path, target: { pane, name, anchor, model }, pi: target, resume, cleanup: 'pending',
       ownerPid: process.pid, workspace: session, wake: !!wake };
-    sessionMarker('delegated', path).claim(grant.root);
+    markPiSession(path);
     remember(pending);
     await confirm();
     check(piSize(path) === size && (!prior || stamp(path) === prior.resume?.stamp), 'session_changed');

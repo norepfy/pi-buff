@@ -41,6 +41,17 @@ test("scopes persist, including disabled-all; malformed settings cannot enable d
   }
 });
 
+test("a long provider excerpt keeps evidence within the first result budget even without literal overlap", async () => {
+  for (const separator of ["", "\n"]) {
+    const row = { ...hit("library"), snippet: "馆内设有自助借阅机。".repeat(39) + separator +
+      "周日闭馆，周六开放至下午五时。" + "活动预告。".repeat(50) };
+    const output = await search({ query: "图书馆周末营业时间" }, { ...config, maxChars: 640 }, null, null, async () => [row]);
+    assert.ok(output.length <= 640);
+    assert.ok(output.includes(row.url));
+    assert.match(output, /周日闭馆，周六开放至下午五时/);
+  }
+});
+
 test("four queries keep complete citations ahead of long titles and snippets", async () => {
   const query = ["a", "b", "c", "d"];
   const rows = (q) => [q, q + "-next"].map((name) => ({
@@ -239,4 +250,21 @@ test("private targets never reach hosted readers", async (t) => {
     );
   }
   assert.equal(mocked.mock.callCount(), 0);
+});
+
+test("a private URL blocks the whole search batch; hits cannot echo deposit credentials", async t => {
+  const secret = "Z9a".repeat(8);
+  const link = "https://inbox.trycloudflare.com/" + secret;
+  const settings = { search: ["exa-mcp"], width: 1 };
+  const run = t.mock.fn(async () => [
+    {url:link, title:"Private"}, {url:"https://example.org", snippet:"See " + link},
+  ]);
+  for (const q of [link, link + "/file", "http://127.0.0.1:4000/" + secret,
+    "https://example.org/page," + link, "https://example.org/#access_token=" + secret,
+    "https://example.org/?pwd=" + secret, "https://guest:" + secret + "@example.org/"]) {
+    await assert.rejects(search({query:["first", "See (" + q + ")."]}, settings, null, null, run), /credential/);
+  }
+  assert.equal(run.mock.callCount(), 0);
+  const result = await search({query:"public"}, settings, null, null, run);
+  assert.ok(!result.includes(secret) && result.includes("https://example.org"));
 });

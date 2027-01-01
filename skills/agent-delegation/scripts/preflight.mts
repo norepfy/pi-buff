@@ -3,15 +3,14 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface, type Interface } from 'node:readline';
-import type { Writable } from 'node:stream';
+import { createInterface } from 'node:readline';
 import { future, type Failure } from './failures.mts';
 
 // Bound the process group and the whole exchange, not each notification.
 // Wrappers can exit first, leaving a child holding stdout open.
-async function probe<T>(name: string, args: string[],
-  read: (lines: Interface, stdin: Writable, closed: Promise<number | null>) => Promise<T>) {
-  const child = spawn(name, args, { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+export async function codexRead<T>(cwd: string, read: (request: (method: string, params?: object) => Promise<any>,
+  codexHome: string) => Promise<T>) {
+  const child = spawn('codex', ['app-server', '--stdio'], { cwd, detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = createInterface({ input: child.stdout });
   let stopped = false, bytes = 0;
   function stop() {
@@ -29,21 +28,11 @@ async function probe<T>(name: string, args: string[],
   child.stdin.on('error', stop);
   child.stdout.on('data', chunk => { if ((bytes += chunk.length) > 1024 * 1024) stop(); });
   try {
-    const closed = new Promise<number | null>(resolve => child.once('close', resolve));
-    const result = await read(lines, child.stdin, closed);
-    if (!stopped) return result;
-  } finally {
-    clearTimeout(timer);
-    stop();
-  }
-}
-
-// Read-only app-server stdio. No thread, prompt or daemon.
-async function codex(model?: string): Promise<Failure | undefined> {
-  return probe<Failure | undefined>('codex', ['app-server', '--stdio'], async (lines, stdin) => {
+    let sequence = 0;
     const replies = lines[Symbol.asyncIterator]();
-    async function request(id: number, method: string, params = {}) {
-      stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    async function request(method: string, params = {}) {
+      const id = ++sequence;
+      child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
       for (;;) {
         const { done, value } = await replies.next();
         if (done) throw Error('no_reply');
@@ -53,15 +42,25 @@ async function codex(model?: string): Promise<Failure | undefined> {
         return row.result;
       }
     }
-    const init = await request(1, 'initialize', { clientInfo: { name: 'agent-delegation', version: '1' } });
-    if (init.codexHome !== join(homedir(), '.codex')) return;
-    stdin.write('{"method":"initialized"}\n');
-    const { config } = await request(2, 'config/read', { cwd: process.cwd() });
+    const init = await request('initialize', { clientInfo: { name: 'agent-delegation', version: '1' } });
+    child.stdin.write('{"method":"initialized"}\n');
+    const result = await read(request, init.codexHome);
+    if (!stopped) return result;
+  } finally {
+    clearTimeout(timer);
+    stop();
+  }
+}
+
+async function codex(model?: string): Promise<Failure | undefined> {
+  return codexRead<Failure | undefined>(process.cwd(), async (request, home) => {
+    if (home !== join(homedir(), '.codex')) return;
+    const { config } = await request('config/read', { cwd: process.cwd() });
     if (!config || config.profile || (config.model_provider ?? 'openai') !== 'openai' ||
         (model && model !== config.model)) return;
-    if ((await request(3, 'account/read')).account?.type !== 'chatgpt') return;
+    if ((await request('account/read')).account?.type !== 'chatgpt') return;
     const { accountId, ordinaryUsageAllowed, rateLimits: limit, rateLimitsByLimitId: pools } =
-      await request(4, 'account/rateLimits/read');
+      await request('account/rateLimits/read');
     // 100% can be rounded. Both views of the sole pool must rule out credits.
     if (!accountId || ordinaryUsageAllowed !== false || Object.keys(pools ?? {}).length !== 1 ||
         [limit, pools.codex].some(p => p?.limitId !== 'codex' ||
@@ -72,11 +71,11 @@ async function codex(model?: string): Promise<Failure | undefined> {
   });
 }
 
-export async function preflight(kind: string, model?: string): Promise<Failure | undefined> {
+export async function preflight(kind: string, model?: string, usesDefaultHostConfig = false): Promise<Failure | undefined> {
   // Only the local default account/configuration. A helper with a different
-  // HOME or an alternate provider may not represent the new Herdr shell.
+  // HOME or an alternate host socket may not represent the new child shell.
   const env = process.env;
-  if (!env.HERDR_SOCKET_PATH?.startsWith(join(homedir(), '.config/herdr/'))) return;
+  if (!usesDefaultHostConfig) return;
   try {
     // agy's usage reports pools, not which pool will serve the selected model.
     // Let the native turn report a linked refusal rather than guessing from its name.

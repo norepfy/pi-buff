@@ -1,15 +1,26 @@
-import { execFile } from 'node:child_process';
+import { piModels } from './models.mts';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { promisify } from 'node:util';
-import { digest, lockGrant, piHeader, sessionGrants, sessionMarker, workerExited, type RootSession } from './state.mts';
-import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
+import { digest, piHeader } from './state.mts';
+import type { HostPane } from './host.mts';
+import { nativeTargets, sessionBinding } from './parent.mts';
 
 // How long a caller blocks before getting `submitted`; never a limit on the work.
 export const foregroundMs = (wake: boolean) => wake ? 120_000 : 360_000;
 const home = homedir();
 const modelId = /^[\w][\w./:@+-]{0,255}$/;
+const thinkingLevel = /^[a-z][a-z0-9_-]{0,31}$/;
+
+// Validate the requested reasoning/thinking token safely without a hard-coded
+// level inventory that can drift from native CLI queries. Interactive OpenCode
+// has no --variant flag, so passing --thinking is explicitly unsupported.
+export function validateThinking(kind: string, level: string) {
+  if (kind === 'opencode') throw Error('thinking_unsupported');
+  if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
+  if (!thinkingLevel.test(level)) throw Error('invalid_thinking');
+  return level;
+}
 
 // Let Pi enforce its own saved decision. If Pi would ask at startup, use
 // the same non-interactive fallback as print mode, never an implicit approval.
@@ -30,136 +41,63 @@ export function piNeedsTrustFallback(cwd = process.cwd()) {
 
 // Pi accepts fuzzy patterns. Check explicit IDs against the live catalogue once per launch or batch.
 export async function checkPiModel(requested: string, cwd = process.cwd()) {
-  const { stdout } = await promisify(execFile)('pi', ['--no-extensions', '--list-models'],
-    { cwd, encoding: 'utf8', timeout: 15000, env: { ...process.env, NO_COLOR: '1' } })
-    .catch(() => { throw Error('pi_model_list_unavailable'); });
-  for (const row of stdout.split('\n')) {
-    const [provider, id, context] = row.trim().split(/\s+/);
-    if (id && context && /^\d/.test(context) && provider + '/' + id === requested) return;
-  }
+  const models = await piModels(cwd).catch(() => { throw Error('pi_model_list_unavailable'); });
+  if (models.some(m => m.id === requested)) return;
   throw Error('exact_pi_model_required');
 }
 
-export type Grant = { pane: string; owner: string; root: RootSession | null; cross?: boolean; issue?: 'once' | 'session'; gen?: number };
-export type Dispatch = { kind: string; task: string; model?: string; grant: Grant };
+export type Grant = { pane: string; owner: string; cross?: boolean };
+export type Dispatch = { kind: string; task: string; model?: string; thinking?: string; grant: Grant };
 
-function authority(parent: RequestPane) {
-  const { agent, id } = sessionBinding(parent);
-  const value = parent.agent_session!.value;
-  let binding = sessionMarker('delegated', id).binding();
-  if (binding === undefined && id !== value) binding = sessionMarker('delegated', value).binding();
-  const owner = parent.tokens?.hd_parent;
-  const delegated = binding !== undefined || (owner !== undefined &&
-    !workerExited(owner, parent.pane_id, parent.terminal_id, id));
-  // Replacing a Pi session file is not a resumption of its grants.
-  const header = !delegated && agent === 'pi' && piHeader(id);
-  const root = delegated ? binding ?? null : { agent, id: header ? digest(JSON.stringify([id, header])) : id };
-  return { caller: agent, delegated, root };
-}
-
-function grantKey({ agent, id }: RootSession, kind: string) {
-  return digest(JSON.stringify([agent, id, kind]));
-}
-
-function checkTarget(kind: string) {
+// Bind the dispatch to the verified caller session and validate the requested model/thinking.
+// Permission decisions belong to the caller AI, not a separate grant store.
+export function authorize(kind: string, requested: string | undefined, parent: HostPane,
+  thinking?: string): { model?: string; thinking?: string; grant: Grant } {
   if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
-}
-
-function readGrant(key: string) {
-  const saved = sessionGrants.read(key);
-  const gen = typeof saved?.gen === 'number' && Number.isSafeInteger(saved.gen) ? saved.gen : 0;
-  return { active: saved?.active === true, gen };
-}
-
-export async function setSessionGrant(kind: string, parent: RequestPane, active: boolean, expectedGen?: number) {
-  checkTarget(kind);
-  const { delegated, root } = authority(parent);
-  if (delegated || !root) throw Error('root_session_required');
-  const key = grantKey(root, kind);
-  const release = await lockGrant(key);
-  try {
-    const current = readGrant(key);
-    if (expectedGen !== undefined && current.gen !== expectedGen) throw Error('authorization_changed');
-    sessionGrants.write(key, { active, gen: active ? current.gen : current.gen + 1 });
-    return { status: active ? 'granted' : current.active ? 'revoked' : 'none', kind };
-  } finally { await release(); }
-}
-
-export function authorize(kind: string, requested: string | undefined, parent: RequestPane,
-  scope?: Grant['issue']): { model?: string; grant: Grant } {
-  checkTarget(kind);
-  const { caller, delegated, root } = authority(parent);
+  const { agent: caller, id } = sessionBinding(parent);
   const cross = caller !== kind;
-  if (scope !== undefined && (!cross || (scope !== 'once' && scope !== 'session'))) throw Error('invalid_authorization');
-
   const { source, value, kind: type } = parent.agent_session!;
-  const owner = digest(JSON.stringify([caller, source, type, value]));
-  const grant: Grant = { pane: parent.pane_id, owner, root };
+  const header = caller === 'pi' ? piHeader(id) : undefined;
+  const owner = digest(JSON.stringify([caller, source, type, value, id, header]));
+  const grant: Grant = { pane: parent.pane_id, owner };
   if (cross) grant.cross = true;
-  // A revoke also covers same-harness defaults and stale launches.
-  if (cross && !root) throw Error('delegation_root_unknown');
-  if (root) {
-    const saved = readGrant(grantKey(root, kind));
-    grant.gen = saved.gen;
-    if (!saved.active && !cross && root.agent === kind) {
-      if (saved.gen) throw Error('root_grant_revoked');
-    } else if (!saved.active) {
-      if (delegated) throw Error(saved.gen ? 'root_grant_revoked' : 'root_grant_required');
-      if (!scope) throw Error('authorization_required');
-      grant.issue = scope;
-    }
-  }
 
   if (requested !== undefined && !modelId.test(requested)) throw Error('invalid_model');
-  return { model: requested, grant };
+  if (thinking !== undefined) validateThinking(kind, thinking);
+  return { model: requested, thinking, grant };
 }
 
 export function sameGrant(a: Grant, b: Grant) {
-  return a.pane === b.pane && a.owner === b.owner && a.cross === b.cross && a.gen === b.gen &&
-    a.root?.agent === b.root?.agent && a.root?.id === b.root?.id;
+  return a.pane === b.pane && a.owner === b.owner && a.cross === b.cross;
 }
 
-// Re-read the caller before submission, then persist session-scoped cross-harness authorization.
-export async function confirmGrant(job: Dispatch, readPane: (id: string) => Promise<RequestPane>, submit = false) {
-  const { grant, kind, model: selected } = job;
-  let pane: RequestPane;
+// Re-read the caller pane before submission so a replaced or closed caller cannot launch work.
+export async function confirmGrant(job: Dispatch, readPane: (id: string) => Promise<HostPane>) {
+  const { grant, kind, model: selected, thinking } = job;
   try {
-    pane = await readPane(grant.pane);
-    const next = authorize(kind, selected, pane, grant.issue);
+    const pane = await readPane(grant.pane);
+    const next = authorize(kind, selected, pane, thinking);
     if (!sameGrant(next.grant, grant)) throw Error();
-    if (next.grant.issue === 'session' && submit) {
-      await setSessionGrant(kind, pane, true, next.grant.gen);
-    }
-  } catch { throw Error('authorization_changed'); }
+  } catch { throw Error('caller_changed'); }
 }
 
-export function resourceHelp(parent?: RequestPane, native = true) {
-  const context = parent?.agent_session ? authority(parent) : undefined;
-  const mode = context?.delegated ? '' : ' --async';
+export function resourceHelp(native = true) {
   const lines = [
-    context?.delegated ? 'Worker:' : 'User chat:',
-    `  delegate run${mode} --task "Review changes"`,
-    `  delegate batch${mode} "First task" "Second task"`,
-    `  delegate ask${mode} RECEIPT --task "Follow up"  (latest finished receipt; collection is independent)`,
-  ];
-  if (!context?.delegated) lines.push(
-    '  wake:true → yield for pi-wake. Otherwise run delegate wait RECEIPT... in the host background',
+    `  delegate models [--kind NAME] [--provider PROVIDER]`,
+    `  delegate run [--async] --task "Review changes"`,
+    `  delegate batch [--async] "First task" "Second task"`,
+    `  delegate ask [--async] RECEIPT --task "Follow up"  (latest finished receipt; collection is independent)`,
+    'User chat: use --async. With wake:true yield for pi-wake. Otherwise run delegate wait RECEIPT... in the host background',
     '  if it resumes on completion; else explain how to resume. Never poll or sleep.',
-    '  On a result, failure or unconfirmed event: delegate collect --async EVENT_ID... (or RECEIPT...). Use pending for recovery.');
-  lines.push(
+    '  On a result, failure or unconfirmed event: delegate collect --async EVENT_ID... (or RECEIPT...). Use pending for recovery.',
     'Workers/scripts: omit --async for bounded waits. If submitted, wait again: delegate collect RECEIPT...',
     '  Never yield for pi-wake: replying can close your tab even with wake:true. Collect dependencies or report pending.',
-    `ask: same parent, original worker directory, kept or closed ${native ? 'Pi/Claude/agy/Codex/OpenCode' : 'Pi'}.`);
-  lines.push("Use separate runs for different harnesses or models. Pass the user's limits to workers and respect them on follow-ups.");
+    `ask: same parent, original worker directory, kept or closed ${native ? 'Pi/Claude/agy/Codex/OpenCode' : 'Pi'}.`,
+    "Caller AI owns permission decisions, model and thinking choices within the current provider. Use separate runs for different harnesses or models.",
+  ];
   if (native) {
-    lines.push('Same harness by default. One-shot Claude: no background Bash or subagents; shell commands stop at timeout.');
-    if (context?.delegated) lines.push('Use --kind NAME with existing grants. Report missing grants to your parent.');
-    else lines.push(
-      'For each other harness authorized by applicable user instructions (including standing instructions), choose NAME from ' + ['pi', ...nativeTargets].filter(kind => kind !== context?.caller).join(', ') + ':',
-      '  delegate run --async --authorized session --kind NAME --task "Review changes"',
-      'For task-only permission use --authorized once on each covered run or ask. It never grants session access.',
-      'Or pre-authorize: delegate grant --kind NAME. Omit --authorized with an existing grant.',
-      'Session changes: revoke removed harnesses with delegate revoke --kind NAME; grant additions only. Respect current model limits; old instructions do not reverse revocations.');
+    lines.push('Same harness by default. Targets: ' + ['pi', ...nativeTargets].join(', ') + '. Pass --kind NAME to choose another executor.');
+    lines.push('One-shot Claude: no background Bash or subagents; shell commands stop at timeout.');
   }
   return lines.join('\n');
 }

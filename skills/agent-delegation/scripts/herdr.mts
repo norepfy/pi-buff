@@ -1,27 +1,26 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import type { HostAdapter, HostPane, NativeAgent, NativeHost, PaneProcessInfo, PaneState } from './host.mts';
+import { nativeTargets } from './parent.mts';
+import { hookSource } from './host-identity.mts';
 import { piPath } from './pi-reply.mts';
 import type { PiTerminal } from './pi-task.mts';
+import { resourceHelp } from './policy.mts';
 
-type Session = { agent: string; kind: string; source: string; value: string };
-type Agent = {
-  name: string; agent: string; cwd: string; pane_id: string;
-  agent_session?: Session; agent_status: string;
-};
-export type Pane = { pane_id: string; terminal_id?: string; tab_id?: string; workspace_id?: string; agent_session?: Session };
+type Agent = NativeAgent & { name: string };
+export type Pane = HostPane;
 type CreatedTab = {
   tab: { tab_id: string; workspace_id: string; pane_count: number; focused: boolean };
   root_pane: Pane & { focused: boolean; cwd: string };
 };
-type ProcessInfo = {
-  pane_id: string; shell_pid: number; foreground_process_group_id: number;
-  foreground_processes: { pid: number; name: string }[];
-};
+type ProcessInfo = PaneProcessInfo & { pane_id: string };
 
 const exec = promisify(execFile);
 const env = Object.fromEntries(['PATH', 'HERDR_ENV', 'HERDR_SOCKET_PATH', 'HERDR_PANE_ID',
@@ -56,35 +55,18 @@ export async function herdrWithTimeout<T = unknown>(args: string[], timeoutMs?: 
   }
 }
 
-const integrationNames: Record<string, string> = {
-  pi: 'pi',
-  claude: 'claude',
-  codex: 'codex',
-  opencode: 'opencode',
-  agy: 'antigravity-cli',
-};
-const checkedIntegrations = new Set<string>();
-export async function ensureIntegration(kind: string) {
-  const name = integrationNames[kind];
-  if (!name || checkedIntegrations.has(name)) return;
-  checkedIntegrations.add(name);
-  try {
-    const { stdout } = await exec('herdr', ['integration', 'status'], { encoding: 'utf8', env, timeout: 5000 });
-    const match = stdout.match(new RegExp(`^${name}:\\s+([^\\n(]+)`, 'm'));
-    if (match && /^not installed\b/i.test(match[1].trim())) {
-      await exec('herdr', ['integration', 'install', name], { encoding: 'utf8', env, timeout: 15000 });
-    }
-  } catch { /* Never block launch if integration check/install fails or is unavailable. */ }
-}
-
 // Protect the fresh shell until launch, including visits between snapshots.
 // A missed visit could mix a shell draft with the launch command.
-export async function watchFocus() {
+export async function watchFocus(onVisit?: (pane: string) => void) {
   const socket = createConnection(env.HERDR_SOCKET_PATH!);
   socket.setTimeout(5000, () => socket.destroy());
   const lines = createInterface({ input: socket });
   const visited = new Set<string>();
-  function visit(pane: string) { visited.add(pane); }
+  function visit(pane: string) {
+    if (visited.has(pane)) return;
+    visited.add(pane);
+    onVisit?.(pane);
+  }
   let ready = false;
   lines.on('error', () => socket.destroy());
   lines.on('line', line => {
@@ -201,6 +183,7 @@ async function piAgent(pane: string, starting: boolean) {
 }
 
 export const herdrTerminal: PiTerminal = {
+  closeMode: 'check',
   async inUse(path) {
     const { agents } = await herdrWithTimeout<{ agents: Agent[] }>(['agent', 'list'], 5000);
     return agents.some(a => a.agent_session?.value === path);
@@ -208,7 +191,6 @@ export const herdrTerminal: PiTerminal = {
   async open(session, title, name, id, socket, envArgs, cwd) {
     const parent = await herdrParent();
     check(parent.workspace_id === session, 'wrong_parent');
-    await ensureIntegration('pi');
     const focus = await watchFocus();
     try {
       const tab = await openTab(parent, title, focus, cwd);
@@ -224,8 +206,8 @@ export const herdrTerminal: PiTerminal = {
       let sent = false;
       try {
         await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
-          '--agent', 'pi', '--display-agent', 'pi', '--token', 'hd_parent=' + env.HERDR_PANE_ID);
-        const pid = await launchProcess(pane, ['env', ...envArgs], async () => {
+          '--agent', 'pi', '--display-agent', 'pi');
+        const pid = await launchProcess(pane, ['env', 'PI_DELEGATION_PANE_ENV=HERDR_PANE_ID', ...envArgs], async () => {
           await fresh();
           sent = true;
         });
@@ -258,10 +240,59 @@ export const herdrTerminal: PiTerminal = {
     const fg = info.foreground_process_group_id;
     const agent = await piAgent(pane, !!unnamed);
     check(agent.pane_id === pane && (unnamed ? !agent.name : agent.name === name) && agent.agent === 'pi' && agent.cwd === cwd &&
-      agent.agent_session && (!path || piPath(agent.agent_session) === path) &&
+      agent.agent_session && (!path || piPath(agent.agent_session, hookSource('pi')) === path) &&
       fg > 0 && pid === fg &&
       info.foreground_processes.some(p => p.pid === fg && p.name === 'pi'), 'identity_changed');
     return fg;
   },
   async close(pane) { await herdr('pane', 'close', pane); },
+};
+
+const herdrNative: NativeHost = {
+  readPane,
+  async getPane(pane, timeoutMs) {
+    return (await herdrWithTimeout<{ pane: PaneState }>(['pane', 'get', pane], timeoutMs)).pane;
+  },
+  async processInfo(pane, timeoutMs) {
+    return (await herdrWithTimeout<{ process_info: PaneProcessInfo }>(['pane', 'process-info', '--pane', pane], timeoutMs)).process_info;
+  },
+  async getAgent(pane, timeoutMs) {
+    return (await herdrWithTimeout<{ agent: NativeAgent }>(['agent', 'get', pane], timeoutMs)).agent;
+  },
+  async listAgents(timeoutMs) {
+    return (await herdrWithTimeout<{ agents: NativeAgent[] }>(['agent', 'list'], timeoutMs)).agents;
+  },
+  async listPanes(timeoutMs) {
+    return (await herdrWithTimeout<{ panes: { pane_id: string }[] }>(['pane', 'list'], timeoutMs)).panes;
+  },
+  watchFocus,
+  openTab,
+  async reportAgent(pane, kind) {
+    await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation', '--agent', kind, '--display-agent', kind);
+  },
+  launchProcess,
+  async promptAgent(pane, task, timeoutMs) {
+    await herdrWithTimeout(['agent', 'prompt', pane, task], timeoutMs);
+  },
+  async closePane(pane, timeoutMs) {
+    await herdrWithTimeout(['pane', 'close', pane], timeoutMs);
+  },
+  isTransientError(error) {
+    return error instanceof Error && ['timeout', 'herdr_failed'].includes(error.message);
+  },
+  usesDefaultLocalConfig() {
+    return !!env.HERDR_SOCKET_PATH?.startsWith(join(homedir(), '.config/herdr/'));
+  },
+};
+
+export const herdrHost: HostAdapter = {
+  name: 'herdr',
+  reference: 'references/herdr.md',
+  supportedTargets: new Set(['pi', ...nativeTargets]),
+  parent: herdrParent,
+  readPane,
+  terminal: herdrTerminal,
+  resources,
+  help: () => resourceHelp(true),
+  native: herdrNative,
 };

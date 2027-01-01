@@ -8,12 +8,12 @@ import * as ActualLark from "@larksuiteoapi/node-sdk";
 import { LarkTransport, type LarkSdk } from "../../../../packages/pi-lark/src/lark.ts";
 import { InteractionCards } from "../../../../packages/pi-lark/src/cards.ts";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
-import { registerPushTools } from "../../../../packages/pi-lark/src/push-tools.ts";
+import { registerSendTool } from "../../../../packages/pi-lark/src/push-tools.ts";
 import { readConfigSnapshot, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 import type { BotConfig, IncomingMessage, Sender } from "../../../../packages/pi-lark/src/types.ts";
 
 const config: BotConfig = { version: 2, locale: "en", brand: "lark", appId: "cli_123", appSecret: "secret",
-  allowlist: [], commands: {}, pushTarget: null };
+  allowlist: [], commands: {} };
 
 function fakeSdk() {
   let handler: ((event: unknown) => Promise<void>) | undefined;
@@ -173,11 +173,98 @@ const textEvent = { sender: { sender_type: "user", sender_id: { open_id: "ou_1" 
   message_id: "om_1", chat_id: "oc_1", chat_type: "p2p", message_type: "text", content: '{"text":"hello"}',
 } };
 
-test("reply and push errors reach the tool with delivery status, not private SDK data", async t => {
+for (const stringify of [false, true]) test("default /model: provider click, navigation and PATCH via SDK; string values=" + stringify, async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "lark-picker-"));
+  const cfg: BotConfig = { ...config, appId: "cli_picker", brand: "feishu", adminId: "ou_1" };
+  await writePrivateJson(join(stateDir, "config.json"), cfg);
+  const cards: any[] = [], paths: string[] = [], errors: unknown[] = [];
+  let dispatcher: any, switches = 0, handled: Promise<void> | undefined;
+  let started!: () => void, release!: () => void;
+  const patch = new Promise<void>(r => { started = r; });
+  const allowUpdate = new Promise<void>(r => { release = r; });
+  let rejectPatch = false;
+  const sdk = { ...ActualLark,
+    WSClient: class {
+      constructor(private options: any) {}
+      async start(options: any) { dispatcher = options.eventDispatcher; this.options.onReady(); }
+      close() {}
+    },
+    defaultHttpInstance: {
+      post: async () => ({ code: 0, tenant_access_token: "stub", expire: 7200 }),
+      request: async ({ method, url, data }: any) => {
+        if (url.endsWith("/bot/v3/info")) return { code: 0, bot: { open_id: "ou_bot" } };
+        paths.push(method.toUpperCase() + " " + new URL(url, "https://example.invalid").pathname);
+        if (method.toUpperCase() === "PATCH") {
+          started();
+          await allowUpdate;
+          if (rejectPatch) return { code: 230001, msg: "private response" };
+        }
+        cards.push(JSON.parse(data.content));
+        return { code: 0, data: { message_id: "om_picker" } };
+      },
+    },
+  } as unknown as LarkSdk;
+  const transport = new LarkTransport(cfg, error => errors.push(error), sdk);
+  const models = Array.from({ length: 9 }, (_, i) => ({ provider: "demo", id: "model-" + i }));
+  const bot = new BotController({ config: cfg, transport, stateDir, onError: e => errors.push(e),
+    availableModels: [...models, { provider: "other", id: "different" }], defaultModel: models[0],
+    workers: { async open() { throw Error("Unexpected model turn"); }, async setModel() { switches++; }, async close() {} } });
+  transport.setCardActionHandler((...args) => handled = bot.handleCardAction(...args));
+  t.after(async () => { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); });
+  await bot.start();
+  async function emit(event_type: string, event: object) {
+    await dispatcher.invoke({ schema: "2.0", header: { event_type, app_id: cfg.appId }, event }, { needCheck: false });
+  }
+  await emit("im.message.receive_v1", { ...textEvent, message: { ...textEvent.message, content: '{"text":"/model"}' } });
+  await bot.drain();
+  const buttons = () => cards.at(-1).body.elements.filter((e: any) => e.tag === "button");
+  const labels = () => buttons().map((e: any) => e.text.content);
+  async function click(label: string, user = "ou_1") {
+    const value = buttons().find((e: any) => e.text.content === label).behaviors[0].value;
+    const ack = emit("card.action.trigger", { operator: { open_id: user },
+      context: { open_message_id: "om_picker", open_chat_id: "oc_1" },
+      action: { tag: "button", value: stringify ? Object.fromEntries(Object.entries(value).map(([k,v]) => [k,String(v)])) : value } });
+    if (user === "ou_1" && cards.length === 1) {
+      // The SDK must be able to acknowledge the click even when PATCH is still pending.
+      try {
+        await Promise.race([patch, handled]);
+        let acked = false;
+        void ack.then(() => { acked = true; });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.ok(acked, "slow REST update blocked the SDK callback");
+      } finally { release(); }
+    }
+    await ack;
+    await handled;
+  }
+  assert.deepEqual(labels(), ["demo", "other"]);
+  await click("demo", "ou_wrong");
+  assert.equal(cards.length, 1);
+  await click("demo");
+  assert.deepEqual(labels().slice(0,8), models.slice(0,8).map(m => m.id));
+  await click("Next");
+  assert.equal(labels()[0], "model-8");
+  await click("Previous");
+  await click(labels().at(-1));
+  assert.deepEqual(labels(), ["demo", "other"]);
+  await click("other");
+  assert.equal(labels()[0], "different");
+  assert.equal(switches, 0);
+  assert.deepEqual(paths, ["POST /open-apis/im/v1/messages/om_1/reply", ...Array(5).fill("PATCH /open-apis/im/v1/messages/om_picker")]);
+  assert.deepEqual(errors, []);
+  rejectPatch = true;
+  await click(labels().at(-1));
+  assert.ok(errors.length > 0);
+  assert.doesNotMatch(errors.map(String).join(" "), /private response/);
+  assert.deepEqual(paths.slice(-2), ["PATCH /open-apis/im/v1/messages/om_picker", "POST /open-apis/im/v1/messages/om_picker/reply"]);
+  assert.match(JSON.stringify(cards.at(-1)), /model failed/);
+  assert.doesNotMatch(JSON.stringify(cards.at(-1)), /private response/);
+  assert.equal(switches, 0);
+});
+
+test("send errors reach lark_send with delivery status, not private SDK data", async t => {
   const stateDir = await mkdtemp(join(tmpdir(), "lark-outcome-"));
-  const cfg: BotConfig = { ...config, adminId: "ou_1", pushTarget: {
-    version: 1, appId: config.appId, chatId: "oc_team", chatType: "group", setBy: "ou_1", setAt: "2026-01-01T00:00:00Z",
-  } };
+  const cfg: BotConfig = { ...config, adminId: "ou_1" };
   await writePrivateJson(join(stateDir, "config.json"), cfg);
   const fake = fakeSdk();
   const transport = new LarkTransport(cfg, undefined, fake.sdk, undefined, stateDir);
@@ -186,17 +273,16 @@ test("reply and push errors reach the tool with delivery status, not private SDK
   } });
   t.after(async () => { await controller.stop(); await rm(stateDir, { recursive: true, force: true }); });
   const tools = new Map<string, any>();
-  registerPushTools({ registerTool(tool: any) { tools.set(tool.name, tool); } } as any, {
-    push: text => controller.push(text),
-    reply: message => controller.handleWorkerRequest("ou_1", { action: "reply", ...message }),
-  });
+  registerSendTool({ registerTool(tool: any) { tools.set(tool.name, tool); } } as any,
+    message => controller.handleWorkerRequest("ou_1", { action: "send", ...message }));
   const starting = controller.start(); await fake.ready(); await starting;
   await fake.emit(textEvent);
   await controller.drain();
-  const reply = (path?: string) => tools.get("lark_reply").execute("c", { path, text: "update" });
-  await assert.rejects(reply("private-path"), /Not sent.*File not found.*Text not sent/);
+  const send = (args: { to?: string; path?: string; text?: string }) =>
+    tools.get("lark_send").execute("c", { to: "oc_team", ...args });
+  await assert.rejects(send({ path: "private-path", text: "update" }), /Not sent.*File not found.*Text not sent/);
   assert.equal(fake.calls.create.length, 0);
-  assert.equal((await reply()).content[0].text, "Sent");
+  assert.match((await send({ text: "update" })).content[0].text, /Sent to group oc_team/);
   const create = fake.api.create;
   fake.api.create = async (payload: any) => payload.data.msg_type === "file" ? create(payload)
     : { code: 230001, msg: "secret", data: { token: "secret" } };
@@ -206,21 +292,20 @@ test("reply and push errors reach the tool with delivery status, not private SDK
     assert.doesNotMatch(error.message, /secret/);
     return true;
   };
-  await assert.rejects(reply("report"), (error: Error) => {
+  await assert.rejects(send({ path: "report", text: "update" }), (error: Error) => {
     assert.match(error.message, /File sent.*Text/i);
     return rejected(error);
   });
-  const push = (text: string) => tools.get("lark_push").execute("p", { text });
-  await assert.rejects(push("update"), rejected);
+  await assert.rejects(send({ text: "update" }), rejected);
   let part = 0;
   fake.api.create = async () => ++part === 1 ? { code: 0, data: { message_id: "ok" } } : { code: 230001 };
-  await assert.rejects(push("x".repeat(12001)), /1\/2 sent.*230001/);
+  await assert.rejects(send({ text: "x".repeat(12001) }), /1\/2 sent.*230001/);
   assert.equal(part, 2);
   fake.api.create = async () => ({ code: 0, data: { token: "secret" } });
-  await assert.rejects(reply(), /Delivery unknown.*no message ID.*Check chat/);
+  await assert.rejects(send({ text: "update" }), /Delivery unknown.*no message ID.*Check chat/);
   let calls = 0;
   fake.api.create = async () => ++calls === 1 ? undefined : { code: 230001 };
-  await assert.rejects(reply(), /Delivery unknown.*230001.*Check chat/);
+  await assert.rejects(send({ text: "update" }), /Delivery unknown.*230001.*Check chat/);
 });
 
 test("rejects empty and over-limit reply files before uploading", async t => {
@@ -360,35 +445,11 @@ test("admin access and push changes apply directly, scoped to the authenticated 
     for (const id of subjects) assert.ok(result.text.includes(id));
     assert.equal(fake.calls.reply.length, before);
   };
-  const changeTarget = async (operation: string, subject: string) => {
-    const before = fake.calls.reply.length;
-    const result = await propose(operation);
-    assert.equal(result.ok, true, result.text);
-    assert.ok(result.text.includes(subject));
-    assert.equal(fake.calls.reply.length, before);
-  };
-  const push = async (expected?: string) => {
-    const before = fake.calls.create.length;
-    assert.equal((await controller.push("probe")).ok, !!expected);
-    assert.deepEqual(fake.calls.create.slice(before).map(c => c.data.receive_id), expected ? [expected] : []);
-  };
   try {
     const starting = controller.start(); await fake.ready(); await starting;
-    for (const [set, stop] of [
-      ["on_hold / oc_ex 以后通知发到这个群", "on_hold / oc_ex 停止推送到这里"],
-      ["on_hold_long / oc_example / @scope/pkg 的提醒往这儿送吧", "Stop on_hold_long and @scope/pkg notifications here"],
-    ]) {
-      assert.equal(await send(set), 1);
-      await changeTarget("set-here", room);
-      assert.equal((await current()).pushTarget?.chatId, room);
-      await push(room);
-      await send(stop, [], owner, "oc_elsewhere");
-      assert.equal((await propose("stop-here")).ok, false);
-      await push(room);
-      await send(stop);
-      await changeTarget("stop-here", room);
-      assert.equal((await current()).pushTarget, null);
-      await push();
+    for (const op of ["set-here", "stop-here", "clear-target", "target-status"]) {
+      assert.equal(await send("check " + op), 1);
+      assert.equal((await propose(op)).ok, false, `removed operation ${op} must fail`);
     }
     for (const text of ["别再让 @_user_10 使用你", "Take away @_user_10’s bot access"]) {
       assert.equal(await send("work", [], member, "oc_dm"), 1);
@@ -468,7 +529,6 @@ test("admin access and push changes apply directly, scoped to the authenticated 
     await send("他说‘以后通知发到这个群’，是什么意思？");
     await send("明天开会前提醒我把报告发到这里", [], owner, dm);
     assert.deepEqual(await current(), snapshot);
-    await push();
 
     await send("把项目通知都送到这里", [], owner, dm);
     const { key, sender } = turns.at(-1)!;
@@ -479,17 +539,9 @@ test("admin access and push changes apply directly, scoped to the authenticated 
       assert.equal(forged.ok, false);
     }
     assert.deepEqual(await current(), snapshot);
-    await changeTarget("set-here", dm);
-    await push(dm);
-    assert.equal(await send("以后把消息推送到这里"), 1);
-    await changeTarget("set-here", room);
-    await push(room);
-    const clear = "清除项目推送目标（on_hold_long、oc_example、@scope/pkg、oc_elsewhere）";
     for (const [query, operation, mentions] of [
-      ["Is the target production_alerts?", "target-status", []],
-      ["Is the target oc_elsewhere?", "target-status", []],
       ["How can I grant access to @_user_10?", "help", [alice]],
-      ["查看推送目标", "target-status", []], ["管理帮助", "help", []],
+      ["管理帮助", "help", []],
     ] as [string, string, object[]][]) {
       const before = fake.calls.reply.length;
       assert.equal(await send(query, mentions, member), 1);
@@ -498,25 +550,10 @@ test("admin access and push changes apply directly, scoped to the authenticated 
       assert.equal(await send(query, mentions, owner, dm), 1);
       const answer = await propose(operation);
       assert(answer.ok && answer.text.trim());
-      if (operation === "target-status") assert(answer.text.includes(room));
       assert.equal(fake.calls.reply.length, before);
-      await push(room);
     }
-    assert.equal(await send(clear, [], owner, dm), 1);
-    await changeTarget("clear-target", room);
-    assert.equal((await current()).pushTarget, null);
-    await push();
-
-    await send(clear, [], owner, dm);
-    const empty = await propose("clear-target");
-    assert.ok(empty.ok && /no push target/i.test(empty.text));
-    assert.equal(fake.calls.reply.length, cards);
-
-    await send("以后通知发到这个群");
     await writePrivateJson(join(stateDir, "config.json"), { ...snapshot, adminId: "ou_replacement", allowlist: [owner] });
-    assert.equal((await propose("set-here")).ok, false);
-    assert.equal((await current()).pushTarget, null);
-    await push();
+    assert.equal((await propose("help")).ok, false);
   } finally { await controller.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -583,8 +620,7 @@ test("only the original admin body can manage through a resolved text reply or t
     assert.equal((await propose("deny-user", [bob.key])).ok, true);
     assert.deepEqual((await current()).allowlist, [member]);
     await send({ thread_id: "omt_topic", mentions: [bot], content: JSON.stringify({ text: "@_user_1 Push here" }) });
-    assert.equal((await propose("set-here")).ok, true);
-    assert.equal((await current()).pushTarget?.chatId, chatId);
+    assert.equal((await propose("set-here")).ok, false);
 
     // Exercise both admission and late preparation, independently of the SDK type gate.
     const file = { type: "file" as const, name: "notes", sourceMessageId: reply.parent_id,

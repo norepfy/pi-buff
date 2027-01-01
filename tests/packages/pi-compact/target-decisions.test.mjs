@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 import compact from "../../../packages/pi-compact/extensions/index.ts";
 import { citedFields, tokens } from "./cited-fields.mjs";
 
@@ -144,7 +144,7 @@ async function exercise(t, { request, targets, codes, scans, reverse = false, ro
   for (let i = 0; i < rounds; i++) {
     addNoise(sm, sources, expected, scans, i);
     const branch = sm.getBranch();
-    const summary = checkpoint(branch, branch.length, 1600);
+    const summary = handoff(branch, branch.length, 1600)?.summary;
     assert.ok(summary.length <= 1600);
     assert.ok(summary.includes(requestId));
     if (!useModel) {

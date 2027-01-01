@@ -11,7 +11,7 @@ async function fixture(prefix: string, allowlist: string[]) {
   const stateDir = await mkdtemp(join(tmpdir(), prefix));
   const config: BotConfig = {
     version: 2, locale: "en", brand: "feishu", appId: "cli_test", appSecret: "secret",
-    adminId: "ou_admin", allowlist, groups: [], pushTarget: null, commands: {},
+    adminId: "ou_admin", allowlist, groups: [], commands: {},
   };
   await writePrivateJson(join(stateDir, "config.json"), config);
   return { stateDir, config };
@@ -108,16 +108,17 @@ test("failed resets and model changes reply in-chat and leave the worker and pic
     assert.equal(errors.length, 3);
     emit({ type: "done", text: "still running" });
     await bot.drain();
-    assert.deepEqual(updates, ["still running"]);
+    assert.deepEqual(replies.at(-1)?.text, "still running");
+    assert.deepEqual(updates, []);
     fail = false;
     await click();
     emit({ type: "done", text: "obsolete" });
     await bot.drain();
-    assert.deepEqual(updates, ["still running", "selected"]);
+    assert.deepEqual(updates, ["selected"]);
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
-test("/new cuts the admin DM reply path without moving or cancelling an explicit project push", async () => {
+test("/new cuts the admin DM reply path without blocking explicit outbound lark_send", async () => {
   const { stateDir, config } = await fixture("lark-dm-reset-", []);
   const transport = new Transport();
   const reset: string[] = [];
@@ -128,11 +129,7 @@ test("/new cuts the admin DM reply path without moving or cancelling an explicit
   try {
     await bot.start();
     const dm = (id: string, text: string) => ({ ...message(id, text, "ou_admin"), chatType: "p2p" as const });
-    await updateConfig(stateDir, draft => {
-      draft.locale = "zh";
-      draft.pushTarget = { version: 1, appId: draft.appId, chatId: "chat_ou_admin", chatType: "p2p",
-        setBy: "ou_admin", setAt: new Date().toISOString() };
-    });
+    await updateConfig(stateDir, draft => { draft.locale = "zh"; });
     await bot.receive(dm("ask", "hello"));
     await bot.drain();
     await bot.receive(dm("reset", "/new"));
@@ -140,13 +137,13 @@ test("/new cuts the admin DM reply path without moving or cancelling an explicit
     assert.deepEqual(reset, ["ou_admin"]);
     assert.deepEqual(transport.sent, ["已新建会话。"]);
     const reply = await bot.handleWorkerRequest("ou_admin", {
-      action: "entry", senderId: "ou_admin", chatId: "chat_ou_admin", replyText: "old result",
+      action: "send", senderId: "ou_admin", to: "ou_admin", text: "old result",
     });
     assert(!reply.ok);
     assert(!transport.sent.includes("old result"));
-    const pushed = await bot.handleWorkerRequest("ou_admin", { action: "push", text: "explicit push" });
-    assert(pushed.ok, pushed.text);
-    assert(transport.sent.includes("explicit push"));
+    const sent = await bot.handleWorkerRequest("ou_admin", { action: "send", to: "oc_team", text: "explicit send" });
+    assert(sent.ok, sent.text);
+    assert(transport.sent.includes("explicit send"));
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 

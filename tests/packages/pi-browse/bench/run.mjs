@@ -16,7 +16,7 @@ const { positionals, values: args } = parseArgs({
 });
 const smoke = positionals[0] === "smoke";
 if (positionals.length !== 1 || (!smoke && positionals[0] !== "run")) {
-  console.error("node run.mjs smoke | run --model provider/id --out NEW.jsonl [--arm lite|chrome|browse|ablate|pair|race] [--suite idle|resume|work]");
+  console.error("node run.mjs smoke | run --model provider/id --out NEW.jsonl [--arm lite|chrome|browse|ablate|pair|race] [--suite idle|resume|work|diagnose]");
   process.exit(2);
 }
 const groups = new Map([
@@ -34,6 +34,8 @@ const options = {
 };
 assert.ok(arms.every(a => ["lite", "chrome", "previous", "browse", "lean", "guided"].includes(a)));
 if (arms.includes("previous")) assert.ok(args.previous, "--previous /absolute/path/to/old/packages/pi-browse");
+// Opt-in: keep the original four-phase comparison and its reports unchanged.
+if (args.suite === "diagnose") suites.diagnose = ["diagnose"];
 assert.ok(!args.suite || Object.hasOwn(suites, args.suite));
 assert.ok(["on", "only"].includes(options.codemode));
 assert.ok(Number.isSafeInteger(repeat) && repeat > 0);
@@ -58,7 +60,8 @@ async function trial(arm, site, suite, iteration) {
   try {
     await site.seed(browser);
     if (smoke) local = await stub(env.HOME, arm, site.url);
-    pi = startPi(env, entry, { ...options, models: local?.models ?? options.models });
+    pi = startPi(env, entry, { ...options, models: local?.models ?? options.models,
+      sensitive: suite === "diagnose" ? site.sensitive : undefined });
     const config = await pi.ready();
     if (port) await until(async () => {
       const res = await fetch("http://127.0.0.1:" + port + "/status").catch(() => null);
@@ -98,13 +101,18 @@ async function trial(arm, site, suite, iteration) {
         if (await pi.close() !== 0) result.failure ??= "Pi shutdown";
         pi = null;
       }
-      const { checks, writes, workTarget } = await site.check(browser, phase, result.answer, target);
+      const { checks, writes, workTarget, queries } = await site.check(browser, phase, result.answer, target);
+      if (phase === "diagnose") {
+        checks.private &&= result.failure !== "private data";
+        delete result.answer;
+        if (result.failure) result.failure = checks.private ? "incomplete" : "private data";
+      }
       if (phase === "continuous") checks.sameTab = !!target && workTarget === target;
       target = workTarget;
       if (phase === "idle") checks.noTools = result.tools?.length === 0;
       const row = {
         iteration, arm, suite, phase, piVersion, chrome: browser.product, baseline: args.arm === "pair" ? "previous" : arm === "chrome" ? piChrome : lite,
-        ...config, prompt, ...result, checks, writes, beforeExit:beforeExit?.checks,
+        ...config, prompt, ...result, checks, writes, queries, beforeExit:beforeExit?.checks,
         success: !!result.complete && !result.failure && Object.keys(checks).length > 0
           && Object.values(checks).every(value => value === true),
       };

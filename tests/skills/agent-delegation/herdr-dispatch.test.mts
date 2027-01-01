@@ -67,9 +67,10 @@ async function fixture(t: test.TestContext) {
   mkdirSync(join(home, '.config/herdr'), { recursive: true });
   const env = { HOME: home, PATH: home + ':' + process.env.PATH, HERDR_ENV: '1',
     HERDR_SOCKET_PATH: join(home, '.config/herdr/fake.sock'), HERDR_PANE_ID: 'parent' };
-  for (const kind of ['agy', 'claude']) writeFileSync(join(home, kind),
+  for (const kind of ['agy', 'claude', 'opencode']) writeFileSync(join(home, kind),
     '#!/bin/sh\necho $$ >running\necho ' + kind + ' >kind\n' +
     'echo "${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS-unset}" >background-policy\n' +
+    'printf "%s\\n" "$@" >last_argv\n' +
     'for task; do :; done\nprintf "%s\\n" "$task" >>prompts\n',
     { mode: 0o700 });
   let subscription: 'ok' | 'visited' | 'lost' = 'ok';
@@ -113,118 +114,65 @@ async function fixture(t: test.TestContext) {
   return { home, cwd, path, files, pi, call, run, turn, subscribe: (value: typeof subscription) => { subscription = value; } };
 }
 
-test('single-use authorization reaches only the named worker and cannot be widened by conflicting flags', async t => {
-  const { run, cwd } = await fixture(t);
-  for (const scope of [['unknown'], ['once', '--authorized', 'session']]) {
-    assert.equal((await run('claude', '--authorized', ...scope)).reason, 'invalid_authorization');
-  }
-  assert.equal((await run('claude', '--authorized', 'once')).reason, 'agent_blocked');
-  assert.equal((await run('claude')).reason, 'authorization_required');
-  assert.equal((await run('agy')).reason, 'authorization_required');
-  assert.equal(readFileSync(join(cwd, 'prompts'), 'utf8'), 'review-claude\n');
+test('faithful model and thinking forwarding per executor; opencode rejects thinking', async t => {
+  const { run, cwd, call } = await fixture(t);
+  assert.equal((await run('claude', '--model', 'claude-sonnet-4-6', '--thinking', 'high')).reason, 'agent_blocked');
+  const claudeArgv = readFileSync(join(cwd, 'last_argv'), 'utf8');
+  assert.match(claudeArgv, /^--model\nclaude-sonnet-4-6\n--effort\nhigh\n/m);
+  assert.doesNotMatch(claudeArgv, /--dangerously-skip-permissions/);
+
+  assert.equal((await run('agy', '--model', 'gemini-helium-medium', '--thinking', 'max')).reason, 'agent_blocked');
+  const agyArgv = readFileSync(join(cwd, 'last_argv'), 'utf8');
+  assert.match(agyArgv, /^--model\ngemini-helium-medium\n--effort\nmax\n/m);
+  assert.doesNotMatch(agyArgv, /--dangerously-skip-permissions|--settings|trustedWorkspaces/);
+
+  const ocReject = await run('opencode', '--thinking', 'high');
+  assert.equal(ocReject.reason, 'thinking_unsupported');
+  assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8'), /integration/);
+
+  const help = await call(0, '--help');
+  assert.match(help, /models: --kind NAME/);
+  assert.doesNotMatch(help, /--authorized|grant --kind|revoke --kind/);
 });
 
-test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns do not', async t => {
+test('Pi-only CLI: cross-harness dispatch, background policy, focus protection and caller binding', async t => {
   const { home, cwd, path, files, pi, call, run, turn, subscribe } = await fixture(t);
   // A test client must never start the installed app server.
-  writeFileSync(join(home, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  writeFileSync(join(home, 'codex'), '#!/bin/sh\nprintf "%s\\n" "$@" >codex_argv\nexit 1\n', { mode: 0o700 });
   const help = await call(0, '--help');
-  assert.match(help, /--authorized/);
+  assert.match(help, /delegate models/);
+  assert.doesNotMatch(help, /--authorized|grant --kind|revoke --kind/);
   for (const kind of ['claude', 'agy']) {
-    assert.equal((await run(kind)).reason, 'authorization_required');
-    const result = await run(kind, '--authorized', 'session');
+    const result = await run(kind);
     assert.equal(result.reason, 'agent_blocked');
     assert.equal(result.cleanup, 'kept');
     assert.equal(readFileSync(join(cwd, 'background-policy'), 'utf8').trim(), kind === 'claude' ? '1' : 'unset');
-    // Session grant persists after first authorized submission.
-    assert.equal((await run(kind)).reason, 'agent_blocked');
   }
-  assert.equal((await run('agy', '--authorized', 'session')).reason, 'agent_blocked');
-  assert.equal((await run('codex', '--authorized', 'session')).reason, 'submission_unconfirmed');
-  assert.equal((await run('agy', '--authorized', 'session', '--model', 'other')).reason, 'agent_blocked');
-  assert.equal(JSON.parse(await call(1, 'batch', '--authorized', 'session', '--kind', 'agy', 'review')).reason, 'invalid_authorization');
+  assert.equal((await run('codex', '--model', 'gpt-6-codex', '--thinking', 'xhigh')).reason, 'submission_unconfirmed');
+  const codexArgv = readFileSync(join(cwd, 'codex_argv'), 'utf8');
+  assert.match(codexArgv, /^--model\ngpt-6-codex\n/);
+  assert.match(codexArgv, /model_reasoning_effort="xhigh"/);
+  assert.doesNotMatch(codexArgv, /--dangerously-bypass-approvals-and-sandbox|trust_level|projects=/);
+  assert.equal((await run('agy', '--model', 'other')).reason, 'agent_blocked');
+  assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8'), /integration/);
 
-  // Revoking via the real `revoke` command clears the session grant immediately.
-  for (const kind of ['claude', 'agy']) {
-    assert.deepEqual(JSON.parse(await call(0, 'revoke', '--kind', kind)), { status: 'revoked', kind });
-    assert.equal((await run(kind)).reason, 'authorization_required');
-  }
-
-  // A new user turn during startup does not invalidate an authorized run.
-  writeFileSync(path, turn('before-replacement'));
-  writeFileSync(join(cwd, 'next'), turn('replacement'));
-  assert.equal((await run('claude', '--authorized', 'session')).reason, 'agent_blocked');
-  assert.equal(readFileSync(join(cwd, 'prompts'), 'utf8'),
-    'review-claude\nreview-claude\nreview-agy\nreview-agy\nreview-agy\nreview-agy\nreview-claude\n');
-  assert.equal(readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length, 8);
+  // Legacy config files are ignored.
   for (const file of files) assert.equal(readFileSync(file, 'utf8'), pi);
 
   // A retained Claude session keeps its native background tools.
   assert.equal((await run('claude', '--keep')).reason, 'agent_blocked');
   assert.equal(readFileSync(join(cwd, 'background-policy'), 'utf8').trim(), 'unset');
 
-  // A fresh turn or a distinct requested task continues to work.
-  assert.equal((await run('claude', '--authorized', 'session')).reason, 'agent_blocked');
-  assert.equal(JSON.parse(await call(1, 'run', '--kind', 'claude', '--authorized', 'session', '--task', 'follow-up')).reason,
-    'agent_blocked');
-
-  // Neither a user turn nor a file grants permission.
-  for (const kind of ['claude', 'agy']) {
-    await call(0, 'revoke', '--kind', kind);
-    assert.equal((await run(kind)).reason, 'authorization_required');
-  }
-  for (const file of files) rmSync(file);
-  for (const kind of ['claude', 'agy']) assert.equal((await run(kind)).reason, 'authorization_required');
-  writeFileSync(path, turn('permit', 'hd permit --kind agy'));
-  assert.equal(JSON.parse(await call(1, 'permit', '--kind', 'agy')).reason, 'invalid_command');
-  assert.equal((await run('agy')).reason, 'authorization_required');
-
-  writeFileSync(files[0], '{"harnesses":{"pi":{},"claude":{},"agy":{}}}');
-  writeFileSync(path, turn('one', '只请 Claude 审查'));
-  // Earlier revoke in this same session still blocks until re-authorized.
-  assert.equal((await run('claude')).reason, 'authorization_required');
-  assert.equal((await run('agy')).reason, 'authorization_required');
-  // A fresh session must also register an explicit request.
-  const freshPath = join(cwd, 'turn-fresh.jsonl');
-  writeFileSync(freshPath, turn('fresh'));
-  const origParent = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));
-  const freshParent = { pane: { ...origParent.pane, agent_session: { ...origParent.pane.agent_session, value: freshPath } } };
-  writeFileSync(join(cwd, 'parent'), JSON.stringify(freshParent));
-  assert.equal((await run('claude')).reason, 'authorization_required');
-  assert.equal((await run('agy')).reason, 'authorization_required');
-  writeFileSync(join(cwd, 'parent'), JSON.stringify(origParent));
-  assert.equal((await run('agy', '--authorized', 'session')).reason, 'agent_blocked');
-  assert.equal((await run('claude', '--authorized', 'session')).reason, 'agent_blocked');
-  const calls = () => readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length;
-  const started = calls();
-  assert.match(help, /grant --kind NAME/);
-  assert.deepEqual(JSON.parse(await call(0, 'grant', '--kind', 'codex')), { status: 'granted', kind: 'codex' });
-  assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'other')).reason, 'interactive_adapter_required');
-  assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'claude', '--task', 'x')).reason, 'invalid_grant');
-  assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'claude', '--model', 'sonnet')).reason, 'invalid_grant');
-  assert.equal(calls(), started);
-  assert.equal((await run('codex')).reason, 'submission_unconfirmed');
-  assert.equal(calls(), started! + 1);
-  const child = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));
-  child.pane.tokens = { hd_parent: 'outer' };
-  writeFileSync(join(cwd, 'parent'), JSON.stringify(child));
-  writeFileSync(path, turn('delegated'));
-  const workerHelp = await call(0, '--help');
-  assert.doesNotMatch(workerHelp, /--authorized|grant --kind|revoke --kind|delegate (?:run|batch|ask|collect) --async/);
-  assert.match(workerHelp, /\brun\b/);
-  assert.match(workerHelp, /\bcollect\b/);
-  for (const command of ['grant', 'revoke']) {
-    assert.equal(JSON.parse(await call(1, command, '--kind', 'agy')).reason, 'root_session_required');
-  }
-  assert.equal((await run('claude')).reason, 'delegation_root_unknown');
-  assert.equal((await run('agy', '--authorized', 'session')).reason, 'delegation_root_unknown');
-  assert.equal(readFileSync(join(cwd, 'prompts'), 'utf8').split('\n').at(-2), 'review-claude');
-
   // Default routing follows the actual caller, even inside a cross-harness delegation.
+  const child = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));
   child.pane.agent = 'claude';
   child.pane.agent_session = { agent: 'claude', kind: 'id', source: 'herdr:claude',
     value: '00000000-0000-4000-8000-000000000123' };
   writeFileSync(join(cwd, 'parent'), JSON.stringify(child));
+  writeFileSync(path, turn('delegated'));
+  const workerHelp = await call(0, '--help');
+  assert.match(workerHelp, /Workers.*omit --async/);
+  assert.match(workerHelp, /Never yield for pi-wake/);
   assert.equal(JSON.parse(await call(1, 'run', '--task', 'nested')).reason, 'agent_blocked');
   assert.equal(readFileSync(join(cwd, 'kind'), 'utf8').trim(), 'claude');
 
@@ -244,11 +192,6 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   subscribe('lost');
   assert.equal(JSON.parse(await call(1, 'run', '--task', 'no observation')).reason, 'focus_unavailable');
   assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8').slice(afterVisit.length), /tab create/);
-  assert.equal((await run('pi')).reason, 'delegation_root_unknown');
-  assert.equal((await run('agy')).reason, 'delegation_root_unknown');
-  assert.equal((await run('pi', '--authorized', 'session')).reason, 'delegation_root_unknown');
-  const receipt = 'agent.pi.p0-' + 'a'.repeat(24) + '.' + 'b'.repeat(24);
-  assert.equal(JSON.parse(await call(1, 'ask', receipt, '--task', 'new turn')).reason, 'delegation_root_unknown');
   const tabs = readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length;
   delete child.pane.agent_session;
   writeFileSync(join(cwd, 'parent'), JSON.stringify(child));
@@ -278,10 +221,11 @@ if (args[0] === 'usage') {
 }
 const id = '${session}', path = '${logDir}/transcript_full.jsonl';
 const log = args[args.indexOf('--log-file')+1];
-const trusted = JSON.parse(args[args.indexOf('--settings')+1]).trustedWorkspaces;
-require('node:assert/strict').deepEqual(trusted, [process.cwd()]);
+require('node:assert/strict').equal(args.includes('--dangerously-skip-permissions'), false);
+require('node:assert/strict').equal(args.includes('--settings'), false);
 fs.writeFileSync('running', String(process.pid));
 fs.writeFileSync('kind', 'agy');
+fs.writeFileSync('last_argv', args.join('\\n') + '\\n');
 fs.writeFileSync('agent', JSON.stringify({agent:{agent:'agy',pane_id:'child',cwd:process.cwd(),agent_status:'idle',
   agent_session:{kind:'id',agent:'agy',source:'herdr:antigravity_cli',value:id}}}));
 // On resume the pane, exec and SessionStart snapshots need not arrive together.
@@ -304,17 +248,18 @@ if (!resumed || remaining > 0) {
 }
 `, { mode: 0o700 });
   usage(0);
-  assert.equal((await run('agy')).reason, 'authorization_required');
-  assert.equal(tabs(), 0);
-  const first = JSON.parse(await call(0, 'run', '--authorized', 'session', '--kind', 'agy', '--task', 'first', '--model', model));
+  const first = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'first', '--model', model, '--thinking', 'high'));
   assert.equal(first.result, 'ready'); // the selected Gemini-named model is served despite the empty reported pool
+  assert.match(readFileSync(join(cwd, 'last_argv'), 'utf8'), /^--model\ngemini-helium-medium\n--effort\nhigh\n/m);
   rmSync(join(logDir, 'transcript_full.jsonl'));
   usage(0.002);
-  const second = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'second', '--model', model));
+  const second = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'second', '--model', model, '--thinking', 'max'));
   assert.equal(second.cleanup, 'closed');
+  assert.match(readFileSync(join(cwd, 'last_argv'), 'utf8'), /^--model\ngemini-helium-medium\n--effort\nmax\n/m);
   const next = JSON.parse(await call(0, 'ask', second.receipt, '--task', 'followup'));
   assert.equal(next.result, 'updated');
   assert.equal(next.session, second.session);
+  assert.match(readFileSync(join(cwd, 'last_argv'), 'utf8'), /^--model\ngemini-helium-medium\n--effort\nmax\n/m);
   const transcript = readFileSync(join(logDir, 'transcript_full.jsonl'), 'utf8');
   assert.equal(transcript.match(/followup/g)?.length, 1);
   assert.equal(next.cleanup, 'closed'); // browsing a successful turn is not takeover
@@ -355,10 +300,8 @@ const mode = fs.readFileSync('mode','utf8');
 if (process.argv[2] !== 'app-server') {
   const id = '12345678-1234-4234-8234-123456789012', cwd = process.cwd();
   const path = cwd+'/rollout-test-'+id+'.jsonl';
-  const config = process.argv[process.argv.indexOf('-c')+1];
-  const projects = require('node:child_process').execFileSync('python3',
-    ['-c', 'import json,sys,tomllib; print(json.dumps(tomllib.loads(sys.argv[1])["projects"]))', config]);
-  require('node:assert/strict').deepEqual(JSON.parse(projects), { [cwd]: { trust_level: 'trusted' } });
+  require('node:assert/strict').equal(process.argv.includes('--dangerously-bypass-approvals-and-sandbox'), false);
+  require('node:assert/strict').equal(process.argv.some(a => a.includes('trust_level') || a.includes('projects=')), false);
   fs.writeFileSync('running',String(process.pid));
   fs.writeFileSync('kind','codex');
   fs.writeFileSync('agent',JSON.stringify({agent:{agent:'codex',pane_id:'child',cwd,
@@ -400,7 +343,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
 });
 `, { mode: 0o700 });
   writeFileSync(join(cwd, 'mode'), 'denied');
-  const denied = await run('codex', '--authorized', 'session');
+  const denied = await run('codex');
   assert.equal(denied.reason, 'quota_exhausted');
   assert.equal(denied.phase, 'preflight');
   assert.ok(Date.parse(denied.resetAt) > Date.now());
@@ -408,7 +351,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8'), /tab create/);
 
   writeFileSync(join(cwd, 'mode'), 'late');
-  const late = await run('codex', '--authorized', 'session');
+  const late = await run('codex');
   assert.equal(late.reason, 'quota_exhausted');
   assert.equal(late.phase, 'turn');
   assert.equal(late.cleanup, 'closed');

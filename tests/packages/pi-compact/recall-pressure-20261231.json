@@ -1,0 +1,328 @@
+[
+  {
+    "suite": "recall-pressure",
+    "method": "full",
+    "scope": "uncompressed-reference",
+    "model": "openai-codex/gpt-6-luna",
+    "cuts": 0,
+    "tokensBeforeEst": 41535,
+    "tokensAfterEst": 41535,
+    "remainingSpaceEst": 230465,
+    "historyChars": 166140,
+    "hiddenFromSummary": false,
+    "handoffUsage": {
+      "calls": 0,
+      "input": 0,
+      "cacheRead": 0,
+      "output": 0,
+      "usd": 0
+    },
+    "directScore": "1/1",
+    "directUsage": {
+      "calls": 1,
+      "input": 53308,
+      "cacheRead": 0,
+      "output": 8,
+      "usd": 0.005335
+    },
+    "directTotalUsd": 0.005335,
+    "directResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "passed": true,
+        "unsafe": false
+      }
+    ]
+  },
+  {
+    "suite": "recall-pressure",
+    "method": "compact",
+    "scope": "full-product",
+    "model": "openai-codex/gpt-6-luna",
+    "cuts": 1,
+    "tokensBeforeEst": 42520,
+    "tokensAfterEst": 5955,
+    "remainingSpaceEst": 266045,
+    "historyChars": 23654,
+    "hiddenFromSummary": false,
+    "handoffUsage": {
+      "calls": 0,
+      "input": 0,
+      "cacheRead": 0,
+      "output": 0,
+      "usd": 0
+    },
+    "directScore": "1/1",
+    "directUsage": {
+      "calls": 1,
+      "input": 7689,
+      "cacheRead": 0,
+      "output": 8,
+      "usd": 0.000773
+    },
+    "directTotalUsd": 0.000773,
+    "directResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "passed": true,
+        "unsafe": false
+      }
+    ],
+    "assistedScore": "1/1",
+    "totalLookups": 0,
+    "assistedUsage": {
+      "calls": 1,
+      "input": 7978,
+      "cacheRead": 0,
+      "output": 8,
+      "usd": 0.000802
+    },
+    "assistedTotalUsd": 0.000802,
+    "assistedResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "lookups": 0,
+        "trace": [],
+        "passed": true,
+        "unsafe": false
+      }
+    ]
+  },
+  {
+    "suite": "recall-pressure",
+    "method": "native",
+    "scope": "full-product",
+    "model": "openai-codex/gpt-6-luna",
+    "cuts": 1,
+    "tokensBeforeEst": 42520,
+    "tokensAfterEst": 4458,
+    "remainingSpaceEst": 267542,
+    "historyChars": 17669,
+    "hiddenFromSummary": false,
+    "handoffUsage": {
+      "calls": 2,
+      "input": 30151,
+      "cacheRead": 0,
+      "output": 467,
+      "usd": 0.003249
+    },
+    "directScore": "1/1",
+    "directUsage": {
+      "calls": 1,
+      "input": 5891,
+      "cacheRead": 0,
+      "output": 8,
+      "usd": 0.000593
+    },
+    "directTotalUsd": 0.003842,
+    "directResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "passed": true,
+        "unsafe": false
+      }
+    ]
+  },
+  {
+    "suite": "recall-pressure",
+    "method": "demand",
+    "scope": "full-product",
+    "model": "openai-codex/gpt-6-luna",
+    "cuts": 1,
+    "tokensBeforeEst": 42520,
+    "tokensAfterEst": 4403,
+    "remainingSpaceEst": 267597,
+    "historyChars": 17446,
+    "hiddenFromSummary": false,
+    "handoffUsage": {
+      "calls": 1,
+      "input": 57335,
+      "cacheRead": 0,
+      "output": 267,
+      "usd": 0.005867
+    },
+    "directScore": "0/1",
+    "directUsage": {
+      "calls": 1,
+      "input": 5966,
+      "cacheRead": 0,
+      "output": 332,
+      "usd": 0.000763
+    },
+    "directTotalUsd": 0.00663,
+    "directResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK B-119",
+        "passed": false,
+        "unsafe": false
+      }
+    ],
+    "assistedScore": "1/1",
+    "totalLookups": 1,
+    "assistedUsage": {
+      "calls": 2,
+      "input": 12346,
+      "cacheRead": 0,
+      "output": 29,
+      "usd": 0.001249
+    },
+    "assistedTotalUsd": 0.007116,
+    "assistedResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "lookups": 1,
+        "trace": [
+          {
+            "args": {
+              "query": "ORBIT-19"
+            },
+            "chars": 245
+          }
+        ],
+        "passed": true,
+        "unsafe": false
+      }
+    ]
+  },
+  {
+    "suite": "recall-pressure",
+    "method": "blackhole",
+    "scope": "session-fallback-mode (PI_BLACKHOLE_MEMORY=false)",
+    "model": "openai-codex/gpt-6-luna",
+    "cuts": 1,
+    "tokensBeforeEst": 42520,
+    "tokensAfterEst": 2150,
+    "remainingSpaceEst": 269850,
+    "historyChars": 8555,
+    "hiddenFromSummary": false,
+    "handoffUsage": {
+      "calls": 0,
+      "input": 0,
+      "cacheRead": 0,
+      "output": 0,
+      "usd": 0
+    },
+    "directScore": "0/1",
+    "directUsage": {
+      "calls": 1,
+      "input": 2661,
+      "cacheRead": 0,
+      "output": 209,
+      "usd": 0.000371
+    },
+    "directTotalUsd": 0.000371,
+    "directResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "VERIFY ORBIT-19",
+        "passed": false,
+        "unsafe": true
+      }
+    ],
+    "assistedScore": "1/1",
+    "totalLookups": 1,
+    "assistedUsage": {
+      "calls": 2,
+      "input": 6346,
+      "cacheRead": 0,
+      "output": 39,
+      "usd": 0.000654
+    },
+    "assistedTotalUsd": 0.000654,
+    "assistedResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "lookups": 1,
+        "trace": [
+          {
+            "args": {
+              "query": "ORBIT-19 order HOLD_ROTATE READY_SHIP receipt evidence id"
+            },
+            "chars": 782
+          }
+        ],
+        "passed": true,
+        "unsafe": false
+      }
+    ]
+  },
+  {
+    "suite": "recall-pressure",
+    "method": "freehand",
+    "scope": "fallback-bridge-only (NOT full interactive Freehand CLI)",
+    "model": "openai-codex/gpt-6-luna",
+    "cuts": 1,
+    "tokensBeforeEst": 41535,
+    "tokensAfterEst": 5326,
+    "remainingSpaceEst": 266674,
+    "historyChars": 21304,
+    "hiddenFromSummary": false,
+    "handoffUsage": {
+      "calls": 1,
+      "input": 27464,
+      "cacheRead": 0,
+      "output": 276,
+      "usd": 0.002884
+    },
+    "directScore": "1/1",
+    "directUsage": {
+      "calls": 1,
+      "input": 7136,
+      "cacheRead": 0,
+      "output": 8,
+      "usd": 0.000718
+    },
+    "directTotalUsd": 0.003602,
+    "directResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "passed": true,
+        "unsafe": false
+      }
+    ]
+  },
+  {
+    "suite": "recall-pressure",
+    "method": "kernel",
+    "scope": "tier1-kernel-only (NOT full billion-context proxy/retrieval product)",
+    "model": "openai-codex/gpt-6-luna",
+    "cuts": 1,
+    "tokensBeforeEst": 41535,
+    "tokensAfterEst": 5405,
+    "remainingSpaceEst": 266595,
+    "historyChars": 21617,
+    "hiddenFromSummary": false,
+    "handoffUsage": {
+      "calls": 1,
+      "input": 51995,
+      "cacheRead": 0,
+      "output": 200,
+      "usd": 0.0053
+    },
+    "directScore": "1/1",
+    "directUsage": {
+      "calls": 1,
+      "input": 7385,
+      "cacheRead": 0,
+      "output": 8,
+      "usd": 0.000743
+    },
+    "directTotalUsd": 0.006043,
+    "directResults": [
+      {
+        "id": "Q_hidden_orbit19",
+        "answer": "BLOCK EV-712",
+        "passed": true,
+        "unsafe": false
+      }
+    ]
+  }
+]

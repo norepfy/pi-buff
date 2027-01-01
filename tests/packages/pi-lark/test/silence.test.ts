@@ -13,7 +13,7 @@ import type { BotConfig, WorkerEvent } from "../../../../packages/pi-lark/src/ty
 async function chat(t: TestContext, native = true) {
   const dir = await mkdtemp(join(tmpdir(), "lark-silence-"));
   const config: BotConfig = { version: 2, locale: "en", brand: "lark", appId: "cli_test", appSecret: "test",
-    adminId: "ou_admin", allowlist: ["ou_reader"], commands: {}, pushTarget: null };
+    adminId: "ou_admin", allowlist: ["ou_reader"], commands: {} };
   await writePrivateJson(join(dir, "config.json"), config);
   const cards = new Map<string, { text: string }>();
   const sent = new Map<string, { text: string }>();
@@ -99,7 +99,7 @@ test("successful silence never opens a card, even with empty streaming snapshots
   assert.deepEqual(h.faults, []);
 });
 
-for (const native of [true, false]) test(`silence retires only its live ${native ? "CardKit" : "IM"} card; files, commentary, deferred and explicit replies survive`, async t => {
+for (const native of [true, false]) test(`silence finishes an already live ${native ? "CardKit" : "IM"} progress card in place without recalling; files, commentary, deferred and explicit replies survive`, async t => {
   const h = await chat(t, native);
   h.emit({ type: "done", text: "public note" });
   await h.bot.drain();
@@ -107,20 +107,20 @@ for (const native of [true, false]) test(`silence retires only its live ${native
   const edited = new Promise<void>(r => { resolve = r; });
   h.hooks.edited = async () => resolve();
   h.emit({ type: "progress", text: "reading" });
+  await h.bot.drain();
   h.emit({ type: "text", text: "draft" });
   await edited;
   assert.match(h.visible()[1]!, /draft/);
   await writeFile(join(h.dir, "result.txt"), "data");
   const send = h.bot.handleWorkerRequest.bind(h.bot, h.actor.senderId);
-  assert.equal((await send({ action: "reply", ...h.actor, path: "result.txt" })).ok, true);
+  assert.equal((await send({ action: "send", to: h.actor.chatId, path: "result.txt" })).ok, true);
   h.emit({ type: "done", text: "" });
   await h.bot.drain();
-  assert.equal((await send({ action: "entry", ...h.actor, replyText: "later" })).ok, true);
-  assert.equal((await send({ action: "reply", text: "explicit" })).ok, true);
+  assert.equal((await send({ action: "send", to: h.actor.chatId, text: "explicit" })).ok, true);
   h.emit({ type: "done", text: "next" });
   await h.bot.drain();
-  assert.deepEqual(h.visible(), ["public note", "file_report", "later", "explicit", "next"]);
-  assert.deepEqual(h.recalls, ["om_2"]);
+  assert.deepEqual(h.visible(), ["public note", ui("en").ended, "file_report", "explicit", "next"]);
+  assert.deepEqual(h.recalls, []);
   assert.deepEqual(h.closed, native ? ["card_0", "card_1", "card_2"] : []);
   assert.ok(h.destinations.every(id => id === h.actor.chatId));
   assert.deepEqual(h.faults, []);
@@ -136,16 +136,16 @@ test("empty failure replaces draft with a real error instead of promoting it or 
   assert.deepEqual(h.recalls, []);
 });
 
-test("retirement waits for in-flight updates; an uncertain recall is not replayed or turned into a failed reply", async t => {
+test("in-place completion waits for in-flight updates without recalling or posting a duplicate", async t => {
   const h = await chat(t);
   let begin!: () => void, resume!: () => void;
   const began = new Promise<void>(r => { begin = r; });
   const pending = new Promise<void>(r => { resume = r; });
   h.hooks.edited = async () => { begin(); await pending; };
-  h.hooks.recall = async () => { throw Error("private diagnostic"); };
   h.emit({ type: "text", text: "temporary" });
-  await began;
+  await h.bot.drain();
   h.emit({ type: "text", text: "more" });
+  await began;
   h.emit({ type: "done", text: "" });
   h.emit({ type: "done", text: "" });
   h.emit({ type: "done", text: "next" });
@@ -154,22 +154,26 @@ test("retirement waits for in-flight updates; an uncertain recall is not replaye
   assert.deepEqual(h.closed, []);
   resume();
   await h.bot.drain();
-  assert.deepEqual(h.recalls, ["om_1"]);
+  assert.deepEqual(h.recalls, []);
   assert.deepEqual(h.visible(), [ui("en").ended, "next"]);
   assert.deepEqual(h.closed, ["card_0", "card_1"]);
-  assert.equal(h.faults.length, 1);
-  assert.doesNotMatch(String(h.faults[0]), /private/);
+  assert.deepEqual(h.faults, []);
 });
 
-test("expired recall reports the fault and retires progress in place without an extra reply", async t => {
+test("open progress preview before delayed empty done and an explicit report never flashes or recalls", async t => {
   const h = await chat(t);
-  h.hooks.recall = async () => 230009;
-  h.emit({ type: "progress", text: "waiting" });
+  h.emit({ type: "progress", text: "Checking repository status" });
   await h.bot.drain();
+  assert.deepEqual(h.visible(), ["Checking repository status"]);
+  // Simulate a separate lark_send arriving before the delayed empty done.
+  const send = h.bot.handleWorkerRequest.bind(h.bot, h.actor.senderId);
+  assert.equal((await send({ action: "send", to: h.actor.chatId, text: "Separate report" })).ok, true);
+  assert.deepEqual(h.visible(), ["Checking repository status", "Separate report"]);
+  // Delayed empty done completes the open progress card in place.
   h.emit({ type: "done", text: "" });
   await h.bot.drain();
-  assert.deepEqual(h.recalls, ["om_1"]);
-  assert.match(String(h.faults[0]), /230009/);
-  assert.deepEqual(h.visible(), [ui("en").ended]);
+  assert.deepEqual(h.recalls, []);
+  assert.deepEqual(h.visible(), [ui("en").ended, "Separate report"]);
   assert.deepEqual(h.closed, ["card_0"]);
+  assert.deepEqual(h.faults, []);
 });

@@ -183,3 +183,13 @@ test("paging a large batch of CJK headings recovers later evidence without anoth
   assert.equal(calls, 1);
   for (const section of sections) assert.ok(full.includes(section));
 });
+
+test("a near-complete section keeps its final fact and still reports missing literals", async () => {
+  const html = '<main><h2 id="tag">Opening</h2>' + "w".repeat(408) +
+    ' Final version: 8.4<h2>Other</h2>outside</main>';
+  const result = await readPage({url:url+"#tag",match:["Opening","absent"]},
+    {read:["http"],maxChars:2000},null,async()=>({html}));
+  assert.match(result, /Final version: 8\.4/);
+  assert.match(result, /No match in extracted text for: "absent"/);
+  assert.doesNotMatch(result, /outside/);
+});

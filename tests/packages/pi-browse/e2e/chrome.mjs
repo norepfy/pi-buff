@@ -229,7 +229,9 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   assert.match(await call("diff",owned),/Dropped/);
   await call("upload",owned,{ref:ref(typed,"attachment"),value:"demo.txt",file:"YWJj"});
   assert.equal(await chrome.evaluate(target,"attachment.files[0].text()"),"abc");
-  await assert.rejects(call("scroll",owned,{ref:gate,value:"400"}),/Previous action/);
+  await call("scroll",owned,{ref:gate,value:"400"});
+  assert.equal(await chrome.evaluate(target,"scrollY"),400);
+  await chrome.evaluate(target,"scrollTo(0,0);true");
   assert.match(await call("diff",owned),/selected/);
   await chrome.evaluate(target,`attachment.value=""; window.fileEvents=[];
     attachment.oninput=e=>fileEvents.push([e.type,e.isTrusted]);
@@ -305,13 +307,31 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
     assert.ok(click instanceof Error, "Background click must be rejected");
     assert.match(click.message,/modal|closed shadow|stale|hidden/i);
   });
+  await t.test("a disappearing button on a long page does not lock unrelated actions", async () => {
+    await chrome.evaluate(target,`
+      document.body.innerHTML='<button id="more">Load more</button><input aria-label="Filter">';
+      window.loads=0; more.onclick=()=>{
+        window.loads++;
+        document.body.insertAdjacentHTML('beforeend','<p>'+('long content '.repeat(3500))+'</p>');
+        more.remove();
+      }; true`);
+    const before = await call("see",owned);
+    const button = ref(before,"Load more");
+    await call("click",owned,{ref:button});
+    await assert.rejects(call("near",owned,{ref:button}),/unavailable|changed/);
+    const view = await call("see",owned,{limit:20000});
+    assert.match(view,/… more:/);
+    await call("scroll",owned,{value:"200"});
+    await call("fill",owned,{ref:ref(view,"Filter"),value:"news"});
+    assert.deepEqual(await chrome.evaluate(target,"[window.loads,document.querySelector('input').value]"),[1,"news"]);
+  });
   // Activate an unrelated cover. Trigger changes *only* on simulated visibility.
   const cover = await chrome.open("about:blank");
   await until(()=>chrome.evaluate(target,"document.hidden"),"background tab");
   for (const [mutation,expected] of [
     ["gate.replaceWith(gate.cloneNode(true))",/ref|stale/i],
     ["document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0\"></div>')",/covered/i],
-    ["document.body.insertAdjacentHTML('beforeend','<input autocomplete=one-time-code>')",/STOP:/],
+    ["document.body.insertAdjacentHTML('beforeend','<input autocomplete=one-time-code>')",null],
     ["document.querySelector('input').value='human'",/form changed/i],
   ]) {
     await chrome.evaluate(target,`
@@ -323,9 +343,15 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
         if (!document.hidden) { ${mutation}; }
       },{once:true}); true`);
     const before=await call("see",owned);
-    await assert.rejects(call("click",owned,{ref:ref(before,"Confirm"),trusted:true}),expected);
+    const click = call("click",owned,{ref:ref(before,"Confirm"),trusted:true});
+    if (expected) await assert.rejects(click,expected);
+    else {
+      await click;
+      assert.match(await call("see",owned),/Visible: one-time-code/);
+      assert.equal(await chrome.evaluate(target,"document.querySelector('[autocomplete]').value"),"");
+    }
     await until(()=>chrome.evaluate(target,"document.hidden"),"focus restored");
-    assert.equal(await chrome.evaluate(target,"window.activations"),0);
+    assert.equal(await chrome.evaluate(target,"window.activations"),expected ? 0 : 1);
     assert.equal(await chrome.evaluate(cover,"document.hidden"),false);
   }
   await chrome.evaluate(target, `

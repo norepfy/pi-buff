@@ -238,9 +238,9 @@ def native_caller(hd, root, cwd, kind, kept, task):
             raise RuntimeError(f"{kind}: default dispatch or automatic cleanup failed")
         return child
     finally:
-        code, denied = run("--kind", "pi")
-        if code != 1 or denied.get("reason") != "root_grant_required" or denied.get("pane"):
-            raise RuntimeError(f"{kind}: unauthorized Pi dispatch not rejected")
+        code, invalid = run("--kind", "unknown")
+        if code != 1 or invalid.get("reason") != "interactive_adapter_required" or invalid.get("pane"):
+            raise RuntimeError(f"{kind}: unsupported target not rejected")
 
 
 def request_fixture(root, *targets, forbid_prompt=False):
@@ -284,8 +284,6 @@ class NativeTests(unittest.TestCase):
         self.options = dict(cwd=self.root / "empty", env=request_fixture(self.root, "claude", "agy"))
 
     def call(self, *args, code=0):
-        if args[0] == "run" and "thirdparty" not in args:
-            args = ("run", "--authorized", "session", *args[1:])
         p = subprocess.run([self.hd, *args], text=True, capture_output=True, timeout=50, **self.options)
         answer = json.loads(p.stdout)
         reason = answer.get("reason") if isinstance(answer, dict) else None
@@ -346,9 +344,7 @@ class NativeTests(unittest.TestCase):
                                    capture_output=True, text=True, timeout=90, **options)
                 return p.returncode, json.loads(p.stdout)
 
-            code, denial = invoke()
-            self.assertEqual((code, denial.get("reason")), (1, "authorization_required"))
-            code, child = invoke("--authorized", "session")
+            code, child = invoke()
             self.assertEqual(code, 0, child.get("reason"))
             self.assertEqual(child["status"], "result_candidate")
             self.assertEqual(child["cleanup"], "closed")
@@ -364,7 +360,7 @@ class NativeTests(unittest.TestCase):
 
     def test_killed_dispatcher_and_replay(self):
         label = "kill-" + uuid4().hex[:8]
-        with subprocess.Popen([self.hd, "run", "--authorized", "session", "--kind", "claude", "--label", label, "--task", label],
+        with subprocess.Popen([self.hd, "run", "--kind", "claude", "--label", label, "--task", label],
                               stdout=subprocess.DEVNULL, start_new_session=True, **self.options) as proc:
             try:
                 def working():
@@ -422,7 +418,10 @@ class NativeTests(unittest.TestCase):
                 first = 'Add-one: keep "quotes",\n  a second line and 中文'
                 for update in (first, "Add-two"):
                     queued = self.call("steer", job["receipt"], "--task", update)
-                    self.assertEqual(queued, dict(status="queued", receipt=job["receipt"], pane=job["pane"]))
+                    self.assertEqual(queued, dict(
+                        status="queued", receipt=job["receipt"], pane=job["pane"],
+                        channel="terminal_prompt", draftSafe=False, verified=False,
+                    ))
                 self.assertEqual(self.call("collect", "--async", job["receipt"])["status"], "submitted")
                 release.touch()
                 self.wait(self.events)
@@ -484,23 +483,20 @@ class NativeTests(unittest.TestCase):
                     herdr("pane", "close", pane)
                     self.closed(pane)
 
-    def test_claude_steer_after_user_input_but_not_after_revocation(self):
+    def test_claude_steer_refuses_draft_unsafe_after_user_focus(self):
         job, release = self.steering()
         pane, parent = job["pane"], os.environ["HERDR_TAB_ID"]
-        self.call("revoke", "--kind", "claude")
-        self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-no", code=1)["reason"], "authorization_required")
-        self.call("grant", "--kind", "claude")
         try:
             herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
             herdr("agent", "prompt", pane, "Add-user")
-            # The user is still looking at the tab, then leaves.
-            self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-one")["status"], "queued")
+            # Claude has no draft-safe side channel under Herdr; refuse after focus/visit.
+            self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-one", code=1)["reason"], "draft_unsafe")
             herdr("tab", "focus", parent)
-            self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-two")["status"], "queued")
+            self.assertEqual(self.call("steer", job["receipt"], "--task", "Add-two", code=1)["reason"], "draft_unsafe")
             release.touch()
             result = self.call("collect", job["receipt"])
             self.assertEqual((result["result"], result["reason"], result["cleanup"]),
-                             ("saw:Add-user,Add-one,Add-two", "user_active", "kept"))
+                             ("saw:Add-user", "user_active", "kept"))
         finally:
             herdr("tab", "focus", parent)
             herdr("pane", "close", pane)
@@ -523,10 +519,10 @@ class NativeTests(unittest.TestCase):
             herdr("agent", "send-keys", pane, "enter")
             herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
             time.sleep(1)
-            self.assertEqual(self.call("steer", receipt, "--task", "Add-late")["status"], "queued")
+            self.assertEqual(self.call("steer", receipt, "--task", "Add-late", code=1)["reason"], "draft_unsafe")
             self.wait(lambda: kinds() == ["result"])
             result = self.call("collect", receipt)
-            self.assertEqual((result["status"], result["result"]), ("result_candidate", "saw:Add-late"))
+            self.assertEqual((result["status"], result["result"]), ("result_candidate", "saw:"))
         finally:
             if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):
                 herdr("pane", "close", pane)
@@ -589,8 +585,6 @@ class NativeTests(unittest.TestCase):
         with path.open("a") as f:
             f.write(json.dumps({"type": "user", "message": {"content": "takeover"}}) + "\n")
         self.assertEqual(self.call("ask", third["receipt"], "--task", follow, code=1)["reason"], "session_changed")
-        self.call("revoke", "--kind", "claude")
-        self.assertEqual(self.call("ask", other["receipt"], "--task", follow, code=1)["reason"], "authorization_required")
 
     def test_agy_steer_and_user_input_are_answered_and_delivered(self):
         # A small live probe; agy has no local model endpoint.
@@ -612,7 +606,12 @@ class NativeTests(unittest.TestCase):
                         herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
                         herdr("agent", "prompt", pane, "Reply in lowercase.")
                     if who != "user":
-                        self.assertEqual(self.call("steer", job["receipt"], "--task", update)["status"], "queued")
+                        if who == "both":
+                            self.assertEqual(self.call("steer", job["receipt"], "--task", update, code=1)["reason"], "draft_unsafe")
+                            continue
+                        queued = self.call("steer", job["receipt"], "--task", update)
+                        self.assertEqual((queued["status"], queued["channel"], queued["draftSafe"], queued["verified"]),
+                                         ("queued", "terminal_prompt", False, False))
                     else:
                         herdr("tab", "focus", herdr("pane", "get", pane)["pane"]["tab_id"])
                         herdr("agent", "prompt", pane, update)

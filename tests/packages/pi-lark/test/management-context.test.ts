@@ -16,7 +16,7 @@ type Turn = { key: string; sender: Sender; text: string };
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "lark-mentions-")), stateDir = join(root, "lark");
   const config: BotConfig = { version: 2, appId: "cli_test", appSecret: "test", adminId: owner,
-    brand: "lark", commands: {}, allowlist: [], groups: [group.chatId], pushTarget: null };
+    brand: "lark", commands: {}, allowlist: [], groups: [group.chatId] };
   await writePrivateJson(join(stateDir, "config.json"), config);
   const turns: Turn[] = [], replies: string[] = [], errors: unknown[] = [];
   const workers = new Map<string, ConversationWorker>();

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import extension from "../../../../packages/pi-lark/src/index.ts";
-import { pushViaOwner } from "../../../../packages/pi-lark/src/push-ipc.ts";
 import { LarkTransport } from "../../../../packages/pi-lark/src/lark.ts";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { PermissionPolicyError, permissionInstructions } from "../../../../packages/pi-lark/src/registration.ts";
@@ -13,7 +12,7 @@ import { acquireLock, inspectLock, prepareState, readPrivateJson, writePrivateJs
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 const linked = { version: 2, locale: "en" as const, brand: "feishu", domain: "feishu", appId: "cli_test", appSecret: "secret",
-  adminId: "ou_admin", allowlist: [], pushTarget: null, commands: {} };
+  adminId: "ou_admin", allowlist: [], commands: {} };
 const target = { version: 1, appId: linked.appId, chatId: "oc_team", chatType: "group", setBy: linked.adminId, setAt: "" };
 
 const env = { HERDR_ENV: process.env.HERDR_ENV, HERDR_PANE_ID: process.env.HERDR_PANE_ID, HERDR_BIN_PATH: process.env.HERDR_BIN_PATH };
@@ -56,9 +55,9 @@ test("loading extension is inert; unconfigured projects never poll or write cred
     assert.deepEqual([...h.commands.keys()], ["lark"]);
     await h.commands.get("lark").handler("help", h.ctx);
     assert.match(h.messages.at(-1)!, /\/lark link/);
-    assert.deepEqual([...h.tools.keys()], ["lark_push"], "a local Herdr session has the outbound tool even before binding");
+    assert.deepEqual([...h.tools.keys()], ["lark_send"], "a local session exposes only lark_send even before binding");
     assert.deepEqual(await readdir(cwd), []);
-    await assert.rejects(h.tools.get("lark_push").execute("call", { text: "hello" }, undefined, undefined, h.ctx), /not listening/);
+    await assert.rejects(h.tools.get("lark_send").execute("call", { to: "oc_team", text: "hello" }, undefined, undefined, h.ctx), /No Lark bot configured/);
     await h.commands.get("lark").handler("", h.ctx);
     assert(h.messages.at(-1)?.includes("未连接"));
     assert(h.messages.at(-1)?.includes("已停止"));
@@ -86,8 +85,9 @@ test("outside herdr no setup, listener, push or polling is possible", async (t) 
     await writePrivateJson(join(dir, "config.json"), linked);
     await h.handlers.get("session_start")({ reason: "startup" }, h.ctx);
     await run("link");
-    assert.equal(h.tools.has("lark_push"), false, "an unusable push must not enter the model's tool catalog");
-    assert.deepEqual(h.activeTools(), ["read", "bash"]);
+    assert.equal(h.tools.has("lark_send"), true, "local lark_send does not depend on Herdr");
+    assert.equal(h.tools.has("lark_push"), false);
+    assert.equal(h.tools.has("lark_reply"), false);
     assert.deepEqual(await readPrivateJson(join(dir, "config.json")), linked);
     assert.equal(start.mock.callCount(), 0);
     assert.equal(timers.mock.callCount(), 0);
@@ -140,6 +140,8 @@ test("linked projects automatically elect one listener across launches", async (
   });
   const sessions: ReturnType<typeof harness>[] = [];
   const next = () => { const h = harness(cwd); h.ctx.ui.confirm = async () => { confirmations++; return true; }; sessions.push(h); return h; };
+  const prevHome = process.env.HOME;
+  process.env.HOME = cwd;
   try {
     globalThis.fetch = (async () => new Response(JSON.stringify({ code: 0, data: { URL: "wss://redacted.invalid" } }))) as typeof fetch;
     const stateDir = await prepareState(cwd, ".pi");
@@ -147,14 +149,13 @@ test("linked projects automatically elect one listener across launches", async (
     await first.handlers.get("session_start")({ reason: "startup" }, first.ctx);
     assert.equal(starts, 0, "unlinked projects stay off");
     assert.equal(first.statuses.at(-1), undefined, "unlinked project has no Lark status");
-    await writePrivateJson(join(stateDir, "config.json"), { ...linked, domain: undefined, pushTarget: target });
+    await writePrivateJson(join(stateDir, "config.json"), { ...linked, domain: undefined });
     const second = next();
     await first.handlers.get("session_start")({}, first.ctx);
     assert.equal(starts, 1, first.messages.join("\n"));
     const savedConfig = await readPrivateJson(join(stateDir, "config.json")) as any;
     assert.equal(savedConfig.domain, "feishu", "startup probes and persists the working region when domain is missing");
     assert(!("enabled" in savedConfig));
-    assert.equal(savedConfig.pushTarget?.chatId, "oc_team", "startup preserves the push target inside config.json");
     assert.equal(first.statuses.at(-1), "🐥 Feishu");
     await second.handlers.get("session_start")({ reason: "startup" }, second.ctx);
     assert.equal(starts, 1, "the existing owner keeps the sole listener");
@@ -168,17 +169,14 @@ test("linked projects automatically elect one listener across launches", async (
     const untrusted = next(); untrusted.ctx.isProjectTrusted = () => false;
     await untrusted.handlers.get("session_start")({ reason: "startup" }, untrusted.ctx);
     assert.equal(untrusted.statuses.length, 0, "untrusted session has no Lark status");
-    assert(second.activeTools().includes("lark_push"), "non-owner has a real push tool");
-    assert(first.activeTools().includes("lark_push"));
+    assert(second.activeTools().includes("lark_send"), "non-owner has direct lark_send tool");
+    assert(first.activeTools().includes("lark_send"));
     const push = (h: ReturnType<typeof harness>, text: string) =>
-      h.tools.get("lark_push").execute("call", { text }, undefined, undefined, h.ctx);
+      h.tools.get("lark_send").execute("call", { to: "oc_team", text }, undefined, undefined, h.ctx);
     for (const session of [first, second]) {
-      await assert.rejects(push(session, "界".repeat(21_334)), /too long/);
+      await assert.rejects(push(session, "界".repeat(21_334)), /at most 64000/);
     }
     await assert.rejects(push(untrusted, "not trusted"), /trust the project/i);
-    delete process.env.HERDR_PANE_ID;
-    await assert.rejects(push(second, "lost pane"), /herdr/i);
-    process.env.HERDR_PANE_ID = "w1:p0";
     await push(second, "from non-owner");
     assert.deepEqual(sent, [{ chat: "oc_team", text: "from non-owner" }]);
     const endpoint = await readPrivateJson(join(stateDir, "push-endpoint.json")) as { socket: string; cwd: string; appId: string };
@@ -189,9 +187,8 @@ test("linked projects automatically elect one listener across launches", async (
       socket.on("connect", () => socket.write(JSON.stringify({ token: "wrong", cwd: endpoint.cwd, appId: endpoint.appId, text: "forged" }) + "\n"));
       socket.on("data", (chunk) => { data += chunk; if (data.includes("\n")) { socket.destroy(); resolve(data); } });
     });
-    assert.match(forged, /Unauthorized push request/);
-    assert.equal((await pushViaOwner(stateDir, cwd, "cli_wrong", "wrong app")).ok, false);
-    assert.equal(sent.length, 1, "forged and mismatched requests never send");
+    assert.match(forged, /Unsupported request/);
+    assert.equal(sent.length, 1, "forged requests never send");
     // The limit is on UTF-8 text, not the larger JSON envelope.
     const escaped = JSON.stringify(Array(11_200).fill("a"));
     for (const session of [first, second]) {
@@ -199,9 +196,6 @@ test("linked projects automatically elect one listener across launches", async (
       await push(session, escaped);
       assert.equal(sent.slice(start).map(s => s.text).join(""), escaped);
     }
-    for (let i = sent.length; i < 20; i++) await push(i % 2 ? first : second, `shared ${i}`);
-    await assert.rejects(push(second, "over limit"), /20 messages per minute/);
-    assert.equal(sent.length, 20, "all local sessions share the controller's push limit");
     await second.commands.get("lark").handler("off", second.ctx);
     assert.match(second.messages.at(-1)!, /lark link/);
     assert.equal(stops, 0, "a non-owner cannot stop the owner");
@@ -232,6 +226,7 @@ test("linked projects automatically elect one listener across launches", async (
     assert.equal(starts, 4, "/new also resumes after shutdown");
     await fifth.handlers.get("session_shutdown")({ reason: "quit" }, fifth.ctx);
   } finally {
+    process.env.HOME = prevHome;
     globalThis.fetch = originalFetch;
     for (const h of sessions) await h.handlers.get("session_shutdown")({ reason: "quit" }, h.ctx);
     await rm(cwd, { recursive: true, force: true });
@@ -327,9 +322,11 @@ test("running Pis take over listening when the owner exits", async (t) => {
   t.mock.method(LarkTransport.prototype, "start", async () => { starts++; });
   t.mock.method(LarkTransport.prototype, "stop", async () => {});
   t.mock.method(LarkTransport.prototype, "send", async (_chat: string, text: string) => { sent.push(text); return `m_${sent.length}`; });
+  const prevHome = process.env.HOME;
+  process.env.HOME = cwd;
   try {
     const dir = await prepareState(cwd, ".pi");
-    await writePrivateJson(join(dir, "config.json"), { ...linked, pushTarget: target });
+    await writePrivateJson(join(dir, "config.json"), { ...linked });
     for (const h of [owner, b, c]) await h.handlers.get("session_start")({ reason: "startup" }, h.ctx);
     assert.equal(starts, 1);
     await owner.handlers.get("session_shutdown")({ reason: "quit" }, owner.ctx);
@@ -337,7 +334,7 @@ test("running Pis take over listening when the owner exits", async (t) => {
     assert.equal(starts, 2, "exactly one running Pi takes over");
     await waitForAsync(async () => (await inspectLock(dir)).state === "running" &&
       !!await readPrivateJson(join(dir, "push-endpoint.json")).catch(() => undefined));
-    await b.tools.get("lark_push").execute("call", { text: "after takeover" }, undefined, undefined, b.ctx);
+    await b.tools.get("lark_send").execute("call", { to: "oc_team", text: "after takeover" }, undefined, undefined, b.ctx);
     assert.deepEqual(sent, ["after takeover"]);
     assert(![b, c].some((h) => h.messages.some((m) => /already running or ownership unverified|Controller recovery in progress/.test(m))), "losing the race is silent");
     await Promise.all([b,c].map(h => h.handlers.get("session_shutdown")({}, h.ctx)));
@@ -345,6 +342,7 @@ test("running Pis take over listening when the owner exits", async (t) => {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     assert.equal(starts, 2, "shutdown leaves no polling peers");
   } finally {
+    process.env.HOME = prevHome;
     await Promise.all([owner, b, c].map((h) => h.handlers.get("session_shutdown")({ reason: "quit" }, h.ctx)));
     await rm(cwd, { recursive: true, force: true });
   }
@@ -561,26 +559,26 @@ test("untrusted project commands are rejected and unknown commands show help", a
 
 test("local commands only inspect access and push target; no approval or target changes", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "lark-local-"));
+  const prevHome = process.env.HOME;
+  process.env.HOME = cwd;
   try {
     const h = harness(cwd);
     const command = h.commands.get("lark");
     const run = (args: string) => command.handler(args, h.ctx);
-    assert.deepEqual(command.getArgumentCompletions("").map((item: any) => item.value), ["link", "push", "help"]);
+    assert.deepEqual(command.getArgumentCompletions("").map((item: any) => item.value), ["link", "help"]);
     const dir = await prepareState(cwd, ".pi");
-    const config = { ...linked, allowlist: ["ou_alice"], groups: ["oc_team"], pushTarget: target };
+    const config = { ...linked, allowlist: ["ou_alice"], groups: ["oc_team"] };
     await writePrivateJson(join(dir, "config.json"), config);
     await run("");
     assert.match(h.messages.at(-1)!, /Admin: ou_admin\nAuthorized users: 1 · Groups: 1/);
-    for (const args of ["allow", "allow ou_bob", "deny ou_alice", "push off"]) {
+    for (const args of ["allow", "allow ou_bob", "deny ou_alice", "push"]) {
       await run(args);
       assert.doesNotMatch(h.messages.at(-1)!, /lark (allow|deny)|push \[off\]/);
       assert.deepEqual(await readPrivateJson(join(dir, "config.json")), config);
     }
-    await run("push");
-    assert.match(h.messages.at(-1)!, /group oc_team/);
     assert.deepEqual(h.selections, []);
-    assert.deepEqual(h.activeTools(), ["read", "bash", "lark_push"]);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
+    assert.deepEqual(h.activeTools(), ["read", "bash", "lark_send"]);
+  } finally { process.env.HOME = prevHome; await rm(cwd, { recursive: true, force: true }); }
 });
 
 test("21001 pauses automatic requests until relink; a scopes-only denial does not block the listener", async (t) => {
@@ -764,10 +762,10 @@ test("self-stopped listener releases lock and push endpoint; repair allows resta
     assert.equal((await inspectLock(stateDir)).state, "running");
     assert(await readPrivateJson(join(stateDir, "push-endpoint.json")).then(() => true));
 
-    // Invalid config (missing pushTarget) self-stops and must release lock + endpoint without persistence.
+    // Invalid config (missing allowlist) self-stops and must release lock + endpoint without persistence.
     await writePrivateJson(configPath, {
       version: 2, brand: "feishu", domain: "feishu", appId: "cli_test", appSecret: "secret",
-      adminId: "ou_admin", allowlist: [], commands: {},
+      adminId: "ou_admin", commands: {},
     });
     await waitForAsync(async () => (await inspectLock(stateDir)).state === "none" &&
       !await readPrivateJson(join(stateDir, "push-endpoint.json")).then(() => true).catch(() => false));
@@ -806,7 +804,7 @@ test("App ID change releases old owner and the new app starts automatically", as
     const stateDir = await prepareState(cwd, ".pi");
     const configPath = join(stateDir, "config.json");
     const alpha = { version: 2, brand: "feishu", domain: "feishu", appId: "cli_alpha", appSecret: "secret",
-      adminId: "ou_admin", allowlist: ["ou_alpha"], pushTarget: null, commands: { ping: { argv: ["echo", "fixed"] } } };
+      adminId: "ou_admin", allowlist: ["ou_alpha"], commands: { ping: { argv: ["echo", "fixed"] } } };
     const beta = { ...alpha, appId: "cli_beta", adminId: "ou_beta", allowlist: [] };
     await writePrivateJson(configPath, alpha);
     const h = harness(cwd); h.ctx.ui.confirm = async () => true;

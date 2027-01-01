@@ -9,9 +9,9 @@ import { promisify } from "node:util";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { LarkTransport, type LarkSdk } from "../../../../packages/pi-lark/src/lark.ts";
 import {
-  loadConfig, readConfigSnapshot, saveCredentials, writePrivateJson,
+  loadConfig, readConfigSnapshot, writePrivateJson,
 } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotConfig, BotTransport, ConversationWorker, IncomingMessage, ModelSpec, PushTarget, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
+import type { BotConfig, BotTransport, ConversationWorker, IncomingMessage, ModelSpec, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
 
 const FIXTURE = resolve(import.meta.dirname, "fixtures/test-command.mjs");
 const SECRET = "SYNTHETIC_REVIEW_SECRET_NOT_REAL";
@@ -60,7 +60,7 @@ function makeConfig(overrides: Partial<BotConfig> = {}): BotConfig {
   const appId = overrides.appId ?? "cli_review";
   return {
     version: 2, locale: "en", brand: "feishu", domain: "feishu", appId, appSecret: SECRET,
-    adminId: "ou_admin", allowlist: ["ou_alice"], pushTarget: null, commands: {},
+    adminId: "ou_admin", allowlist: ["ou_alice"], commands: {},
     ...overrides,
   };
 }
@@ -106,7 +106,8 @@ test("P0-1: command failures expose only fixed categories, never stream contents
   const transport = new FakeTransport(), workers = new FakeWorkers();
   const bot = new BotController({
     config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir, transport, workers,
-    projectDir: env.project, commandTimeoutMs: 120, commandMaxOutputBytes: 128,
+    // Allow for Node startup under load. The timeout fixture sleeps for 10 s.
+    projectDir: env.project, commandTimeoutMs: 1000, commandMaxOutputBytes: 128,
   });
   try {
     await bot.start();
@@ -343,37 +344,6 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
   } finally { await revokedBot.stop(); await rm(revokedEnv.root, { recursive: true, force: true }); }
 });
 
-test("supplement: hot-loaded pushTarget checks appId, and same-App-ID relink preserves state", async () => {
-  const env = await setupProject();
-  const initial = await loadConfig(env.stateDir) as BotConfig;
-  initial.commands = { ping: { argv: commandArgv(env.log, "echo", "fixed") } };
-  const foreign: PushTarget = { version: 1, appId: "cli_other", chatId: "oc_foreign", chatType: "group", setBy: "ou_alice", setAt: "" };
-  const valid: PushTarget = { version: 1, appId: "cli_review", chatId: "oc_valid", chatType: "group", setBy: "ou_alice", setAt: "" };
-  await writePrivateJson(env.configPath, { ...initial, pushTarget: foreign });
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir,
-    transport: new FakeTransport(), workers: new FakeWorkers(), projectDir: env.project });
-  try {
-    await bot.start();
-    assert.equal(bot.status.pushTarget, undefined, "foreign target is ignored at startup");
-    await writePrivateJson(env.configPath, { ...initial, pushTarget: valid });
-    await waitFor(() => bot.status.pushTarget?.chatId === "oc_valid");
-    await writePrivateJson(env.configPath, { ...initial, pushTarget: foreign });
-    await waitFor(() => bot.status.pushTarget === undefined);
-  } finally { await bot.stop(); await rm(env.root, { recursive: true, force: true }); }
-
-  const relinkEnv = await setupProject();
-  const before = await loadConfig(relinkEnv.stateDir) as BotConfig;
-  const beforeRelink = { ...before, allowlist: ["ou_alice"], pushTarget: valid, commands: { lint: { argv: ["bun", "run", "lint"] } } };
-  await writePrivateJson(relinkEnv.configPath, beforeRelink);
-  const relinked = await saveCredentials(relinkEnv.stateDir, { brand: "feishu", appId: "cli_review", appSecret: "new-secret-value" });
-  assert.deepEqual(relinked.allowlist, ["ou_alice"]);
-  assert.deepEqual(relinked.pushTarget, valid);
-  assert.deepEqual(relinked.commands, { lint: { argv: ["bun", "run", "lint"] } });
-  assert.equal(relinked.appSecret, "new-secret-value");
-  await rm(relinkEnv.root, { recursive: true, force: true });
-});
-
-
 test("redaction covers Bearer, Basic, JSON/query token fields and API keys in successful output", async () => {
   const env = await setupProject();
   const config = await loadConfig(env.stateDir) as BotConfig;
@@ -407,7 +377,6 @@ test("direct config edits are authoritative; only explicit relink resets app-own
   const edited = {
     version: 2, brand: "feishu", domain: "feishu", appId: "cli_new", appSecret: "NEW-SECRET",
     adminId: "ou_admin", allowlist: ["ou_alice"],
-    pushTarget: { version: 1, appId: "cli_new", chatId: "oc_old", chatType: "group", setBy: "", setAt: "" },
     commands: { ping: { argv: ["echo", "fixed"] } },
   };
   await writePrivateJson(env.configPath, edited);
@@ -444,7 +413,7 @@ test("startup snapshot applies the same config version even if the file changes 
   } finally { await bot.stop(); await rm(env.root, { recursive: true, force: true }); }
 });
 
-test("multi-process stale config lock recovery never loses concurrent updates", { timeout: 60_000 }, async () => {
+test("multi-process updates after a config writer crash never lose concurrent changes", { timeout: 60_000 }, async () => {
   const pexec = promisify(execFile);
   const env = await setupProject();
   const tsx = import.meta.resolve("tsx");
@@ -452,10 +421,16 @@ test("multi-process stale config lock recovery never loses concurrent updates", 
   await writeFile(script, `import { updateConfig } from ${JSON.stringify(resolve(import.meta.dirname, "../../../../packages/pi-lark/src/storage.ts"))};\n` +
     `const [stateDir, id] = process.argv.slice(2);\n` +
     `for (let i = 0; i < 10; i++) await updateConfig(stateDir, (c) => { c.commands[\`cmd_\${id}_\${i}\`] = { argv: ["echo", String(i)] }; });\n`);
-  const stale = join(env.stateDir, ".config.lock");
-  await mkdir(stale, { recursive: true, mode: 0o700 });
-  const old = new Date(Date.now() - 60_000);
-  await utimes(stale, old, old);
+  // Kill the writer inside the real read-modify-write operation, before commit.
+  const original = await readFile(env.configPath, "utf8");
+  const crash = `import { updateConfig } from ${JSON.stringify(resolve(import.meta.dirname, "../../../../packages/pi-lark/src/storage.ts"))};
+    await updateConfig(process.argv[1], draft => {
+      draft.allowlist.push("ou_uncommitted");
+      process.kill(process.pid, "SIGKILL");
+    });`;
+  await assert.rejects(pexec(process.execPath, ["--import", tsx, "--input-type=module", "-e", crash, env.stateDir]),
+    { signal: "SIGKILL" });
+  assert.equal(await readFile(env.configPath, "utf8"), original);
   const count = 6;
   await Promise.all(Array.from({ length: count }, (_, i) =>
     pexec(process.execPath, ["--import", tsx, script, env.stateDir, String(i)], { timeout: 30_000 })));

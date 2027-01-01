@@ -173,11 +173,11 @@ class PeerTerminal(unittest.TestCase):
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("main",)])
         self.assert_no_message_table()
         self.assertEqual(len(self.requests), 6)
-        probe_req = next(r for r in self.requests if "(unnamed) #" in str(r["messages"][-1]))
+        probe_req = next(r for r in self.requests if "[peer] #" in str(r["messages"][-1]))
         status_req = next(r for r in self.requests if r["messages"][-1].get("tool_call_id") == "call-status")
         self.assertIn("receiver-context", str(probe_req))
         self.assertNotIn("asker-context", str(probe_req))
-        self.assertRegex(str(probe_req), r"\(unnamed\) #[0-9a-f]{8}")
+        self.assertRegex(str(probe_req), r"\[peer\] #[0-9a-f]{8}")
         self.assertIn("running-42", str(status_req["messages"][-1]))
 
     def test_replay_uses_recorded_recipient_without_resending(self):
@@ -185,15 +185,23 @@ class PeerTerminal(unittest.TestCase):
         b = Terminal(self, "service", "--peer-name", "main")
         os.write(b.master, b"draft")
         b.wait("draft")
+        listing = a.submit("/peer", "#")
         a.send(self, "main", "recorded-message")
         b.wait("received-recorded-message")
+        delivery = next(r["messages"][-1]["content"][0]["text"] for r in self.requests
+                        if r["messages"][-1]["role"] == "user" and "recorded-message" in str(r["messages"][-1]) and "[peer]" in str(r["messages"][-1]))
+        heading = delivery.splitlines()[0]
+        self.assertRegex(heading, r"^\[peer\] #[0-9a-f]{8} → main$")
+        self.assertIn(heading.removeprefix("[peer] ").split(" → ")[0] + " *", listing)
+        a.submit("/peer name Alice", "😎 Alice")
         a.stop()
         b.stop()
         before = len(self.requests)
         resumed = Terminal(self, "origin", "--session", a.path)
         screen = resumed.ready
-        if "[peer] Sent to main" not in screen:
-            screen += resumed.wait("[peer] Sent to main")
+        if heading not in screen:
+            screen += resumed.wait(heading)
+        self.assertNotIn("[peer] Sent to", screen)
         self.assertIn("recorded-message", screen)
         self.assertNotIn("delivered · thread", screen)
         self.assertEqual(len(self.requests), before)
@@ -270,7 +278,7 @@ class PeerTerminal(unittest.TestCase):
         a, b = Terminal(self, "one"), Terminal(self, "two")
         b.start("Bob")
         b.stop()
-        a.submit("/peer", "No online peers")
+        self.assertRegex(a.submit("/peer", "#"), r"#[a-f0-9]{8} \*")
         _, error = self.call(a, "offline", op="send", name="Bob", text="not sent")
         self.assertIn("offline", error)
         self.assert_no_message_table()
@@ -299,7 +307,7 @@ class PeerTerminal(unittest.TestCase):
         os.write(first.master, b"/quit\r")
         self.assertEqual(first.pi.wait(timeout=5), 0)
 
-        second.submit("/peer", "No online peers")
+        self.assertRegex(second.submit("/peer", "#"), r"#[a-f0-9]{8} \*")
         second.submit("/peer name Alice", "😎 Alice")
         original = Terminal(self, "one", "--session", first.path)
         self.assertEqual(original.path, first.path)
@@ -307,13 +315,13 @@ class PeerTerminal(unittest.TestCase):
         self.assertNotIn("Alice#", listing)
         self.assertNotIn("Alice #", listing)
         self.assertRegex(original.ready + listing, r"(?i)Alice[^\n]*(?:unnamed|anonymous)")
-        self.assertNotIn("(you)", listing)
-        second.submit("/peer", "(you)")
+        self.assertNotIn("Alice *", listing)
+        second.submit("/peer", "Alice *")
         original.stop()
 
         second.submit("/peer leave", "released")
         original = Terminal(self, "one", "--session", first.path)
-        original.submit("/peer", "(you)")
+        original.submit("/peer", "Alice *")
         self.assertEqual(len(self.requests), 3)
 
     def test_peer_name_on_explicit_resume_and_invalid_alias(self):
@@ -323,7 +331,7 @@ class PeerTerminal(unittest.TestCase):
         invalid = Terminal(self, "work", "--session", original.path, "--peer-name", "bad name")
         if "Use 1–32" not in invalid.ready:
             invalid.wait("Use 1–32")
-        invalid.submit("/peer", "No online peers")
+        self.assertRegex(invalid.submit("/peer", "#"), r"#[a-f0-9]{8} \*")
         invalid.stop()
         renamed = Terminal(self, "work", "--session", original.path, "--peer-name", "Changed")
         if "😎 Changed" not in renamed.ready:
@@ -444,6 +452,16 @@ else:
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("小蓝",)])
         self.call(a, "rename", op="name", name="Blue")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Blue",)])
+        a.submit("/peer leave", "released")
+        _, listing = self.call(a, "check", op="list")
+        self.assertRegex(listing, r"#[a-f0-9]{8} \*")
+        self.assertNotIn("Blue", listing)
+        a.submit("Unrelated question", "fixture-response")
+        for req in self.requests:
+            system = "\n".join(m["content"] for m in req["messages"] if m["role"] == "system")
+            self.assertNotIn("Your current Peer name:", system)
+            self.assertNotIn("小蓝", system)
+            self.assertNotIn("Blue *", system)
 
     def call(self, terminal, key, **request):
         self.calls[key] = request

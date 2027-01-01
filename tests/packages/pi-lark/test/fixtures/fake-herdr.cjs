@@ -15,13 +15,13 @@ if (process.argv[2] === "--child") {
     send({ type: "hello", runId: config.env.PI_LARK_RUN_ID, token: config.env.PI_LARK_TOKEN });
     setTimeout(() => send({ type: "ready" }), Number(config.env.TEST_READY_DELAY || 0));
   });
-  let buffer = "";
+  let buffer = "", backgroundId;
   socket.on("data", (chunk) => {
     buffer += chunk;
     let end;
     while ((end = buffer.indexOf("\n")) >= 0) {
       const message = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
-      if (message.type === "idle") { send({ type: "accepted", id: message.id, idle: true }); continue; }
+      if (message.type === "readyForInput") { send({ type: "accepted", id: message.id, ready: true }); continue; }
       if (message.type === "abort") { send({ type: "accepted", id: message.id }); continue; }
       if (message.type === "response") { socket.emit("response:" + message.id, message); continue; }
       if (message.type !== "prompt") continue;
@@ -75,28 +75,15 @@ if (process.argv[2] === "--child") {
         send({ type: "done", text: "workspace test" });
         continue;
       }
-      if (["DEFER", "RESUME", "RETURN"].includes(message.text)) {
-        const token = "a".repeat(32);
-        if (message.text === "DEFER") {
-          send({ type: "defer", id: token, deliveryId: message.id });
-          send({ type: "release", id: message.id });
-          send({ type: "defer", id: "b".repeat(32), deliveryId: message.id });
-        } else {
-          for (const [id, key] of [["forged", "b".repeat(32)], ["once", token], ["replay", token]]) {
-            send({ type: "request", id, action: "resume", token: key, deliveryId: message.id, chatId: "fake", text: message.text === "RETURN" ? "result" : undefined });
-          }
-        }
-        send({ type: "done", text: message.text });
-        continue;
-      }
-      if (message.text === "REPLY") {
-        const req = { type: "request", action: "reply", senderId: "forged", chatId: "wrong" };
-        send({ ...req, id: "dual", deliveryId: message.id, text: "not during auto" });
-        send({ ...req, id: "file", deliveryId: message.id, path: "f" });
-        send({ type: "release", id: message.id });
-        send({ ...req, id: "stale", deliveryId: message.id, path: "stale" });
-        send({ ...req, id: "later", text: "done", path: "p" });
-        send({ type: "done", text: message.text });
+      if (["REPORT", "ORDINARY", "FIRE"].includes(message.text)) {
+        if (message.text === "REPORT") backgroundId = message.id;
+        send({ type: "release", id: message.id, background: message.text === "REPORT" });
+        if (message.text === "FIRE") {
+          const id = "report-" + message.id;
+          socket.once("response:" + id, result => send({ type: "done", text: String(result.ok) }));
+          send({ type: "request", id, action: "send", senderId: "forged", deliveryId: backgroundId,
+            to: "oc_elsewhere", text: "report" });
+        } else send({ type: "done", text: message.text });
         continue;
       }
       if (message.text === "NO_OUTPUT") continue;

@@ -20,7 +20,7 @@ async function fixture(t: TestContext, replies: unknown[] = []) {
   const stateDir = await mkdtemp(join(tmpdir(), "lark-workspace-"));
   const config: BotConfig = {
     version: 2, locale: "en", brand: "feishu", appId: "cli_test", appSecret: "private_secret",
-    adminId: "ou_admin", allowlist: ["ou_a", "ou_b"], groups: [], commands: {}, pushTarget: null,
+    adminId: "ou_admin", allowlist: ["ou_a", "ou_b"], groups: [], commands: {},
   };
   const save = () => writePrivateJson(join(stateDir, "config.json"), config);
   await save();
@@ -140,11 +140,6 @@ test("entry checks use normal access without prompting and respect cancellation"
   assert.equal((await run("group:oc_group", admin, "oc_group")).ok, false);
   assert.equal((await run(admin, admin, "switched")).ok, false);
   assert.equal((await run(admin, admin, chat)).ok, true);
-  const deliver = (chatId: string) => controller.handleWorkerRequest(admin,
-    { action: "entry", senderId: admin, chatId, replyText: "delayed result" });
-  assert.equal((await deliver("wrong")).ok, false);
-  assert.equal((await deliver(chat)).ok, true);
-  assert.deepEqual(sent.filter(m => m.text === "delayed result"), [{ chat, text: "delayed result" }]);
   assert.equal((await run(admin, admin, chat, AbortSignal.abort())).ok, false);
   assert.equal((await run(admin, admin, chat)).ok, true);
   assert.equal(cards.length, 0);
@@ -155,8 +150,8 @@ test("entry grants are scoped to the actual speaker, independent of group grants
   const chatId = "oc_group", key = "group:" + chatId;
   const input = (id: string, userId: string, mentionedBot = true) =>
     controller.receive({ id, userId, chatId, chatType: "group", mentionedBot, text: "contact neo" });
-  const run = (senderId: string, options: { replyText?: string } = {}) =>
-    controller.handleWorkerRequest(key, { action: "entry", senderId, chatId, ...options });
+  const run = (senderId: string) =>
+    controller.handleWorkerRequest(key, { action: "entry", senderId, chatId });
   const member = "ou_member";
   await input("denied", member);
   await controller.drain();
@@ -171,15 +166,13 @@ test("entry grants are scoped to the actual speaker, independent of group grants
   assert.equal((await run(member)).ok, true);
   assert.equal((await controller.handleWorkerRequest(key, { action: "manage", senderId: member, chatId, operation: "set-here" })).ok, false);
   assert.equal(cards.length, 0);
-  assert.equal((await run(member, { replyText: "first" })).ok, true);
   config.groups = []; await save();
   assert.equal((await run(member)).ok, false);
-  assert.equal((await run(member, { replyText: "revoked" })).ok, false);
-  assert.equal((await run("ou_a", { replyText: "second" })).ok, true);
+  assert.equal((await run("ou_a")).ok, true);
   config.allowlist = ["ou_b"]; await save();
   assert.equal((await run("ou_a")).ok, false);
   assert.equal((await controller.handleWorkerRequest("ou_a", { action: "entry", senderId: "ou_a", chatId: "dm-ou_a" })).ok, false);
-  assert.deepEqual(sent.map(m => [m.chat, m.text]), [[chatId, "first"], [chatId, "second"]]);
+  assert.deepEqual(sent, []);
 });
 
 test("workspace: bot only in groups, isolated native CLI, no inherited login or CLI management", async t => {
@@ -286,22 +279,75 @@ for (const reason of ["timeout", "stop", "new", "revoke", "disconnect", "shutdow
   });
 }
 
-test("workspace: default agenda uses the DM user's read-only grant, never an empty bot calendar", async t => {
+test("workspace: default/primary agenda requires explicit userScopes in an authorized DM without implicit auth, cached reuse, or bot fallback", async t => {
   const f = await fixture(t, [device, { ...token, scope: "auth:user.id:read " + scope }, account("ou_a")]);
   const agenda = { args: ["calendar", "+agenda"] };
-  assert.match((await f.run("group:oc_group", "ou_a", agenda)).text, /DM/);
-  assert.equal((await f.run("ou_a", "ou_a", { args: [...agenda.args, "--help"] })).ok, true);
-  const shared = await f.run("group:oc_group", "ou_a", { args: [...agenda.args, "--calendar-id", "shared"] });
-  assert.equal(JSON.parse(shared.text).identity, "bot");
+  // Group and DM calls omitting userScopes are rejected with an actionable request and never initiate OAuth or fall back to bot.
+  for (const [key, options] of [
+    ["group:oc_group", []],
+    ["group:oc_group", ["--calendar-id", "primary"]],
+    ["ou_a", []],
+    ["ou_a", ["--calendar-id=primary"]],
+    ["ou_a", ["--calendar-id", "primary"]],
+    ["ou_a", ["--calendar-id", ""]],
+  ] as const) {
+    const res = await f.run(key, "ou_a", { args: [...agenda.args, ...options] });
+    assert.equal(res.ok, false);
+    assert.match(res.text, /DM/);
+    assert.match(res.text, /userScopes/);
+  }
   assert.equal(f.calls.length, 0);
+  assert.equal(f.sent.length, 0);
+  assert.deepEqual(await f.invocations(), []);
+
+  // Help and shared calendars keep working without userScopes.
+  for (const helpFlag of ["--help", "-h"]) {
+    assert.equal((await f.run("ou_a", "ou_a", { args: [...agenda.args, helpFlag] })).ok, true);
+    assert.equal((await f.run("group:oc_group", "ou_a", { args: [...agenda.args, helpFlag] })).ok, true);
+  }
+  for (const [key, options] of [
+    ["group:oc_group", ["--calendar-id", "shared"]],
+    ["ou_a", ["--calendar-id=shared"]],
+  ] as const) {
+    const shared = await f.run(key, "ou_a", { args: [...agenda.args, ...options] });
+    assert.equal(shared.ok, true, shared.text);
+    assert.equal(JSON.parse(shared.text).identity, "bot");
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.sent.length, 0);
+
+  // Explicit userScopes in an authorized DM authorize once and reuse the cached grant only when scopes are passed explicitly.
   for (const options of [[], ["--calendar-id=primary"], ["--calendar-id", "primary"]]) {
-    const result = await f.run("ou_a", "ou_a", {args: [...agenda.args, ...options]});
+    const result = await f.run("ou_a", "ou_a", { args: [...agenda.args, ...options], userScopes: [scope] });
     assert.equal(result.ok, true, result.text);
     assert.equal(JSON.parse(result.text).identity, "user");
   }
   assert.equal(f.sent.length, 1);
+  assert.equal(f.calls.length, 3);
   assert.equal((f.calls[0].init.body as URLSearchParams).get("scope"), scope);
-  assert.match((await f.run("ou_a", "ou_a", {args: [...agenda.args, "--as", "user"]})).text, /userScopes/);
+
+  // Even with a valid cached personal grant, omitting userScopes still refuses without reusing the grant, starting OAuth, or running as bot.
+  const callsBefore = (await f.invocations()).length;
+  for (const options of [[], ["--calendar-id=primary"], ["--calendar-id", "primary"]]) {
+    const omitted = await f.run("ou_a", "ou_a", { args: [...agenda.args, ...options] });
+    assert.equal(omitted.ok, false);
+    assert.match(omitted.text, /DM/);
+    assert.match(omitted.text, /userScopes/);
+  }
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.calls.length, 3);
+  assert.equal((await f.invocations()).length, callsBefore);
+
+  // Group restrictions, --as rejection, and access revocation remain enforced.
+  assert.match((await f.run("group:oc_group", "ou_a", { args: agenda.args, userScopes: [scope] })).text, /DM/);
+  assert.match((await f.run("ou_a", "ou_a", { args: [...agenda.args, "--as", "user"] })).text, /userScopes/);
+  f.config.allowlist = [];
+  await f.save();
+  const revoked = await f.run("ou_a", "ou_a", agenda);
+  assert.equal(revoked.ok, false);
+  assert.match(revoked.text, /permissions|Interrupted/i);
+  assert.doesNotMatch(revoked.text, /userScopes/);
+  assert.equal((await f.invocations()).length, callsBefore);
 });
 
 test("workspace: verified grants survive A→B→A, but server extras do not authorize another task silently", async t => {

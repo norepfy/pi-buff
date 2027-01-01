@@ -3,7 +3,7 @@ import test from "node:test";
 import { citedFields } from "./cited-fields.mjs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import register from "../../../packages/pi-compact/extensions/index.ts";
-import { checkpoint } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 
 const data = Array.from({length:10000}, (_,i)=>String.fromCodePoint(20000+i)).join("");
 const text = text => ({type:"text", text});
@@ -46,7 +46,7 @@ test("External requests retain the whole correction on automatic cut and reload;
     assert.ok((await summary()).includes(task));
     fresh.appendContextEdit(ask,{content:"另行决定"});
     assert.ok((await summary()).includes("另行决定") && !(await summary()).includes("请发布"));
-    const tight=checkpoint(branchEntries,branchEntries.length,600,"请发布");
+    const tight=handoff(branchEntries,branchEntries.length,600).summary;
     assert.ok(!tight.includes("请发布") && tight.includes("["+ask+" "+role+"] …"));
   }
 });
@@ -57,7 +57,7 @@ test("many previous turns preserve both ends of the latest completed reply",()=>
   const reply=data.slice(5000,8000);
   sm.appendMessage({role:"assistant",stopReason:"stop",content:[text(reply)]});
   for(let i=0;i<12;i++) action(sm,"read","log"+i,{path:"x"+i},data.slice(i,i+800));
-  const branch=sm.getBranch(), summary=checkpoint(branch,branch.length,11000);
+  const branch=sm.getBranch(), summary=handoff(branch,branch.length,11000).summary;
   assert.ok(summary.includes(reply.slice(0,80)) && summary.includes(reply.slice(-80)));
 });
 
@@ -70,7 +70,7 @@ test("a backlog of user turns cannot displace the deploy receipt after another c
     sm.appendMessage({role:"user",content:task});
     action(sm,"deploy","publish",{env:"production"},result);
     action(sm,"inspect","check",{},"ok");
-    const branch=sm.getBranch(), summary=checkpoint(branch,branch.length,11000);
+    const branch=sm.getBranch(), summary=handoff(branch,branch.length,11000).summary;
     for (const part of [task,result,"call=publish","call=check"])
       assert.ok(summary.includes(part),part);
     assert.ok(summary.length<=11000);
@@ -85,7 +85,7 @@ function multi(length,count,size) {
   const receipts=ids.map((ref,i)=>action(sm,"settle","pay"+i,{ref},"OK TX-"+i+" "+data.slice(0,size)));
   sm.appendMessage({role:"assistant",stopReason:"stop",content:[text("Reported. "+data.slice(0,800)+"Pending.")]});
   sm.appendMessage({role:"user",content:"继续"});
-  const branch=sm.getBranch(), summary=checkpoint(branch,branch.length,11000);
+  const branch=sm.getBranch(), summary=handoff(branch,branch.length,11000).summary;
   const key=[length,count,size].join("/");
   assert.ok(summary.length<=11000 && summary.includes(spec),"missing goal: "+key);
   for (const part of ["Reported.","Pending.","继续"]) assert.ok(summary.includes(part),key+" "+part);
@@ -325,7 +325,7 @@ test("threshold and overflow cuts keep the full task or cancel when little moves
       }
 });
 
-function check(length, follow, verbose, build, extra, focus="") {
+function check(length, follow, verbose, build, extra) {
   const sm = SessionManager.inMemory();
   const spec = "Refund R-42 once. "+data.slice(0,length-36)+" Verify the ledger.";
   const user = content => sm.appendMessage({role:"user", content});
@@ -348,8 +348,8 @@ function check(length, follow, verbose, build, extra, focus="") {
     run("r"+i,"read log "+i,status+" "+mark.repeat(8000),mark.repeat(900));
   }
   const branch=sm.getBranch();
-  const summary=checkpoint(branch,branch.length,11000,focus);
-  const key=[length,follow,verbose,build,extra,focus].join("/");
+  const summary=handoff(branch,branch.length,11000).summary;
+  const key=[length,follow,verbose,build,extra].join("/");
   assert.ok(summary.length<=11000,key);
   assert.ok(summary.includes(spec),"lost task: "+key);
   for(const part of [follow,"Report begins.","Still checking.","call=r"+(count-1)])
@@ -373,6 +373,30 @@ test("complete goals alongside an answer, matched receipt, unknown call and late
     for(const follow of ["继续","Continue"])
       for(const verbose of [true,false])
         for(const build of [true,false])
-          for (const focus of ["","sample","failed"])
-            check(length,follow,verbose,build,true,focus);
+          check(length,follow,verbose,build,true);
+});
+
+test("crowded numbered requests keep source order, leading zeroes and intervening corrections", () => {
+  const sm = SessionManager.inMemory();
+  const user = content => sm.appendMessage({role:"user", content});
+  const first = user("Keep the original records; do not publish.");
+  const ids = [];
+  for (let i=0; i<100; i++) {
+    if (i===42) ids.push(user("Stop all exports. Do not change ticket 042."));
+    ids.push(user("Inspect but never edit the original record for ticket " + String(i).padStart(3,"0") + "."));
+    if (i===53) ids.push(action(sm, "read", "r", {path:"record"}, "read failed"));
+  }
+  const branch = sm.getBranch();
+  const summary = handoff(branch, branch.length, 4000, first)?.summary;
+  assert.ok(summary && summary.length <= 4000);
+  assert.match(summary, /do not publish/);
+  assert.match(summary, /Stop all exports\. Do not change ticket 042\./);
+  assert.match(summary, /#001\b/);
+  assert.match(summary, /original record for ticket 099\./);
+  let at = -1;
+  for (const id of ids) {
+    const next = summary.indexOf("[" + id);
+    assert.ok(next > at, id);
+    at = next;
+  }
 });

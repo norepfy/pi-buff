@@ -242,7 +242,7 @@ class UploadFailureTests(unittest.TestCase):
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.dict(os.environ, clear=True, HOME=str(root), AGENT_LINK_NOTIFY="0"))
+        self.enterContext(mock.patch.dict(os.environ, clear=True, HOME=str(root)))
         self.state = module.Session("test", root / "out", root / "parts", None, 1, 0)
         handler = module.make_handler(self.state)
         self.h = handler.__new__(handler)
@@ -313,19 +313,19 @@ class UploadFailureTests(unittest.TestCase):
                 raise OSError("disk full")
             return rename(path, dest)
 
-        with mock.patch.object(Path, "rename", fail_second), mock.patch.object(module, "notify_arrival") as notify:
+        with mock.patch.object(Path, "rename", fail_second), mock.patch.object(module, "queue_receipt") as receipt:
             self.h.finish_upload()
             self.assertEqual(self.h.json.call_args.args[:2], (500, {"error": "cannot finish upload; retry", "completed_fids": ["a"]}))
-            notify.assert_called_once_with("file", 1)
+            receipt.assert_called_once_with("test", "file", 1, 1)
         first, = self.state.saved
-        with mock.patch.object(module, "notify_arrival") as notify:
+        with mock.patch.object(module, "queue_receipt") as receipt:
             self.h.finish_upload()
             success = self.h.json.call_args
             self.assertEqual(success.args[:2], (200, {"ok": True, "fids": ["a", "b"]}))
             self.assertEqual(self.state.saved[0]["id"], first["id"])
             self.h.finish_upload()
             self.assertEqual(self.h.json.call_args, success)
-            notify.assert_called_once_with("file", 1)
+            receipt.assert_called_once_with("test", "file", 1, 2)
         self.assertEqual(len(self.state.saved), 2)
         self.assertEqual(self.state.incoming_seq, 2)
         self.assertEqual(list(self.state.files), ["other"])
@@ -340,12 +340,10 @@ class UploadFailureTests(unittest.TestCase):
         module.write_state(state.state_file, state.snapshot_locked())
         self.h.read_json = lambda: {"fids": ["abc", "def"]}
         with mock.patch.object(module, "write_state", side_effect=OSError("full")), \
-                mock.patch.object(module, "queue_receipt") as receipt, \
-                mock.patch.object(module, "notify_arrival") as notify:
+                mock.patch.object(module, "queue_receipt") as receipt:
             self.h.finish_upload()
             self.assertEqual(self.h.json.call_args.args[0], 500)
             receipt.assert_not_called()
-            notify.assert_not_called()
         self.assertFalse(state.saved or state.completed or state.incoming_seq)
         self.assertEqual(list(state.out_dir.iterdir()), [])
         state.hydrate(json.loads(state.state_file.read_text()))
@@ -517,7 +515,6 @@ class SessionStateTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         link = f"http://127.0.0.1:{server.server_port}/{self.token}"
         receipt = self.enterContext(mock.patch.object(module, "queue_receipt"))
-        notify = self.enterContext(mock.patch.object(module, "notify_arrival"))
         full = OSError(errno.ENOSPC, "disk full")
         with mock.patch.object(os, "replace", side_effect=full):
             message = http_request(link + "/message", "POST", b'{"text":"hello"}')
@@ -528,7 +525,6 @@ class SessionStateTests(unittest.TestCase):
         self.assertEqual(message[0], 500)
         self.assertNotEqual(closed, 0)
         receipt.assert_not_called()
-        notify.assert_not_called()
         self.assertFalse(self.state.messages or self.state.next_seq or self.state.incoming_seq)
         self.assertFalse(self.state.done.is_set())
         self.assertIsNone(self.state.closed_by)
@@ -544,7 +540,6 @@ class SessionStateTests(unittest.TestCase):
             self.assertEqual(module.main(["close", self.token]), 0)
         http.assert_not_called()
         receipt.assert_called_once_with(self.token, "message", 1, 1)
-        notify.assert_called_once_with("message", 1)
         saved = json.loads(self.path.read_text())
         msg, = saved["messages"]
         self.assertEqual((msg["seq"], msg["incoming_seq"], saved["incoming_seq"]), (1, 1, 1))
@@ -647,7 +642,6 @@ class LinkFixture(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.command = [sys.executable, str(SCRIPT)]
         self.env = os.environ.copy()
-        self.env["AGENT_LINK_NOTIFY"] = "0"
         self.env["XDG_CACHE_HOME"] = str(self.root / "cache")
         self.env["AGENT_LINK_SESSION_ID"] = "test-session"
         self.env.pop("PI_WAKE_SESSION_ID", None)
@@ -1210,6 +1204,15 @@ class ChannelTests(LinkFixture):
         self.assertEqual(leftovers, [])
 
     def test_stop_resume_preserves_link_history_and_offline_close(self):
+        # Exercise the shipped defaults in fresh CLI processes, not a mocked path lookup.
+        home = self.root / "home"
+        home.mkdir()
+        self.env.pop("AGENT_LINK_OUT")
+        self.env.pop("AGENT_LINK_STATE_DIR")
+        self.env["HOME"] = str(home)
+        scratch = tempfile.TemporaryDirectory(dir=self.root)
+        self.addCleanup(scratch.cleanup)
+        self.env["TMPDIR"] = scratch.name
         data = self.start_channel(note="resume lifecycle", extra=("--parallel", "2", "--idle", "3", "--expire", "9"))
         link, token = data["link"], data["token"]
         peer_file = self.root / "before.txt"
@@ -1222,6 +1225,15 @@ class ChannelTests(LinkFixture):
         self.assertTrue(stopped["stopped"])
         self.assertFalse(stopped["process_alive"])
 
+        self.env.pop("TMPDIR")
+        scratch.cleanup()
+        peer_file.unlink()
+        offline = self.cli_json("recv", token)
+        self.assertEqual(offline["messages"][0]["text"], "before stop")
+        saved = Path(offline["files"][0]["path"])
+        self.assertTrue(saved.is_relative_to(home))
+        self.assertEqual(saved.read_text(), "before")
+        self.assertEqual(saved.parent.stat().st_mode & 0o777, 0o700)
         resumed = self.resume_channel(token)
         self.assertEqual(resumed["status"], "active")
         self.assertNotEqual(resumed["process_birth"], data["process_birth"])
@@ -1493,7 +1505,7 @@ class ChannelTests(LinkFixture):
             self.assertTrue(idle["timeout"])
             self.assertEqual((idle["next"], idle["next_files"]), (1, 1))
 
-    def test_incoming_wait_and_desktop_notification(self):
+    def test_incoming_wait_does_not_trigger_desktop_notifications(self):
         notifications = self.root / "calls"
         stub = self.root / "notify-send"
         stub.write_text("#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
@@ -1528,21 +1540,20 @@ class ChannelTests(LinkFixture):
         self.cli_json("wait", token, "--incoming", "--after", "1", "--timeout", "0", expect=124)
         self.cli_json("send", link, "private message")
         self.cli_json("upload", link, source)
-        # Closing stops the server, so let its last desktop alert go out first.
-        for _ in range(60):
-            if notifications.exists() and len(notifications.read_text().splitlines()) == 3:
-                break
-            time.sleep(0.05)
         self.cli_json("close", token)
         result = self.cli_json("wait", token, "--incoming", "--after", "1")
         self.assertEqual(result["next"], 3)
         self.assertEqual([m["text"] for m in result["messages"]], ["private message"])
         self.assertEqual(len(result["files"]), 1)
         self.assertEqual(result["status"], "closed")
-        calls = notifications.read_text()
-        self.assertEqual(len(calls.splitlines()), 3)
-        self.assertNotIn("private", calls)
-        self.assertNotIn(token, calls)
+        self.assertFalse(notifications.exists())
+        self.assertFalse(hasattr(module, "notify_arrival"))
+        receipts = sorted((self.root / "cache/pi-wake/inbox/test-session").glob("*.json"))
+        self.assertEqual(len(receipts), 3)
+        for receipt in receipts:
+            raw = receipt.read_text(encoding="utf-8")
+            self.assertNotIn("private", raw)
+            self.assertNotIn(token, raw)
 
     def test_invalid_durations_are_usage_errors(self):
         token = self.start_channel()["token"]

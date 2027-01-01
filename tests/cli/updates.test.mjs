@@ -71,18 +71,20 @@ echo "Pi result"
     return result;
   }
   function keys(args, prompt, input) {
+    const steps = Array.isArray(prompt) ? prompt : [[prompt, input]];
     // Exercise Clack's real key handling with pipes in place of a terminal.
     const tty = "process.stdin.isTTY = process.stdout.isTTY = true; process.stdin.setRawMode = () => {}; process.stdout.columns = 100;";
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(tty),
         join(kit, "cli/pibuff.mjs"), ...args], { cwd, env, timeout: 5000 });
-      let output = "", sent = false;
+      let output = "", step = 0;
       child.stdin.on("error", reject);
       child.stdout.on("data", chunk => {
         output += chunk;
-        if (!sent && output.includes(prompt)) {
-          sent = true;
-          child.stdin.end(input);
+        if (step < steps.length && output.includes(steps[step][0])) {
+          const [, text] = steps[step++];
+          if (step === steps.length) child.stdin.end(text);
+          else child.stdin.write(text);
         }
       });
       child.stderr.on("data", chunk => { output += chunk; });
@@ -90,7 +92,7 @@ echo "Pi result"
       child.on("close", (code, signal) => {
         try {
           assert.equal(code, 0, `${signal ?? ""}\n${output}`);
-          assert.ok(sent, output);
+          assert.equal(step, steps.length, output);
           resolve(output);
         } catch (error) { reject(error); }
       });
@@ -150,6 +152,47 @@ test("install confirmation needs explicit approval before installing or trusting
   assert.equal(readFileSync(prompt, "utf8"), "new");
   assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).packages, [source]);
   assert.equal(readFileSync(env.PI_LOG, "utf8"), `install --local --approve ${source}\n`);
+});
+
+test("interactive manage preselects scope installs, allows unchecking all, previews paths and removes only on confirm", async t => {
+  const { keys, settings, skill, prompt, env } = fixture(t);
+  const pi = join(dirname(env.PI_LOG), "bin/pi");
+  writeFileSync(pi, `#!/bin/sh
+set -e
+echo "$@" >> "$PI_LOG"
+[ "$1" = remove ] && [ "$2" = --local ] && [ "$3" = --approve ] || exit 4
+printf '{"theme":"dark","packages":[]}\n' > .pi/settings.json
+`, { mode: 0o755 });
+  // Match installed prompt content so only the differing-prompt check is separate.
+  // Project picker has skills/demo (checked), prompts/demo (unchecked, differing), packages/demo (checked).
+  const uncheckAll = " \x1b[B\x1b[B \r";
+
+  // Decline at confirmation (default No): preview exact paths and remove nothing.
+  const declined = await keys(["--project"], [
+    ["Check to install, uncheck to uninstall", uncheckAll],
+    ["Trust project files", "\r"],
+  ]);
+  assert.match(declined, /Uninstall · Project/);
+  assert.match(declined, /Skills · demo \(installed\)/);
+  assert.ok(declined.includes(dirname(skill)), declined);
+  assert.match(declined, /Packages · demo \(registered\)/);
+  assert.ok(declined.includes(settings), declined);
+  assert.ok(existsSync(skill));
+  assert.equal(readFileSync(prompt, "utf8"), "old");
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).packages.map(p => p.source ?? p), [source]);
+  assert.ok(!existsSync(env.PI_LOG));
+
+  // Confirm (Yes): remove unchecked skill and package, leave differing prompt untouched.
+  const confirmed = await keys(["--project"], [
+    ["Check to install, uncheck to uninstall", uncheckAll],
+    ["Trust project files", "\x1b[D\r"],
+  ]);
+  assert.match(confirmed, /skills\/demo — uninstalled/);
+  assert.match(confirmed, /packages\/demo — uninstalled/);
+  assert.ok(!existsSync(skill));
+  assert.equal(readFileSync(prompt, "utf8"), "old");
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).packages, []);
+  assert.equal(readFileSync(env.PI_LOG, "utf8"), `remove --local --approve ${source}\n`);
 });
 
 for (const flags of [[], ["--all"], ["--project"], ["--project", "--all"]]) {

@@ -51,7 +51,7 @@ test("a later card failure never erases a committed change", async () => {
 async function fixture(t, send) {
   const stateDir = await mkdtemp(join(tmpdir(), "flow-receipts-"));
   const config = { version: 2, locale: "zh", brand: "feishu", appId: "cli_test", appSecret: "private-token",
-    adminId: message.userId, allowlist: [], groups: [], pushTarget: null, commands: { job: { action: "test.job" } } };
+    adminId: message.userId, allowlist: [], groups: [], commands: { job: { action: "test.job" } } };
   await writePrivateJson(join(stateDir, "config.json"), config);
   const cards = [], updates = [], sent = [];
   const bus = {};

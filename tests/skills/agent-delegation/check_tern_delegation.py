@@ -129,7 +129,10 @@ def check_steer(call, tabs, before, woken=lambda: None):
             assert ready.wait(15), current
             state, = (s for s in call("status") if s["receipt"] == receipt)
             assert state["status"] == "running" and state["pane"] == pane, state
-            assert call("steer", receipt, "--task", update) == dict(status="queued", receipt=receipt, pane=pane)
+            assert call("steer", receipt, "--task", update) == dict(
+                status="queued", receipt=receipt, pane=pane,
+                channel="bridge", draftSafe=True, verified=False,
+            )
             release.set()
         assert call("wait", receipt)["status"] == "ready"
         assert call("steer", receipt, "--task", "late", code=1)["reason"] == "not_running"
@@ -284,7 +287,7 @@ def exercise(root, url):
         try:
             unsupported = call("run", "--kind", "unknown", "--task", "unsupported", code=1)
             assert unsupported["reference"] == "references/tern.md" and "pane" not in unsupported
-            assert call("run", "--kind", "claude", "--task", "blocked", code=1)["reason"] == "authorization_required"
+            assert call("run", "--kind", "claude", "--task", "blocked", code=1)["reason"] == "not_wrapped"
             caller["PI_SESSION_ID"] = str(uuid4())
             assert call("run", "--task", "blocked", code=1)["reason"] == "pi_session_required"
             caller["PI_SESSION_ID"] = sid

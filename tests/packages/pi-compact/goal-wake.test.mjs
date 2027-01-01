@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { events, exit } from "./event-fixture.mjs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { checkpoint, handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
+import { handoff } from "../../../packages/pi-compact/extensions/checkpoint.ts";
 import { registerRefresh } from "../../../packages/pi-compact/extensions/refresh.ts";
 import { history } from "../../../packages/pi-compact/extensions/history.ts";
 
@@ -13,11 +13,11 @@ function start(sm, content) {
 }
 
 const user = (sm, content) => sm.appendMessage({ role: "user", content, timestamp: 0 });
-const render = (sm, cap = 11000, focus) => checkpoint(sm.getBranch(), sm.getBranch().length, cap, focus);
+const render = (sm, cap = 11000) => handoff(sm.getBranch(), sm.getBranch().length, cap).summary;
 const limit = "do not publish";
 const objective = "Inspect. " + "a".repeat(950) + limit + "b".repeat(950) + " Report.";
 
-test("a goal is historical, complete or a gap, independent of progress depth and focus", () => {
+test("a goal is historical, complete or a gap, independent of progress depth", () => {
   const sm = SessionManager.inMemory();
   const id = start(sm, objective);
   const control = { history: { kind: "control" } };
@@ -31,7 +31,7 @@ test("a goal is historical, complete or a gap, independent of progress depth and
   assert.ok(summary.indexOf(limit) < summary.indexOf("local checks only"));
   assert.doesNotMatch(summary, /Resume the goal/);
   for (const cap of [500, 1100, 1800]) {
-    const small = render(sm, cap, "Inspect");
+    const small = render(sm, cap);
     assert.ok(small.length <= cap);
     assert.doesNotMatch(small, /Inspect|Report|do not publish/);
     assert.match(small, /local checks only/);
@@ -48,7 +48,7 @@ test("a recorded goal must match its own marker, never borrow authority or displ
   const id = start(sm, "long task " + "x".repeat(15000));
   const later = user(sm, "check only");
   const branch = sm.getBranch();
-  const cut = handoff(branch, branch.length, 850, "long task", id);
+  const cut = handoff(branch, branch.length, 850, id);
   assert.equal(cut.firstUser, later);
   assert.match(cut.summary, /check only/);
   assert.doesNotMatch(cut.summary, /long task|obsolete objective|mismatched start/);
@@ -65,7 +65,7 @@ for (const role of ["user", "chat"]) {
     start(sm, "earlier grant");
     input(sm, "z".repeat(18000));
     user(sm, "review first");
-    const summary = render(sm, 11000, "grant");
+    const summary = render(sm, 11000);
     assert.doesNotMatch(summary, /earlier grant/);
     assert.match(summary, /review first/);
   });
@@ -199,13 +199,13 @@ function progress(sm, text) {
   sm.appendMessage({ role: "assistant", stopReason: "toolUse", content: [{ type: "text", text }] });
 }
 
-test("a failure cannot outlive a later recovery under pressure, edits or focus", () => {
+test("a failure cannot outlive a later recovery under pressure or edits", () => {
   const sm = SessionManager.inMemory();
   events(sm, [exit("build", 1, at(1))]);
   const recovered = events(sm, [exit("build", 0, at(2))]);
   for (let i = 0; i <= 64; i++) {
     for (const cap of [1000, 11000]) {
-      const summary = render(sm, cap, "exit_1");
+      const summary = render(sm, cap);
       assert.doesNotMatch(summary, /exit_1/);
       if (cap === 11000) assert.match(summary, /exit_0/);
       assert.ok(summary.length <= cap);
@@ -252,7 +252,7 @@ test("wake batches group independently by job, channel and category and respect 
   events(sm, [exit("unit-2", 0, at(2))]);
   events(sm, [{ key: "wake:unit-1:ops:message", state: "progress", time: at(8), text: "unit-1 ops #45 (+3)" }]);
   events(sm, [{ key: "wake:unit-1:dev:message", state: "progress", time: at(7), text: "unit-1 dev #12 (+1)" }]);
-  const summary = render(sm, 11000, "exit_2");
+  const summary = render(sm, 11000);
   assert.ok(summary.includes(lost.text));
   assert.ok(summary.includes(exit("unit-1", 1, at(0)).text));
   assert.ok(summary.includes(exit("unit-2", 0, at(2)).text));
@@ -285,7 +285,7 @@ test("invalid event spans, states and timestamps cannot supersede a verified rec
     const sm = SessionManager.inMemory();
     events(sm, [{ key: "build", state: "failure", text: "failed" }], "other");
     sm.appendCustomMessageEntry("other", "ok", true, { history: { kind: "events", items } });
-    const summary = render(sm, 11000, "ok");
+    const summary = render(sm, 11000);
     assert.match(summary, /untrusted_failure\] failed/);
     assert.match(summary, /custom\] ok/);
   }

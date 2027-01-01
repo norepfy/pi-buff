@@ -31,7 +31,7 @@ class PiFooterTests(unittest.TestCase):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        termios.tcsetwinsize(slave, (24, 16))
+        termios.tcsetwinsize(slave, (24, 20))
         model = "gpt-5.4-mini"
         fixture = Path(home) / "usage.ts"
         fixture.write_text("""
@@ -53,10 +53,7 @@ class PiFooterTests(unittest.TestCase):
                                                 stdout=slave, stderr=slave))
         self.addCleanup(pi.kill)
 
-        def check_footer(*, same_line):
-            fields = ("long-footer-workspace", "feature/long-branch-name", "long-session-title",
-                      "↑12k", "↓4.0k", "R15k", "W3.0k", "$0.420", "%", "auto", model, "high",
-                      "build passed", "wake in 10m")
+        def read_rows(predicate):
             output = b""
             rows = []
             deadline = time.monotonic() + 8
@@ -68,14 +65,56 @@ class PiFooterTests(unittest.TestCase):
                 plain = re.sub(r"\x1b\[[0-9;]*[mK]", "", output.decode(errors="replace"))
                 screen = dict(re.findall(r"\x1b\[(\d+);1H([^\x1b\r\n]*)", plain))
                 rows = [screen.get(str(i), "").rstrip() for i in range(8, 25)]
-                content = "".join(rows).replace(" ", "")
-                if not all(field.replace(" ", "") in content for field in fields):
-                    continue
-                if not same_line or any(model in row and "↑12k" in row and "%" in row for row in rows):
-                    return
-            self.fail(f"Expected {model} with same_line={same_line}: {rows or output[-500:]}")
+                if predicate(rows):
+                    return rows
+            self.fail(f"Footer condition not met: {rows or output[-500:]}")
 
-        check_footer(same_line=False)
+        # Narrow width (20 cols): stats stay on one line truncated with "...",
+        # model is on its own separate line (not hidden), statuses remain visible.
+        def narrow_ok(rows):
+            content = "".join(rows).replace(" ", "")
+            has_location = all(x.replace(" ", "") in content for x in (
+                "long-footer-workspace", "feature/long-branch-name", "long-session-title"))
+            has_statuses = "buildpassed" in content and "wakein10m" in content
+            stats_lines = [r for r in rows if r.startswith("↑12k") and r.endswith("...")]
+            model_lines = [r for r in rows if f"{model} • high" in r]
+            if len(stats_lines) != 1 or len(model_lines) != 1:
+                return False
+            stats_idx = rows.index(stats_lines[0])
+            other_rows = [r for i, r in enumerate(rows) if i != stats_idx]
+            no_extra_usage = not any(tok in r for r in other_rows
+                                     for tok in ("↓4.0k", "R15k", "W3.0k", "$0.420"))
+            return (has_location and has_statuses and no_extra_usage
+                    and rows.index(model_lines[0]) == stats_idx + 1)
+
+        read_rows(narrow_ok)
+
+        # Very narrow width (10 cols): model is right-truncated without ellipsis on one line.
+        termios.tcsetwinsize(slave, (24, 10))
+        pi.send_signal(signal.SIGWINCH)
+
+        def tiny_ok(rows):
+            stats_lines = [r for r in rows if r.startswith("↑12k") and r.endswith("...")]
+            if len(stats_lines) != 1:
+                return False
+            stats_idx = rows.index(stats_lines[0])
+            if stats_idx + 1 >= len(rows):
+                return False
+            model_line = rows[stats_idx + 1]
+            return model_line == model[:10] and not model_line.endswith("...") and not model_line.endswith("…")
+
+        read_rows(tiny_ok)
+
+        # Wide width (100 cols): stats and model share the same line with full usage.
         termios.tcsetwinsize(slave, (24, 100))
         pi.send_signal(signal.SIGWINCH)
-        check_footer(same_line=True)
+
+        def wide_ok(rows):
+            content = "".join(rows).replace(" ", "")
+            fields = ("↑12k", "↓4.0k", "R15k", "W3.0k", "$0.420", "%", "auto",
+                      model, "high", "build passed", "wake in 10m")
+            if not all(f.replace(" ", "") in content for f in fields):
+                return False
+            return any(model in r and "↑12k" in r and "%" in r for r in rows)
+
+        read_rows(wide_ok)

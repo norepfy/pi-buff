@@ -12,7 +12,7 @@ import type { BotConfig, WorkerFactory } from "../../../../packages/pi-lark/src/
 async function chat(t: TestContext, beforeOpen = async () => {}, workers?: WorkerFactory) {
   const stateDir = await mkdtemp(join(tmpdir(), "lark-recall-"));
   const config: BotConfig = { version: 2, locale: "en", brand: "lark", appId: "cli_test", appSecret: "test",
-    adminId: "ou_admin", allowlist: ["ou_reader"], commands: {}, pushTarget: null };
+    adminId: "ou_admin", allowlist: ["ou_reader"], commands: {} };
   await writePrivateJson(join(stateDir, "config.json"), config);
 
   // Use the SDK's WebSocket event dispatcher, without a connection or API calls.
@@ -68,7 +68,7 @@ test("/new resets busy Pi before queued prompts can cross sessions", { timeout: 
     async open() {
       const inputs = sessions.at(-1)!;
       return {
-        async isIdle() {
+        async readyForInput() {
           if (inputs.length) waiting = true;
           return !inputs.length;
         },

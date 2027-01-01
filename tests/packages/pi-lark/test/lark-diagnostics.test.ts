@@ -9,7 +9,8 @@ test("PI_LARK_DEBUG does not write files or stderr while preserving SDK error an
   const root = await mkdtemp(join(tmpdir(), "lark-debug-removed-"));
   await mkdir(join(root, ".pi/lark"), { recursive: true });
   try {
-    const result = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", `
+    // Node 22 emits an experimental node:sqlite notice independently of Lark's diagnostics.
+    const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", import.meta.resolve("tsx"), "--input-type=module", "-e", `
       import assert from "node:assert/strict";
       import { LarkTransport } from ${JSON.stringify(new URL("../../../../packages/pi-lark/src/lark.ts", import.meta.url).href)};
       import { PermissionPolicyError } from ${JSON.stringify(new URL("../../../../packages/pi-lark/src/registration.ts", import.meta.url).href)};
